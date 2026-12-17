@@ -3,119 +3,123 @@
 // license that can be found in the LICENSE file.
 package slice
 
-// This file implements a stack-allocation optimization
-// for the backing store of slices.
-//
-// Consider the code:
-//
-//     var s []int
-//     for i := range ... {
-//        s = append(s, i)
-//     }
-//     return s
-//
-// Some of the append operations will need to do an allocation
-// by calling growslice. This will happen on the 1st, 2nd, 4th,
-// 8th, etc. append calls. The allocations done by all but the
-// last growslice call will then immediately be garbage.
-//
-// We'd like to avoid doing some of those intermediate
-// allocations if possible.
-//
-// If we can determine that the "return s" statement is the
-// *only* way that the backing store for s escapes, then we
-// can rewrite the code to something like:
-//
-//     var s []int
-//     for i := range N {
-//        s = append(s, i)
-//     }
-//     s = move2heap(s)
-//     return s
-//
-// Using the move2heap runtime function, which does:
-//
-//     move2heap(s):
-//         If s is not backed by a stackframe-allocated
-//         backing store, return s. Otherwise, copy s
-//         to the heap and return the copy.
-//
-// Now we can treat the backing store of s allocated at the
-// append site as not escaping. Previous stack allocation
-// optimizations now apply, which can use a fixed-size
-// stack-allocated backing store for s when appending.
-// (See ../ssagen/ssa.gk:(*state).append)
-//
-// It is tricky to do this optimization safely. To describe
-// our analysis, we first define what an "exclusive" slice
-// variable is.
-//
-// A slice variable (a variable of slice type) is called
-// "exclusive" if, when it has a reference to a
-// stackframe-allocated backing store, it is the only
-// variable with such a reference.
-//
-// In other words, a slice variable is exclusive if
-// any of the following holds:
-//  1) It points to a heap-allocated backing store
-//  2) It points to a stack-allocated backing store
-//     for any parent frame.
-//  3) It is the only variable that references its
-//     backing store.
-//  4) It is nil.
-//
-// The nice thing about exclusive slice variables is that
-// it is always safe to do
-//    s = move2heap(s)
-// whenever s is an exclusive slice variable. Because no
-// one else has a reference to the backing store, no one
-// else can tell that we moved the backing store from one
-// location to another.
-//
-// Note that exclusiveness is a dynamic property. A slice
-// variable may be exclusive during some parts of execution
-// and not exclusive during others.
-//
-// The following operations set or preserve the exclusivity
-// of a slice variable s:
-//     s = nil
-//     s = append(s, ...)
-//     s = s[i:j]
-//     ... = s[i]
-//     s[i] = ...
-//     f(s) where f does not escape its argument
-// Other operations destroy exclusivity. A non-exhaustive list includes:
-//     x = s
-//     *p = s
-//     f(s) where f escapes its argument
-//     return s
-// To err on the safe side, we white list exclusivity-preserving
-// operations and we asssume that any other operations that mention s
-// destroy its exclusivity.
-//
-// Our strategy is to move the backing store of s to the heap before
-// any exclusive->nonexclusive transition. That way, s will only ever
-// have a reference to a stack backing store while it is exclusive.
-//
-// move2heap for a variable s is implemented with:
-//     if s points to within the stack frame {
-//         s2 := make([]T, s.len, s.cap)
-//         copy(s2[:s.cap], s[:s.cap])
-//         s = s2
-//     }
-// Note that in general we need to copy all of s[:cap(s)] elements when
-// moving to the heap. As an optimization, we keep track of slice variables
-// whose capacity, and the elements in s[len(s):cap(s)], are never accessed.
-// For those slice variables, we can allocate to the next size class above
-// the length, which saves memory and copying cost.
+/**
+ * This file implements a stack-allocation optimization
+ * for the backing store of slices.
+ *
+ * Consider the code:
+ *
+ *     var s []int
+ *     for i := range ... {
+ *        s = append(s, i)
+ *     }
+ *     return s
+ *
+ * Some of the append operations will need to do an allocation
+ * by calling growslice. This will happen on the 1st, 2nd, 4th,
+ * 8th, etc. append calls. The allocations done by all but the
+ * last growslice call will then immediately be garbage.
+ *
+ * We'd like to avoid doing some of those intermediate
+ * allocations if possible.
+ *
+ * If we can determine that the "return s" statement is the
+ * *only* way that the backing store for s escapes, then we
+ * can rewrite the code to something like:
+ *
+ *     var s []int
+ *     for i := range N {
+ *        s = append(s, i)
+ *     }
+ *     s = move2heap(s)
+ *     return s
+ *
+ * Using the move2heap runtime function, which does:
+ *
+ *     move2heap(s):
+ *         If s is not backed by a stackframe-allocated
+ *         backing store, return s. Otherwise, copy s
+ *         to the heap and return the copy.
+ *
+ * Now we can treat the backing store of s allocated at the
+ * append site as not escaping. Previous stack allocation
+ * optimizations now apply, which can use a fixed-size
+ * stack-allocated backing store for s when appending.
+ * (See ../ssagen/ssa.gk:(*state).append)
+ *
+ * It is tricky to do this optimization safely. To describe
+ * our analysis, we first define what an "exclusive" slice
+ * variable is.
+ *
+ * A slice variable (a variable of slice type) is called
+ * "exclusive" if, when it has a reference to a
+ * stackframe-allocated backing store, it is the only
+ * variable with such a reference.
+ *
+ * In other words, a slice variable is exclusive if
+ * any of the following holds:
+ *  1) It points to a heap-allocated backing store
+ *  2) It points to a stack-allocated backing store
+ *     for any parent frame.
+ *  3) It is the only variable that references its
+ *     backing store.
+ *  4) It is nil.
+ *
+ * The nice thing about exclusive slice variables is that
+ * it is always safe to do
+ *    s = move2heap(s)
+ * whenever s is an exclusive slice variable. Because no
+ * one else has a reference to the backing store, no one
+ * else can tell that we moved the backing store from one
+ * location to another.
+ *
+ * Note that exclusiveness is a dynamic property. A slice
+ * variable may be exclusive during some parts of execution
+ * and not exclusive during others.
+ *
+ * The following operations set or preserve the exclusivity
+ * of a slice variable s:
+ *     s = nil
+ *     s = append(s, ...)
+ *     s = s[i:j]
+ *     ... = s[i]
+ *     s[i] = ...
+ *     f(s) where f does not escape its argument
+ * Other operations destroy exclusivity. A non-exhaustive list includes:
+ *     x = s
+ *     *p = s
+ *     f(s) where f escapes its argument
+ *     return s
+ * To err on the safe side, we white list exclusivity-preserving
+ * operations and we asssume that any other operations that mention s
+ * destroy its exclusivity.
+ *
+ * Our strategy is to move the backing store of s to the heap before
+ * any exclusive->nonexclusive transition. That way, s will only ever
+ * have a reference to a stack backing store while it is exclusive.
+ *
+ * move2heap for a variable s is implemented with:
+ *     if s points to within the stack frame {
+ *         s2 := make([]T, s.len, s.cap)
+ *         copy(s2[:s.cap], s[:s.cap])
+ *         s = s2
+ *     }
+ * Note that in general we need to copy all of s[:cap(s)] elements when
+ * moving to the heap. As an optimization, we keep track of slice variables
+ * whose capacity, and the elements in s[len(s):cap(s)], are never accessed.
+ * For those slice variables, we can allocate to the next size class above
+ * the length, which saves memory and copying cost.
+ */
 import base from "cmd/compile/internal/base"
 import escape from "cmd/compile/internal/escape"
 import ir from "cmd/compile/internal/ir"
 import reflectdata from "cmd/compile/internal/reflectdata"
 
-// Migration note: the anonymous struct type has no native Gecko
-// spelling, so it is the named AnonShape1 shape; it lowers to the
-// unexported anonShape1 type.
+/**
+ * Migration note: the anonymous struct type has no native Gecko
+ * spelling, so it is the named AnonShape1 shape; it lowers to the
+ * unexported anonShape1 type.
+ */
 export AnonShape1
 
 interface AnonShape1 {
@@ -125,22 +129,28 @@ interface AnonShape1 {
 	okUses: int32
 	// Count of all uses found.
 	allUses: int32
-	// A place where the slice variable transitions from
-	// exclusive to nonexclusive.
-	// We could keep track of more than one, but one is enough for now.
-	// Currently, this can be either a return statement or
-	// an assignment.
-	// TODO: other possible transitions?
+	/**
+	 * A place where the slice variable transitions from
+	 * exclusive to nonexclusive.
+	 * We could keep track of more than one, but one is enough for now.
+	 * Currently, this can be either a return statement or
+	 * an assignment.
+	 * TODO: other possible transitions?
+	 */
 	transition: ir.Stmt
 	// Each s = append(s, ...) instance we found.
 	appends: []*ir.CallExpr
-	// Weight of the number of s = append(s, ...) instances we found.
-	// The optimizations we do are only really useful if there are at
-	// least weight 2. (Note: appends in loops have weight >= 2.)
+	/**
+	 * Weight of the number of s = append(s, ...) instances we found.
+	 * The optimizations we do are only really useful if there are at
+	 * least weight 2. (Note: appends in loops have weight >= 2.)
+	 */
 	appendWeight: int
-	// Loop depth at declaration point.
-	// Use for heuristics only, it is not guaranteed to be correct
-	// in the presence of gotos.
+	/**
+	 * Loop depth at declaration point.
+	 * Use for heuristics only, it is not guaranteed to be correct
+	 * in the presence of gotos.
+	 */
 	declDepth: int
 	// Whether we ever do cap(s), or other operations that use cap(s)
 	// (possibly implicitly), like s[i:j].
@@ -218,24 +228,28 @@ func analyze(fn: *ir.Func) {
 	// transition somewhere within loc.
 	var addTransition = func(i: *sliceInfo, loc: ir.Stmt) {
 		if (i.transition != null) {
-			// We only keep track of a single exclusive->nonexclusive transition
-			// for a slice variable. If we find more than one, give up.
-			// (More than one transition location would be fine, but we would
-			// start to get worried about introducing too much additional code.)
+			/**
+			 * We only keep track of a single exclusive->nonexclusive transition
+			 * for a slice variable. If we find more than one, give up.
+			 * (More than one transition location would be fine, but we would
+			 * start to get worried about introducing too much additional code.)
+			 */
 			i.s.Opt = null
 			return
 		}
 		if (loopDepth > i.declDepth) {
-			// Conservatively, we disable this optimization when the
-			// transition is inside a loop. This can result in adding
-			// overhead unnecessarily in cases like:
-			// func f(n int, p *[]byte) {
-			//     var s []byte
-			//     for i := range n {
-			//         *p = s
-			//         s = append(s, 0)
-			//     }
-			// }
+			/**
+			 * Conservatively, we disable this optimization when the
+			 * transition is inside a loop. This can result in adding
+			 * overhead unnecessarily in cases like:
+			 * func f(n int, p *[]byte) {
+			 *     var s []byte
+			 *     for i := range n {
+			 *         *p = s
+			 *         s = append(s, 0)
+			 *     }
+			 * }
+			 */
 			i.s.Opt = null
 			return
 		}
@@ -272,17 +286,21 @@ func analyze(fn: *ir.Func) {
 				}
 				// TODO: s = append(nil, ...)?
 			}
-			// Note that technically s = make([]T, ...) preserves exclusivity, but
-			// we don't track that because we assume users who wrote that know
-			// better than the compiler does.
+			/**
+			 * Note that technically s = make([]T, ...) preserves exclusivity, but
+			 * we don't track that because we assume users who wrote that know
+			 * better than the compiler does.
+			 */
 
-			// TODO: figure out how to handle s = fn(..., s, ...)
-			// It would be nice to maintain exclusivity of s in this situation.
-			// But unfortunately, fn can return one of its other arguments, which
-			// may be a slice with a stack-allocated backing store other than s.
-			// (which may have preexisting references to its backing store).
-			//
-			// Maybe we could do it if s is the only argument?
+			/**
+			 * TODO: figure out how to handle s = fn(..., s, ...)
+			 * It would be nice to maintain exclusivity of s in this situation.
+			 * But unfortunately, fn can return one of its other arguments, which
+			 * may be a slice with a stack-allocated backing store other than s.
+			 * (which may have preexisting references to its backing store).
+			 *
+			 * Maybe we could do it if s is the only argument?
+			 */
 		}
 		}
 
@@ -296,18 +314,20 @@ func analyze(fn: *ir.Func) {
 		}
 		}
 	}
-	// do walks n and everything below it, recording what happens to the
-	// slice variables we are tracking. It counts every mention of such a
-	// variable in allUses, and the subset of those mentions that this pass
-	// understands to preserve exclusivity in okUses. A variable whose two
-	// counts end up equal is only ever used in ways we understand; any
-	// other variable is dropped at the end of the analysis. Uses that
-	// definitely destroy exclusivity, like &s[i], stop the tracking right
-	// away by clearing s.Opt, which makes tracking report the variable as
-	// no longer being considered.
-	//
-	// It is always used as an ir.DoChildren visitor and always returns
-	// false, so that the whole function body is walked.
+	/**
+	 * do walks n and everything below it, recording what happens to the
+	 * slice variables we are tracking. It counts every mention of such a
+	 * variable in allUses, and the subset of those mentions that this pass
+	 * understands to preserve exclusivity in okUses. A variable whose two
+	 * counts end up equal is only ever used in ways we understand; any
+	 * other variable is dropped at the end of the analysis. Uses that
+	 * definitely destroy exclusivity, like &s[i], stop the tracking right
+	 * away by clearing s.Opt, which makes tracking report the variable as
+	 * no longer being considered.
+	 *
+	 * It is always used as an ir.DoChildren visitor and always returns
+	 * false, so that the whole function body is walked.
+	 */
 	var do: func(_: ir.Node): boolean
 	do = func(n: ir.Node): boolean {
 		if (n == null) {
@@ -366,11 +386,13 @@ func analyze(fn: *ir.Func) {
 		}
 		case ir.OADDR: {
 			var n = n.(*ir.AddrExpr)
-			// Walk down to the object whose interior we're taking the
-			// address of. Field selectors and array indexes don't leave
-			// that object, so &s[i], &s[i].f, and &s[i].f[j] all end up
-			// pointing into s's backing store.
-			// (We need this because s[i] is ok, but &s[i] is not.)
+			/**
+			 * Walk down to the object whose interior we're taking the
+			 * address of. Field selectors and array indexes don't leave
+			 * that object, so &s[i], &s[i].f, and &s[i].f[j] all end up
+			 * pointing into s's backing store.
+			 * (We need this because s[i] is ok, but &s[i] is not.)
+			 */
 			var x = n.X
 			for (x != null) {
 				switch (x.Op()) {
@@ -382,10 +404,12 @@ func analyze(fn: *ir.Func) {
 				case ir.OINDEX: {
 					var idx = x.(*ir.IndexExpr)
 					if (idx.X.Type().IsArray()) {
-						// &a[i] points into a.
-						// Note: for a pointer to an array, or for a
-						// slice, the address points into a different
-						// object instead, so we stop here.
+						/**
+						 * &a[i] points into a.
+						 * Note: for a pointer to an array, or for a
+						 * slice, the address points into a different
+						 * object instead, so we stop here.
+						 */
 						x = idx.X
 						continue
 					}
@@ -505,9 +529,11 @@ func analyze(fn: *ir.Func) {
 		}
 		}
 		if (n.Op() == ir.OFOR || n.Op() == ir.ORANGE) {
-			// Note: loopDepth isn't really right for init portion
-			// of the for statement, but that's ok. Correctness
-			// does not depend on depth info.
+			/**
+			 * Note: loopDepth isn't really right for init portion
+			 * of the for statement, but that's ok. Correctness
+			 * does not depend on depth info.
+			 */
 			loopDepth++
 			defer func() { loopDepth-- }()
 		}
@@ -540,9 +566,11 @@ func analyze(fn: *ir.Func) {
 				// At this point, we've decided that we *can* do
 				// the optimization.
 				if (i.transition == null) {
-					// Exclusive for its whole lifetime. That means it
-					// didn't escape. We can already handle nonescaping
-					// slices without this pass.
+					/**
+					 * Exclusive for its whole lifetime. That means it
+					 * didn't escape. We can already handle nonescaping
+					 * slices without this pass.
+					 */
 					continue
 				}
 				if (i.appendWeight < 2) {
@@ -565,10 +593,12 @@ func analyze(fn: *ir.Func) {
 					// so the transition is between variables in the same frame, see #82126.
 					continue
 				}
-				// Commit point - at this point we've decided we *should*
-				// do the optimization.
-				// Insert a move2heap operation before the exclusive->nonexclusive
-				// transition.
+				/**
+				 * Commit point - at this point we've decided we *should*
+				 * do the optimization.
+				 * Insert a move2heap operation before the exclusive->nonexclusive
+				 * transition.
+				 */
 				var move = ir.NewMoveToHeapExpr(i.transition.Pos(), i.s)
 				if (i.capUsed) {
 					move.PreserveCapacity = true
@@ -579,14 +609,16 @@ func analyze(fn: *ir.Func) {
 				var as = ir.NewAssignStmt(i.transition.Pos(), i.s, move)
 				as.SetTypecheck(1)
 				i.transition.PtrInit().Prepend(as)
-				// Note: we prepend because we need to put the move2heap
-				// operation first, before any other init work, as the transition
-				// might occur in the init work.
-				// Now that we've inserted a move2heap operation before every
-				// exclusive -> nonexclusive transition, appends can now use
-				// stack backing stores.
-				// (This is the whole point of this pass, to enable stack
-				// allocation of append backing stores.)
+				/**
+				 * Note: we prepend because we need to put the move2heap
+				 * operation first, before any other init work, as the transition
+				 * might occur in the init work.
+				 * Now that we've inserted a move2heap operation before every
+				 * exclusive -> nonexclusive transition, appends can now use
+				 * stack backing stores.
+				 * (This is the whole point of this pass, to enable stack
+				 * allocation of append backing stores.)
+				 */
 				{
 					{
 						var a: *ir.CallExpr
@@ -603,9 +635,11 @@ func analyze(fn: *ir.Func) {
 	}
 }
 
-// argLeak reports if the idx'th argument to the call n escapes anywhere
-// (to the heap, another argument, return value, etc.)
-// If unknown returns true.
+/**
+ * argLeak reports if the idx'th argument to the call n escapes anywhere
+ * (to the heap, another argument, return value, etc.)
+ * If unknown returns true.
+ */
 func argLeak(n: *ir.CallExpr, idx: int): boolean {
 	if (n.Op() != ir.OCALLFUNC) {
 		return true

@@ -2,561 +2,561 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-/*
-Package rangefunc rewrites range-over-func to code that doesn't use range-over-funcs.
-Rewriting the construct in the front end, before noder, means the functions generated during
-the rewrite are available in a noder-generated representation for inlining by the back end.
-
-# Theory of Operation
-
-The basic idea is to rewrite
-
-	for x := range f {
-		...
-	}
-
-into
-
-	f(func(x T) bool {
-		...
-	})
-
-But it's not usually that easy.
-
-# Range variables
-
-For a range not using :=, the assigned variables cannot be function parameters
-in the generated body function. Instead, we allocate fake parameters and
-start the body with an assignment. For example:
-
-	for expr1, expr2 = range f {
-		...
-	}
-
-becomes
-
-	f(func(#p1 T1, #p2 T2) bool {
-		expr1, expr2 = #p1, #p2
-		...
-	})
-
-(All the generated variables have a # at the start to signal that they
-are internal variables when looking at the generated code in a
-debugger. Because variables have all been resolved to the specific
-objects they represent, there is no danger of using plain "p1" and
-colliding with a Go variable named "p1"; the # is just nice to have,
-not for correctness.)
-
-It can also happen that there are fewer range variables than function
-arguments, in which case we end up with something like
-
-	f(func(x T1, _ T2) bool {
-		...
-	})
-
-or
-
-	f(func(#p1 T1, #p2 T2, _ T3) bool {
-		expr1, expr2 = #p1, #p2
-		...
-	})
-
-# Return
-
-If the body contains a "break", that break turns into "return false",
-to tell f to stop. And if the body contains a "continue", that turns
-into "return true", to tell f to proceed with the next value.
-Those are the easy cases.
-
-If the body contains a return or a break/continue/goto L, then we need
-to rewrite that into code that breaks out of the loop and then
-triggers that control flow. In general we rewrite
-
-	for x := range f {
-		...
-	}
-
-into
-
-	{
-		var #next int
-		f(func(x T1) bool {
-			...
-			return true
-		})
-		... check #next ...
-	}
-
-The variable #next is an integer code that says what to do when f
-returns. Each difficult statement sets #next and then returns false to
-stop f.
-
-A plain "return" rewrites to {#next = -1; return false}.
-The return false breaks the loop. Then when f returns, the "check
-#next" section includes
-
-	if #next == -1 { return }
-
-which causes the return we want.
-
-Return with arguments is more involved, and has to deal with
-corner cases involving panic, defer, and recover.  The results
-of the enclosing function or closure are rewritten to give them
-names if they don't have them already, and the names are assigned
-at the return site.
-
-	  func foo() (#rv1 A, #rv2 B) {
-
-		{
-			var (
-				#next int
-			)
-			f(func(x T1) bool {
-				...
-				{
-					// return a, b
-					#rv1, #rv2 = a, b
-					#next = -1
-					return false
-				}
-				...
-				return true
-			})
-			if #next == -1 { return }
-		}
-
-# Checking
-
-To permit checking that an iterator is well-behaved -- that is, that
-it does not call the loop body again after it has returned false or
-after the entire loop has exited (it might retain a copy of the body
-function, or pass it to another goroutine) -- each generated loop has
-its own #stateK variable that is used to check for permitted call
-patterns to the yield function for a loop body.
-
-The state values are:
-
-abi.RF_DONE = 0      // body of loop has exited in a non-panic way
-abi.RF_READY = 1     // body of loop has not exited yet, is not running
-abi.RF_PANIC = 2     // body of loop is either currently running, or has panicked
-abi.RF_EXHAUSTED = 3 // iterator function call, e.g. f(func(x t){...}), returned so the sequence is "exhausted".
-
-abi.RF_MISSING_PANIC = 4 // used to report errors.
-
-The value of #stateK transitions
-(1) before calling the iterator function,
-
-	var #stateN = abi.RF_READY
-
-(2) after the iterator function call returns,
-
-	if #stateN == abi.RF_PANIC {
-		panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-	}
-	#stateN = abi.RF_EXHAUSTED
-
-(3) at the beginning of the iteration of the loop body,
-
-	if #stateN != abi.RF_READY { #stateN = abi.RF_PANIC ; runtime.panicrangestate(#stateN) }
-	#stateN = abi.RF_PANIC
-	// This is slightly rearranged below for better code generation.
-
-(4) when loop iteration continues,
-
-	#stateN = abi.RF_READY
-	[return true]
-
-(5) when control flow exits the loop body.
-
-	#stateN = abi.RF_DONE
-	[return false]
-
-For example:
-
-	for x := range f {
-		...
-		if ... { break }
-		...
-	}
-
-becomes
-
-		{
-			var #state1 = abi.RF_READY
-			f(func(x T1) bool {
-				if #state1 != abi.RF_READY { #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
-				#state1 = abi.RF_PANIC
-				...
-				if ... { #state1 = abi.RF_DONE ; return false }
-				...
-				#state1 = abi.RF_READY
-				return true
-			})
-	        if #state1 == abi.RF_PANIC {
-	        	// the code for the loop body did not return normally
-	        	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-	        }
-			#state1 = abi.RF_EXHAUSTED
-		}
-
-# Nested Loops
-
-So far we've only considered a single loop. If a function contains a
-sequence of loops, each can be translated individually. But loops can
-be nested. It would work to translate the innermost loop and then
-translate the loop around it, and so on, except that there'd be a lot
-of rewriting of rewritten code and the overall traversals could end up
-taking time quadratic in the depth of the nesting. To avoid all that,
-we use a single rewriting pass that handles a top-most range-over-func
-loop and all the range-over-func loops it contains at the same time.
-
-If we need to return from inside a doubly-nested loop, the rewrites
-above stay the same, but the check after the inner loop only says
-
-	if #next < 0 { return false }
-
-to stop the outer loop so it can do the actual return. That is,
-
-	for range f {
-		for range g {
-			...
-			return a, b
-			...
-		}
-	}
-
-becomes
-
-	{
-		var (
-			#next int
-		)
-		var #state1 = abi.RF_READY
-		f(func() bool {
-			if #state1 != abi.RF_READY { #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
-			#state1 = abi.RF_PANIC
-			var #state2 = abi.RF_READY
-			g(func() bool {
-				if #state2 != abi.RF_READY { #state2 = abi.RF_PANIC; runtime.panicrangestate(#state2) }
-				...
-				{
-					// return a, b
-					#rv1, #rv2 = a, b
-					#next = -1
-					#state2 = abi.RF_DONE
-					return false
-				}
-				...
-				#state2 = abi.RF_READY
-				return true
-			})
-	        if #state2 == abi.RF_PANIC {
-	        	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-	        }
-			#state2 = abi.RF_EXHAUSTED
-			if #next < 0 {
-				#state1 = abi.RF_DONE
-				return false
-			}
-			#state1 = abi.RF_READY
-			return true
-		})
-	    if #state1 == abi.RF_PANIC {
-	       	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-	    }
-		#state1 = abi.RF_EXHAUSTED
-		if #next == -1 {
-			return
-		}
-	}
-
-# Labeled break/continue of range-over-func loops
-
-For a labeled break or continue of an outer range-over-func, we
-use positive #next values.
-
-Any such labeled break or continue
-really means "do N breaks" or "do N breaks and 1 continue".
-
-The positive #next value tells which level of loop N to target
-with a break or continue, where perLoopStep*N means break out of
-level N and perLoopStep*N-1 means continue into level N.  The
-outermost loop has level 1, therefore #next == perLoopStep means
-to break from the outermost loop, and #next == perLoopStep-1 means
-to continue the outermost loop.
-
-Loops that might need to propagate a labeled break or continue
-add one or both of these to the #next checks:
-
-	    // N == depth of this loop, one less than the one just exited.
-		if #next != 0 {
-		  if #next >= perLoopStep*N-1 { // break or continue this loop
-		  	if #next >= perLoopStep*N+1 { // error checking
-		  	   // TODO reason about what exactly can appear
-		  	   // here given full  or partial checking.
-	           runtime.panicrangestate(abi.RF_DONE)
-		  	}
-		  	rv := #next & 1 == 1 // code generates into #next&1
-			#next = 0
-			return rv
-		  }
-		  return false // or handle returns and gotos
-		}
-
-For example (with perLoopStep == 2)
-
-	F: for range f { // 1, 2
-		for range g { // 3, 4
-			for range h {
-				...
-				break F
-				...
-				...
-				continue F
-				...
-			}
-		}
-		...
-	}
-
-becomes
-
-	{
-		var #next int
-		var #state1 = abi.RF_READY
-		f(func() { // 1,2
-			if #state1 != abi.RF_READY { #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
-			#state1 = abi.RF_PANIC
-			var #state2 = abi.RF_READY
-			g(func() { // 3,4
-				if #state2 != abi.RF_READY { #state2 = abi.RF_PANIC; runtime.panicrangestate(#state2) }
-				#state2 = abi.RF_PANIC
-				var #state3 = abi.RF_READY
-				h(func() { // 5,6
-					if #state3 != abi.RF_READY { #state3 = abi.RF_PANIC; runtime.panicrangestate(#state3) }
-					#state3 = abi.RF_PANIC
-					...
-					{
-						// break F
-						#next = 2
-						#state3 = abi.RF_DONE
-						return false
-					}
-					...
-					{
-						// continue F
-						#next = 1
-						#state3 = abi.RF_DONE
-						return false
-					}
-					...
-					#state3 = abi.RF_READY
-					return true
-				})
-				if #state3 == abi.RF_PANIC {
-					panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-				}
-				#state3 = abi.RF_EXHAUSTED
-				if #next != 0 {
-					// no breaks or continues targeting this loop
-					#state2 = abi.RF_DONE
-					return false
-				}
-				return true
-			})
-	    	if #state2 == abi.RF_PANIC {
-	       		panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-	   		}
-			#state2 = abi.RF_EXHAUSTED
-			if #next != 0 { // just exited g, test for break/continue applied to f/F
-				if #next >= 1 {
-					if #next >= 3 { runtime.panicrangestate(abi.RF_DONE) } // error
-					rv := #next&1 == 1
-					#next = 0
-					return rv
-				}
-				#state1 = abi.RF_DONE
-				return false
-			}
-			...
-			return true
-		})
-	    if #state1 == abi.RF_PANIC {
-	       	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
-	    }
-		#state1 = abi.RF_EXHAUSTED
-	}
-
-Note that the post-h checks only consider a break,
-since no generated code tries to continue g.
-
-# Gotos and other labeled break/continue
-
-The final control flow translations are goto and break/continue of a
-non-range-over-func statement. In both cases, we may need to break
-out of one or more range-over-func loops before we can do the actual
-control flow statement. Each such break/continue/goto L statement is
-assigned a unique negative #next value (since -1 is return). Then
-the post-checks for a given loop test for the specific codes that
-refer to labels directly targetable from that block. Otherwise, the
-generic
-
-	if #next < 0 { return false }
-
-check handles stopping the next loop to get one step closer to the label.
-
-For example
-
-	Top: print("start\n")
-	for range f {
-		for range g {
-			...
-			for range h {
-				...
-				goto Top
-				...
-			}
-		}
-	}
-
-becomes
-
-	Top: print("start\n")
-	{
-		var #next int
-		var #state1 = abi.RF_READY
-		f(func() {
-			if #state1 != abi.RF_READY{ #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
-			#state1 = abi.RF_PANIC
-			var #state2 = abi.RF_READY
-			g(func() {
-				if #state2 != abi.RF_READY { #state2 = abi.RF_PANIC; runtime.panicrangestate(#state2) }
-				#state2 = abi.RF_PANIC
-				...
-				var #state3 bool = abi.RF_READY
-				h(func() {
-					if #state3 != abi.RF_READY { #state3 = abi.RF_PANIC; runtime.panicrangestate(#state3) }
-					#state3 = abi.RF_PANIC
-					...
-					{
-						// goto Top
-						#next = -3
-						#state3 = abi.RF_DONE
-						return false
-					}
-					...
-					#state3 = abi.RF_READY
-					return true
-				})
-				if #state3 == abi.RF_PANIC {runtime.panicrangestate(abi.RF_MISSING_PANIC)}
-				#state3 = abi.RF_EXHAUSTED
-				if #next < 0 {
-					#state2 = abi.RF_DONE
-					return false
-				}
-				#state2 = abi.RF_READY
-				return true
-			})
-			if #state2 == abi.RF_PANIC {runtime.panicrangestate(abi.RF_MISSING_PANIC)}
-			#state2 = abi.RF_EXHAUSTED
-			if #next < 0 {
-				#state1 = abi.RF_DONE
-				return false
-			}
-			#state1 = abi.RF_READY
-			return true
-		})
-		if #state1 == abi.RF_PANIC {runtime.panicrangestate(abi.RF_MISSING_PANIC)}
-		#state1 = abi.RF_EXHAUSTED
-		if #next == -3 {
-			#next = 0
-			goto Top
-		}
-	}
-
-Labeled break/continue to non-range-over-funcs are handled the same
-way as goto.
-
-# Defers
-
-The last wrinkle is handling defer statements. If we have
-
-	for range f {
-		defer print("A")
-	}
-
-we cannot rewrite that into
-
-	f(func() {
-		defer print("A")
-	})
-
-because the deferred code will run at the end of the iteration, not
-the end of the containing function. To fix that, the runtime provides
-a special hook that lets us obtain a defer "token" representing the
-outer function and then use it in a later defer to attach the deferred
-code to that outer function.
-
-Normally,
-
-	defer print("A")
-
-compiles to
-
-	runtime.deferproc(func() { print("A") })
-
-This changes in a range-over-func. For example:
-
-	for range f {
-		defer print("A")
-	}
-
-compiles to
-
-	var #defers = runtime.deferrangefunc()
-	f(func() {
-		runtime.deferprocat(func() { print("A") }, #defers)
-	})
-
-For this rewriting phase, we insert the explicit initialization of
-#defers and then attach the #defers variable to the CallStmt
-representing the defer. That variable will be propagated to the
-backend and will cause the backend to compile the defer using
-deferprocat instead of an ordinary deferproc.
-
-TODO: Could call runtime.deferrangefuncend after f.
-
-# Recover
-
-A call to recover has the same problem. In
-
-	for range f {
-		recover()
-	}
-
-the call is in the body of the loop, so it runs in the frame of the func
-literal the body is rewritten into, called from the iterator, rather than
-in the frame of the function containing the loop. The runtime decides
-whether a recover takes effect by looking at the frame it was called in,
-so left alone the recover would never take effect, even though in the
-source it sits directly in a function that a panicking caller deferred.
-
-Whether such a recover takes effect depends only on the frame the loop is
-in, so the runtime can decide that part on entry to the function, while
-that frame is the current one, and hand back the panic the body would
-recover:
-
-	var #recover = runtime.recoverrangefunc()
-	f(func() {
-		runtime.gorecoverat(#recover)
-	})
-
-The token is a heap-allocated identity for the panic, or nil if a recover
-in the body would not take effect. Unlike the frame it stands for, or the
-stack-allocated panic itself, it does not move when the stack is copied,
-so the body can hold onto it even if it escapes to the heap. gorecoverat
-recovers that panic if it is still the one being processed.
-*/
+/**
+ * Package rangefunc rewrites range-over-func to code that doesn't use range-over-funcs.
+ * Rewriting the construct in the front end, before noder, means the functions generated during
+ * the rewrite are available in a noder-generated representation for inlining by the back end.
+ *
+ * # Theory of Operation
+ *
+ * The basic idea is to rewrite
+ *
+ *	for x := range f {
+ *		...
+ *	}
+ *
+ * into
+ *
+ *	f(func(x T) bool {
+ *		...
+ *	})
+ *
+ * But it's not usually that easy.
+ *
+ * # Range variables
+ *
+ * For a range not using :=, the assigned variables cannot be function parameters
+ * in the generated body function. Instead, we allocate fake parameters and
+ * start the body with an assignment. For example:
+ *
+ *	for expr1, expr2 = range f {
+ *		...
+ *	}
+ *
+ * becomes
+ *
+ *	f(func(#p1 T1, #p2 T2) bool {
+ *		expr1, expr2 = #p1, #p2
+ *		...
+ *	})
+ *
+ * (All the generated variables have a # at the start to signal that they
+ * are internal variables when looking at the generated code in a
+ * debugger. Because variables have all been resolved to the specific
+ * objects they represent, there is no danger of using plain "p1" and
+ * colliding with a Go variable named "p1"; the # is just nice to have,
+ * not for correctness.)
+ *
+ * It can also happen that there are fewer range variables than function
+ * arguments, in which case we end up with something like
+ *
+ *	f(func(x T1, _ T2) bool {
+ *		...
+ *	})
+ *
+ * or
+ *
+ *	f(func(#p1 T1, #p2 T2, _ T3) bool {
+ *		expr1, expr2 = #p1, #p2
+ *		...
+ *	})
+ *
+ * # Return
+ *
+ * If the body contains a "break", that break turns into "return false",
+ * to tell f to stop. And if the body contains a "continue", that turns
+ * into "return true", to tell f to proceed with the next value.
+ * Those are the easy cases.
+ *
+ * If the body contains a return or a break/continue/goto L, then we need
+ * to rewrite that into code that breaks out of the loop and then
+ * triggers that control flow. In general we rewrite
+ *
+ *	for x := range f {
+ *		...
+ *	}
+ *
+ * into
+ *
+ *	{
+ *		var #next int
+ *		f(func(x T1) bool {
+ *			...
+ *			return true
+ *		})
+ *		... check #next ...
+ *	}
+ *
+ * The variable #next is an integer code that says what to do when f
+ * returns. Each difficult statement sets #next and then returns false to
+ * stop f.
+ *
+ * A plain "return" rewrites to {#next = -1; return false}.
+ * The return false breaks the loop. Then when f returns, the "check
+ * #next" section includes
+ *
+ *	if #next == -1 { return }
+ *
+ * which causes the return we want.
+ *
+ * Return with arguments is more involved, and has to deal with
+ * corner cases involving panic, defer, and recover.  The results
+ * of the enclosing function or closure are rewritten to give them
+ * names if they don't have them already, and the names are assigned
+ * at the return site.
+ *
+ *	  func foo() (#rv1 A, #rv2 B) {
+ *
+ *		{
+ *			var (
+ *				#next int
+ *			)
+ *			f(func(x T1) bool {
+ *				...
+ *				{
+ *					// return a, b
+ *					#rv1, #rv2 = a, b
+ *					#next = -1
+ *					return false
+ *				}
+ *				...
+ *				return true
+ *			})
+ *			if #next == -1 { return }
+ *		}
+ *
+ * # Checking
+ *
+ * To permit checking that an iterator is well-behaved -- that is, that
+ * it does not call the loop body again after it has returned false or
+ * after the entire loop has exited (it might retain a copy of the body
+ * function, or pass it to another goroutine) -- each generated loop has
+ * its own #stateK variable that is used to check for permitted call
+ * patterns to the yield function for a loop body.
+ *
+ * The state values are:
+ *
+ * abi.RF_DONE = 0      // body of loop has exited in a non-panic way
+ * abi.RF_READY = 1     // body of loop has not exited yet, is not running
+ * abi.RF_PANIC = 2     // body of loop is either currently running, or has panicked
+ * abi.RF_EXHAUSTED = 3 // iterator function call, e.g. f(func(x t){...}), returned so the sequence is "exhausted".
+ *
+ * abi.RF_MISSING_PANIC = 4 // used to report errors.
+ *
+ * The value of #stateK transitions
+ * (1) before calling the iterator function,
+ *
+ *	var #stateN = abi.RF_READY
+ *
+ * (2) after the iterator function call returns,
+ *
+ *	if #stateN == abi.RF_PANIC {
+ *		panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *	}
+ *	#stateN = abi.RF_EXHAUSTED
+ *
+ * (3) at the beginning of the iteration of the loop body,
+ *
+ *	if #stateN != abi.RF_READY { #stateN = abi.RF_PANIC ; runtime.panicrangestate(#stateN) }
+ *	#stateN = abi.RF_PANIC
+ *	// This is slightly rearranged below for better code generation.
+ *
+ * (4) when loop iteration continues,
+ *
+ *	#stateN = abi.RF_READY
+ *	[return true]
+ *
+ * (5) when control flow exits the loop body.
+ *
+ *	#stateN = abi.RF_DONE
+ *	[return false]
+ *
+ * For example:
+ *
+ *	for x := range f {
+ *		...
+ *		if ... { break }
+ *		...
+ *	}
+ *
+ * becomes
+ *
+ *		{
+ *			var #state1 = abi.RF_READY
+ *			f(func(x T1) bool {
+ *				if #state1 != abi.RF_READY { #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
+ *				#state1 = abi.RF_PANIC
+ *				...
+ *				if ... { #state1 = abi.RF_DONE ; return false }
+ *				...
+ *				#state1 = abi.RF_READY
+ *				return true
+ *			})
+ *	        if #state1 == abi.RF_PANIC {
+ *	        	// the code for the loop body did not return normally
+ *	        	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *	        }
+ *			#state1 = abi.RF_EXHAUSTED
+ *		}
+ *
+ * # Nested Loops
+ *
+ * So far we've only considered a single loop. If a function contains a
+ * sequence of loops, each can be translated individually. But loops can
+ * be nested. It would work to translate the innermost loop and then
+ * translate the loop around it, and so on, except that there'd be a lot
+ * of rewriting of rewritten code and the overall traversals could end up
+ * taking time quadratic in the depth of the nesting. To avoid all that,
+ * we use a single rewriting pass that handles a top-most range-over-func
+ * loop and all the range-over-func loops it contains at the same time.
+ *
+ * If we need to return from inside a doubly-nested loop, the rewrites
+ * above stay the same, but the check after the inner loop only says
+ *
+ *	if #next < 0 { return false }
+ *
+ * to stop the outer loop so it can do the actual return. That is,
+ *
+ *	for range f {
+ *		for range g {
+ *			...
+ *			return a, b
+ *			...
+ *		}
+ *	}
+ *
+ * becomes
+ *
+ *	{
+ *		var (
+ *			#next int
+ *		)
+ *		var #state1 = abi.RF_READY
+ *		f(func() bool {
+ *			if #state1 != abi.RF_READY { #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
+ *			#state1 = abi.RF_PANIC
+ *			var #state2 = abi.RF_READY
+ *			g(func() bool {
+ *				if #state2 != abi.RF_READY { #state2 = abi.RF_PANIC; runtime.panicrangestate(#state2) }
+ *				...
+ *				{
+ *					// return a, b
+ *					#rv1, #rv2 = a, b
+ *					#next = -1
+ *					#state2 = abi.RF_DONE
+ *					return false
+ *				}
+ *				...
+ *				#state2 = abi.RF_READY
+ *				return true
+ *			})
+ *	        if #state2 == abi.RF_PANIC {
+ *	        	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *	        }
+ *			#state2 = abi.RF_EXHAUSTED
+ *			if #next < 0 {
+ *				#state1 = abi.RF_DONE
+ *				return false
+ *			}
+ *			#state1 = abi.RF_READY
+ *			return true
+ *		})
+ *	    if #state1 == abi.RF_PANIC {
+ *	       	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *	    }
+ *		#state1 = abi.RF_EXHAUSTED
+ *		if #next == -1 {
+ *			return
+ *		}
+ *	}
+ *
+ * # Labeled break/continue of range-over-func loops
+ *
+ * For a labeled break or continue of an outer range-over-func, we
+ * use positive #next values.
+ *
+ * Any such labeled break or continue
+ * really means "do N breaks" or "do N breaks and 1 continue".
+ *
+ * The positive #next value tells which level of loop N to target
+ * with a break or continue, where perLoopStep*N means break out of
+ * level N and perLoopStep*N-1 means continue into level N.  The
+ * outermost loop has level 1, therefore #next == perLoopStep means
+ * to break from the outermost loop, and #next == perLoopStep-1 means
+ * to continue the outermost loop.
+ *
+ * Loops that might need to propagate a labeled break or continue
+ * add one or both of these to the #next checks:
+ *
+ *	    // N == depth of this loop, one less than the one just exited.
+ *		if #next != 0 {
+ *		  if #next >= perLoopStep*N-1 { // break or continue this loop
+ *		  	if #next >= perLoopStep*N+1 { // error checking
+ *		  	   // TODO reason about what exactly can appear
+ *		  	   // here given full  or partial checking.
+ *	           runtime.panicrangestate(abi.RF_DONE)
+ *		  	}
+ *		  	rv := #next & 1 == 1 // code generates into #next&1
+ *			#next = 0
+ *			return rv
+ *		  }
+ *		  return false // or handle returns and gotos
+ *		}
+ *
+ * For example (with perLoopStep == 2)
+ *
+ *	F: for range f { // 1, 2
+ *		for range g { // 3, 4
+ *			for range h {
+ *				...
+ *				break F
+ *				...
+ *				...
+ *				continue F
+ *				...
+ *			}
+ *		}
+ *		...
+ *	}
+ *
+ * becomes
+ *
+ *	{
+ *		var #next int
+ *		var #state1 = abi.RF_READY
+ *		f(func() { // 1,2
+ *			if #state1 != abi.RF_READY { #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
+ *			#state1 = abi.RF_PANIC
+ *			var #state2 = abi.RF_READY
+ *			g(func() { // 3,4
+ *				if #state2 != abi.RF_READY { #state2 = abi.RF_PANIC; runtime.panicrangestate(#state2) }
+ *				#state2 = abi.RF_PANIC
+ *				var #state3 = abi.RF_READY
+ *				h(func() { // 5,6
+ *					if #state3 != abi.RF_READY { #state3 = abi.RF_PANIC; runtime.panicrangestate(#state3) }
+ *					#state3 = abi.RF_PANIC
+ *					...
+ *					{
+ *						// break F
+ *						#next = 2
+ *						#state3 = abi.RF_DONE
+ *						return false
+ *					}
+ *					...
+ *					{
+ *						// continue F
+ *						#next = 1
+ *						#state3 = abi.RF_DONE
+ *						return false
+ *					}
+ *					...
+ *					#state3 = abi.RF_READY
+ *					return true
+ *				})
+ *				if #state3 == abi.RF_PANIC {
+ *					panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *				}
+ *				#state3 = abi.RF_EXHAUSTED
+ *				if #next != 0 {
+ *					// no breaks or continues targeting this loop
+ *					#state2 = abi.RF_DONE
+ *					return false
+ *				}
+ *				return true
+ *			})
+ *	    	if #state2 == abi.RF_PANIC {
+ *	       		panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *	   		}
+ *			#state2 = abi.RF_EXHAUSTED
+ *			if #next != 0 { // just exited g, test for break/continue applied to f/F
+ *				if #next >= 1 {
+ *					if #next >= 3 { runtime.panicrangestate(abi.RF_DONE) } // error
+ *					rv := #next&1 == 1
+ *					#next = 0
+ *					return rv
+ *				}
+ *				#state1 = abi.RF_DONE
+ *				return false
+ *			}
+ *			...
+ *			return true
+ *		})
+ *	    if #state1 == abi.RF_PANIC {
+ *	       	panic(runtime.panicrangestate(abi.RF_MISSING_PANIC))
+ *	    }
+ *		#state1 = abi.RF_EXHAUSTED
+ *	}
+ *
+ * Note that the post-h checks only consider a break,
+ * since no generated code tries to continue g.
+ *
+ * # Gotos and other labeled break/continue
+ *
+ * The final control flow translations are goto and break/continue of a
+ * non-range-over-func statement. In both cases, we may need to break
+ * out of one or more range-over-func loops before we can do the actual
+ * control flow statement. Each such break/continue/goto L statement is
+ * assigned a unique negative #next value (since -1 is return). Then
+ * the post-checks for a given loop test for the specific codes that
+ * refer to labels directly targetable from that block. Otherwise, the
+ * generic
+ *
+ *	if #next < 0 { return false }
+ *
+ * check handles stopping the next loop to get one step closer to the label.
+ *
+ * For example
+ *
+ *	Top: print("start\n")
+ *	for range f {
+ *		for range g {
+ *			...
+ *			for range h {
+ *				...
+ *				goto Top
+ *				...
+ *			}
+ *		}
+ *	}
+ *
+ * becomes
+ *
+ *	Top: print("start\n")
+ *	{
+ *		var #next int
+ *		var #state1 = abi.RF_READY
+ *		f(func() {
+ *			if #state1 != abi.RF_READY{ #state1 = abi.RF_PANIC; runtime.panicrangestate(#state1) }
+ *			#state1 = abi.RF_PANIC
+ *			var #state2 = abi.RF_READY
+ *			g(func() {
+ *				if #state2 != abi.RF_READY { #state2 = abi.RF_PANIC; runtime.panicrangestate(#state2) }
+ *				#state2 = abi.RF_PANIC
+ *				...
+ *				var #state3 bool = abi.RF_READY
+ *				h(func() {
+ *					if #state3 != abi.RF_READY { #state3 = abi.RF_PANIC; runtime.panicrangestate(#state3) }
+ *					#state3 = abi.RF_PANIC
+ *					...
+ *					{
+ *						// goto Top
+ *						#next = -3
+ *						#state3 = abi.RF_DONE
+ *						return false
+ *					}
+ *					...
+ *					#state3 = abi.RF_READY
+ *					return true
+ *				})
+ *				if #state3 == abi.RF_PANIC {runtime.panicrangestate(abi.RF_MISSING_PANIC)}
+ *				#state3 = abi.RF_EXHAUSTED
+ *				if #next < 0 {
+ *					#state2 = abi.RF_DONE
+ *					return false
+ *				}
+ *				#state2 = abi.RF_READY
+ *				return true
+ *			})
+ *			if #state2 == abi.RF_PANIC {runtime.panicrangestate(abi.RF_MISSING_PANIC)}
+ *			#state2 = abi.RF_EXHAUSTED
+ *			if #next < 0 {
+ *				#state1 = abi.RF_DONE
+ *				return false
+ *			}
+ *			#state1 = abi.RF_READY
+ *			return true
+ *		})
+ *		if #state1 == abi.RF_PANIC {runtime.panicrangestate(abi.RF_MISSING_PANIC)}
+ *		#state1 = abi.RF_EXHAUSTED
+ *		if #next == -3 {
+ *			#next = 0
+ *			goto Top
+ *		}
+ *	}
+ *
+ * Labeled break/continue to non-range-over-funcs are handled the same
+ * way as goto.
+ *
+ * # Defers
+ *
+ * The last wrinkle is handling defer statements. If we have
+ *
+ *	for range f {
+ *		defer print("A")
+ *	}
+ *
+ * we cannot rewrite that into
+ *
+ *	f(func() {
+ *		defer print("A")
+ *	})
+ *
+ * because the deferred code will run at the end of the iteration, not
+ * the end of the containing function. To fix that, the runtime provides
+ * a special hook that lets us obtain a defer "token" representing the
+ * outer function and then use it in a later defer to attach the deferred
+ * code to that outer function.
+ *
+ * Normally,
+ *
+ *	defer print("A")
+ *
+ * compiles to
+ *
+ *	runtime.deferproc(func() { print("A") })
+ *
+ * This changes in a range-over-func. For example:
+ *
+ *	for range f {
+ *		defer print("A")
+ *	}
+ *
+ * compiles to
+ *
+ *	var #defers = runtime.deferrangefunc()
+ *	f(func() {
+ *		runtime.deferprocat(func() { print("A") }, #defers)
+ *	})
+ *
+ * For this rewriting phase, we insert the explicit initialization of
+ * #defers and then attach the #defers variable to the CallStmt
+ * representing the defer. That variable will be propagated to the
+ * backend and will cause the backend to compile the defer using
+ * deferprocat instead of an ordinary deferproc.
+ *
+ * TODO: Could call runtime.deferrangefuncend after f.
+ *
+ * # Recover
+ *
+ * A call to recover has the same problem. In
+ *
+ *	for range f {
+ *		recover()
+ *	}
+ *
+ * the call is in the body of the loop, so it runs in the frame of the func
+ * literal the body is rewritten into, called from the iterator, rather than
+ * in the frame of the function containing the loop. The runtime decides
+ * whether a recover takes effect by looking at the frame it was called in,
+ * so left alone the recover would never take effect, even though in the
+ * source it sits directly in a function that a panicking caller deferred.
+ *
+ * Whether such a recover takes effect depends only on the frame the loop is
+ * in, so the runtime can decide that part on entry to the function, while
+ * that frame is the current one, and hand back the panic the body would
+ * recover:
+ *
+ *	var #recover = runtime.recoverrangefunc()
+ *	f(func() {
+ *		runtime.gorecoverat(#recover)
+ *	})
+ *
+ * The token is a heap-allocated identity for the panic, or nil if a recover
+ * in the body would not take effect. Unlike the frame it stands for, or the
+ * stack-allocated panic itself, it does not move when the stack is copied,
+ * so the body can hold onto it even if it escapes to the heap. gorecoverat
+ * recovers that panic if it is still the one being processed.
+ */
 package rangefunc
 
 import base from "cmd/compile/internal/base"
@@ -570,9 +570,11 @@ import os from "os"
 // nopos is the zero syntax.Pos.
 var nopos: syntax.Pos
 
-// A rewriter implements rewriting the range-over-funcs in a given function.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported rewriter type, as before the migration.
+/**
+ * A rewriter implements rewriting the range-over-funcs in a given function.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported rewriter type, as before the migration.
+ */
 interface Rewriter {
 	pkg: *types2.Package
 	info: *types2.Info
@@ -608,17 +610,21 @@ interface Rewriter {
 	rangefuncBodyClosures: map[*syntax.FuncLit]boolean
 }
 
-// A branch is a single labeled branch.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported branch type, as before the migration.
+/**
+ * A branch is a single labeled branch.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported branch type, as before the migration.
+ */
 interface Branch {
 	tok: syntax.Token
 	label: string
 }
 
-// A forLoop describes a single range-over-func loop being processed.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported forLoop type, as before the migration.
+/**
+ * A forLoop describes a single range-over-func loop being processed.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported forLoop type, as before the migration.
+ */
 interface ForLoop {
 	nfor: *syntax.ForStmt // actual syntax
 	stateVar: *types2.Var     // #state variable for this loop
@@ -635,9 +641,11 @@ export State
 
 type State (int)
 
-// Rewrite rewrites all the range-over-funcs in the files.
-// It returns the set of function literals generated from rangefunc loop bodies.
-// This allows for rangefunc loop bodies to be distinguished by debuggers.
+/**
+ * Rewrite rewrites all the range-over-funcs in the files.
+ * It returns the set of function literals generated from rangefunc loop bodies.
+ * This allows for rangefunc loop bodies to be distinguished by debuggers.
+ */
 export Rewrite
 
 func Rewrite(pkg: *types2.Package, info: *types2.Info, files: []*syntax.File): map[*syntax.FuncLit]boolean {
@@ -646,9 +654,11 @@ func Rewrite(pkg: *types2.Package, info: *types2.Info, files: []*syntax.File): m
 		var file: *syntax.File
 		for (_, file = range files) {
 			syntax.Inspect(file, func(n: syntax.Node): boolean {
-			// Migration note: the type switch over n is spelled with
-			// assertions hoisted above a boolean switch, in the same
-			// case order, as type switches have no native spelling.
+			/**
+			 * Migration note: the type switch over n is spelled with
+			 * assertions hoisted above a boolean switch, in the same
+			 * case order, as type switches have no native spelling.
+			 */
 			var nFuncDecl, isFuncDecl = n.(*syntax.FuncDecl)
 			var nFuncLit, isFuncLit = n.(*syntax.FuncLit)
 			switch () {
@@ -701,14 +711,18 @@ func (r: *Rewriter) checkFuncMisuse(): boolean {
 	return base.Debug.RangeFuncCheck != 0
 }
 
-// inspect is a callback for syntax.Inspect that drives the actual rewriting.
-// If it sees a func literal, it kicks off a separate rewrite for that literal.
-// Otherwise, it maintains a stack of range-over-func loops and
-// converts each in turn.
+/**
+ * inspect is a callback for syntax.Inspect that drives the actual rewriting.
+ * If it sees a func literal, it kicks off a separate rewrite for that literal.
+ * Otherwise, it maintains a stack of range-over-func loops and
+ * converts each in turn.
+ */
 func (r: *Rewriter) inspect(n: syntax.Node): boolean {
-	// Migration note: the type switch over n is spelled with
-	// assertions hoisted above a boolean switch, in the same
-	// case order, as type switches have no native spelling.
+	/**
+	 * Migration note: the type switch over n is spelled with
+	 * assertions hoisted above a boolean switch, in the same
+	 * case order, as type switches have no native spelling.
+	 */
 	var nFuncLit2, isFuncLit2 = n.(*syntax.FuncLit)
 	var isNil2 = n == null
 	switch () {
@@ -744,14 +758,16 @@ func (r: *Rewriter) inspect(n: syntax.Node): boolean {
 		// n == nil signals that we are done visiting
 		// the top-of-stack node's children. Find it.
 		n = r.stack[len(r.stack)-1]
-		// If we are inside a range-over-func,
-		// take this moment to replace any break/continue/goto/return
-		// statements directly contained in this node.
-		// Also replace any converted for statements
-		// with the rewritten block.
-		// Migration note: the type switch over n is spelled with
-		// assertions hoisted above a boolean switch, in the same
-		// case order, as type switches have no native spelling.
+		/**
+		 * If we are inside a range-over-func,
+		 * take this moment to replace any break/continue/goto/return
+		 * statements directly contained in this node.
+		 * Also replace any converted for statements
+		 * with the rewritten block.
+		 * Migration note: the type switch over n is spelled with
+		 * assertions hoisted above a boolean switch, in the same
+		 * case order, as type switches have no native spelling.
+		 */
 		var nBlockStmt5, isBlockStmt5 = n.(*syntax.BlockStmt)
 		var nCaseClause5, isCaseClause5 = n.(*syntax.CaseClause)
 		var nCommClause5, isCommClause5 = n.(*syntax.CommClause)
@@ -824,10 +840,12 @@ func (r: *Rewriter) startLoop(loop: *ForLoop) {
 	}
 }
 
-// editStmt returns the replacement for the statement x,
-// or x itself if it should be left alone.
-// This includes the for loops we are converting,
-// as left in x.rewritten by r.endLoop.
+/**
+ * editStmt returns the replacement for the statement x,
+ * or x itself if it should be left alone.
+ * This includes the for loops we are converting,
+ * as left in x.rewritten by r.endLoop.
+ */
 func (r: *Rewriter) editStmt(x: syntax.Stmt): syntax.Stmt {
 	{
 		{
@@ -842,9 +860,11 @@ func (r: *Rewriter) editStmt(x: syntax.Stmt): syntax.Stmt {
 			}
 		}
 		if (len(r.forStack) > 0) {
-			// Migration note: the type switch over x is spelled with
-			// assertions hoisted above a boolean switch, in the same
-			// case order, as type switches have no native spelling.
+			/**
+			 * Migration note: the type switch over x is spelled with
+			 * assertions hoisted above a boolean switch, in the same
+			 * case order, as type switches have no native spelling.
+			 */
 			var xBranchStmt3, isBranchStmt3 = x.(*syntax.BranchStmt)
 			var xCallStmt3, isCallStmt3 = x.(*syntax.CallStmt)
 			var xReturnStmt3, isReturnStmt3 = x.(*syntax.ReturnStmt)
@@ -904,10 +924,12 @@ func (r: *Rewriter) editRecover(x: *syntax.CallExpr) {
 			return
 		}
 	}
-	// "defer recover()" and "go recover()" do not recover, whether or not
-	// they appear in a loop body: the call is not made by the body but by
-	// the runtime later, or on another goroutine. Leave them alone, so that
-	// they keep meaning what they mean outside a loop.
+	/**
+	 * "defer recover()" and "go recover()" do not recover, whether or not
+	 * they appear in a loop body: the call is not made by the body but by
+	 * the runtime later, or on another goroutine. Leave them alone, so that
+	 * they keep meaning what they mean outside a loop.
+	 */
 	if (len(r.stack) >= 2) {
 		{
 			var call, ok = r.stack[len(r.stack)-2].(*syntax.CallStmt)
@@ -916,10 +938,12 @@ func (r: *Rewriter) editRecover(x: *syntax.CallExpr) {
 			}
 		}
 	}
-	// The call is in the body of a range-over-func loop, which runs in a
-	// frame of its own. Hand the runtime the token for the frame of the
-	// function the loop is written in, so that it can decide whether to
-	// recover as if the call were made where it is in the source.
+	/**
+	 * The call is in the body of a range-over-func loop, which runs in a
+	 * frame of its own. Hand the runtime the token for the frame of the
+	 * function the loop is written in, so that it can decide whether to
+	 * recover as if the call were made where it is in the source.
+	 */
 	x.Fun = runtimeSym(r.info, "gorecoverat")
 	setPos(x.Fun, x.Pos())
 	x.ArgList = []syntax.Expr{r.recoverToken()}
@@ -1002,16 +1026,20 @@ func (r: *Rewriter) editReturn(x: *syntax.ReturnStmt): syntax.Stmt {
 	return bl
 }
 
-// perLoopStep is part of the encoding of loop-spanning control flow
-// for function range iterators.  Each multiple of two encodes a "return false"
-// passing control to an enclosing iterator; a terminal value of 1 encodes
-// "return true" (i.e., local continue) from the body function, and a terminal
-// value of 0 encodes executing the remainder of the body function.
+/**
+ * perLoopStep is part of the encoding of loop-spanning control flow
+ * for function range iterators.  Each multiple of two encodes a "return false"
+ * passing control to an enclosing iterator; a terminal value of 1 encodes
+ * "return true" (i.e., local continue) from the body function, and a terminal
+ * value of 0 encodes executing the remainder of the body function.
+ */
 const perLoopStep = 2
 
-// editBranch returns the replacement for the branch statement x,
-// or x itself if it should be left alone.
-// See the package doc comment above for more context.
+/**
+ * editBranch returns the replacement for the branch statement x,
+ * or x itself if it should be left alone.
+ * See the package doc comment above for more context.
+ */
 func (r: *Rewriter) editBranch(x: *syntax.BranchStmt): syntax.Stmt {
 	if (x.Tok == syntax.Fallthrough) {
 		// Fallthrough is unaffected by the rewrite.
@@ -1035,12 +1063,14 @@ func (r: *Rewriter) editBranch(x: *syntax.BranchStmt): syntax.Stmt {
 	var next: int
 	var ret: *syntax.ReturnStmt
 	if (x.Tok == syntax.Goto || i < 0) {
-		// goto Label
-		// or break/continue of labeled non-range-over-func loop (x.Label != nil).
-		// We may be able to leave it alone, or we may have to break
-		// out of one or more nested loops and then use #next to signal
-		// to complete the break/continue/goto.
-		// Figure out which range-over-func loop contains the label.
+		/**
+		 * goto Label
+		 * or break/continue of labeled non-range-over-func loop (x.Label != nil).
+		 * We may be able to leave it alone, or we may have to break
+		 * out of one or more nested loops and then use #next to signal
+		 * to complete the break/continue/goto.
+		 * Figure out which range-over-func loop contains the label.
+		 */
 		r.computeBranchNext()
 		var nfor = r.forStack[len(r.forStack)-1].nfor
 		var label = x.Label.Value
@@ -1073,9 +1103,11 @@ func (r: *Rewriter) editBranch(x: *syntax.BranchStmt): syntax.Stmt {
 	} else {
 		// break/continue of labeled range-over-func loop.
 		if (exitFrom == len(r.forStack)) {
-			// Simple break or continue.
-			// Continue returns true, break returns false, optionally both adjust state,
-			// neither modifies #next.
+			/**
+			 * Simple break or continue.
+			 * Continue returns true, break returns false, optionally both adjust state,
+			 * neither modifies #next.
+			 */
 			var state: abi.RF_State
 			if (x.Tok == syntax.Continue) {
 				ret = &syntax.ReturnStmt{Results: r.useObj(r.true)}
@@ -1151,10 +1183,12 @@ func (r: *Rewriter) computeBranchNext() {
 			{
 			var lit, ok = n.(*syntax.FuncLit)
 			if (ok && !r.rangefuncBodyClosures[lit]) {
-				// Labels in a function literal are in a different scope
-				// and cannot be the target of a branch in this function.
-				// (Function literals generated for range-over-func loop
-				// bodies hold this function's statements and are visited.)
+				/**
+				 * Labels in a function literal are in a different scope
+				 * and cannot be the target of a branch in this function.
+				 * (Function literals generated for range-over-func loop
+				 * bodies hold this function's statements and are visited.)
+				 */
 				return false
 			}
 			}
@@ -1197,10 +1231,12 @@ func (r: *Rewriter) computeBranchNext() {
 	}
 }
 
-// endLoop finishes the conversion of a range-over-func loop.
-// We have inspected and rewritten the body of the loop and can now
-// construct the body function and rewrite the for loop into a call
-// bracketed by any declarations and checks it requires.
+/**
+ * endLoop finishes the conversion of a range-over-func loop.
+ * We have inspected and rewritten the body of the loop and can now
+ * construct the body function and rewrite the for loop into a call
+ * bracketed by any declarations and checks it requires.
+ */
 func (r: *Rewriter) endLoop(loop: *ForLoop) {
 	// Pick apart for range X { ... }
 	var nfor = loop.nfor
@@ -1232,17 +1268,19 @@ func (r: *Rewriter) endLoop(loop: *ForLoop) {
 	setPos(call, start)
 	// Build checks based on #next after X(bodyFunc)
 	var checks = r.checks(loop, end)
-	// Rewrite for vars := range X { ... } to
-	//
-	//	{
-	//		r.declStmt
-	//		call
-	//		checks
-	//	}
-	//
-	// The r.declStmt can be added to by this loop or any inner loop
-	// during the creation of r.bodyFunc; it is only emitted in the outermost
-	// converted range loop.
+	/**
+	 * Rewrite for vars := range X { ... } to
+	 *
+	 *	{
+	 *		r.declStmt
+	 *		call
+	 *		checks
+	 *	}
+	 *
+	 * The r.declStmt can be added to by this loop or any inner loop
+	 * during the creation of r.bodyFunc; it is only emitted in the outermost
+	 * converted range loop.
+	 */
 	var block = &syntax.BlockStmt{Rbrace: end}
 	setPos(block, start)
 	if (len(r.forStack) == 1 && r.declStmt != null) {
@@ -1302,14 +1340,16 @@ func (r: *Rewriter) setStateAt(index: int, stateVal: abi.RF_State): *syntax.Assi
 	}
 }
 
-// bodyFunc converts the loop body (control flow has already been updated)
-// to a func literal that can be passed to the range function.
-//
-// vars is the range variables from the range statement.
-// def indicates whether this is a := range statement.
-// ftyp is the type of the function we are creating
-// start and end are the syntax positions to use for new nodes
-// that should be at the start or end of the loop.
+/**
+ * bodyFunc converts the loop body (control flow has already been updated)
+ * to a func literal that can be passed to the range function.
+ *
+ * vars is the range variables from the range statement.
+ * def indicates whether this is a := range statement.
+ * ftyp is the type of the function we are creating
+ * start and end are the syntax positions to use for new nodes
+ * that should be at the start or end of the loop.
+ */
 func (r: *Rewriter) bodyFunc(body: []syntax.Stmt, lhs: []syntax.Expr, def: boolean, ftyp: *types2.Signature, start: syntax.Pos, end: syntax.Pos): *syntax.FuncLit {
 	// Starting X(bodyFunc); build up bodyFunc first.
 	var params: []*types2.Var
@@ -1358,20 +1398,22 @@ func (r: *Rewriter) bodyFunc(body: []syntax.Stmt, lhs: []syntax.Expr, def: boole
 	bodyFunc.SetTypeInfo(tv)
 	var loop = r.forStack[len(r.forStack)-1]
 	if (r.checkFuncMisuse()) {
-		// #tmpState := #stateVarN
-		// #stateVarN = abi.RF_PANIC
-		// if #tmpState != abi.RF_READY {
-		//    runtime.panicrangestate(#tmpState)
-		// }
-		//
-		// That is a slightly code-size-optimized version of
-		//
-		// if #stateVarN != abi.RF_READY {
-		//	  #stateVarN = abi.RF_PANIC // If we ever need to specially detect "iterator swallowed checking panic" we put a different value here.
-		//    runtime.panicrangestate(#tmpState)
-		// }
-		// #stateVarN = abi.RF_PANIC
-		//
+		/**
+		 * #tmpState := #stateVarN
+		 * #stateVarN = abi.RF_PANIC
+		 * if #tmpState != abi.RF_READY {
+		 *    runtime.panicrangestate(#tmpState)
+		 * }
+		 *
+		 * That is a slightly code-size-optimized version of
+		 *
+		 * if #stateVarN != abi.RF_READY {
+		 *	  #stateVarN = abi.RF_PANIC // If we ever need to specially detect "iterator swallowed checking panic" we put a different value here.
+		 *    runtime.panicrangestate(#tmpState)
+		 * }
+		 * #stateVarN = abi.RF_PANIC
+		 *
+		 */
 		var tmpDecl, tmpState = r.declSingleVar("#tmpState", r.int.Type(), r.useObj(loop.stateVar))
 		bodyFunc.Body.List = append(bodyFunc.Body.List, tmpDecl)
 		bodyFunc.Body.List = append(bodyFunc.Body.List, r.setState(abi.RF_PANIC, start))
@@ -1413,19 +1455,21 @@ func (r: *Rewriter) checks(loop: *ForLoop, pos: syntax.Pos): []syntax.Stmt {
 			list = append(list, r.ifNext(syntax.Eql, -1, false, retStmt(null)))
 		}
 	} else {
-		// Idealized check, implemented more simply for now.
-		//	// N == depth of this loop, one less than the one just exited.
-		//	if #next != 0 {
-		//		if #next >= perLoopStep*N-1 { // this loop
-		//			if #next >= perLoopStep*N+1 { // error checking
-		//      		runtime.panicrangestate(abi.RF_DONE)
-		//   		}
-		//			rv := #next & 1 == 1 // code generates into #next&1
-		//			#next = 0
-		//			return rv
-		//		}
-		// 		return false // or handle returns and gotos
-		//	}
+		/**
+		 * Idealized check, implemented more simply for now.
+		 *	// N == depth of this loop, one less than the one just exited.
+		 *	if #next != 0 {
+		 *		if #next >= perLoopStep*N-1 { // this loop
+		 *			if #next >= perLoopStep*N+1 { // error checking
+		 *      		runtime.panicrangestate(abi.RF_DONE)
+		 *   		}
+		 *			rv := #next & 1 == 1 // code generates into #next&1
+		 *			#next = 0
+		 *			return rv
+		 *		}
+		 * 		return false // or handle returns and gotos
+		 *	}
+		 */
 		if (loop.checkRet) {
 			// Note: next < 0 also handles gotos handled by outer loops.
 			// We set checkRet in that case to trigger this check.
@@ -1477,9 +1521,11 @@ func retStmt(results: syntax.Expr): *syntax.ReturnStmt {
 	return &syntax.ReturnStmt{Results: results}
 }
 
-// ifNext returns the statement:
-//
-//	if #next op c { [#next = 0;] thens... }
+/**
+ * ifNext returns the statement:
+ *
+ *	if #next op c { [#next = 0;] thens... }
+ */
 func (r: *Rewriter) ifNext(op: syntax.Operator, c: int, zeroNext: boolean, thens: ...syntax.Stmt): syntax.Stmt {
 	var thenList: []syntax.Stmt
 	if (zeroNext) {
@@ -1511,9 +1557,11 @@ func setValueType(x: syntax.Expr, typ: syntax.Type) {
 	x.SetTypeInfo(tv)
 }
 
-// assertReady returns the statement:
-//
-//	if #tmpState != abi.RF_READY { runtime.panicrangestate(#tmpState) }
+/**
+ * assertReady returns the statement:
+ *
+ *	if #tmpState != abi.RF_READY { runtime.panicrangestate(#tmpState) }
+ */
 func (r: *Rewriter) assertReady(start: syntax.Pos, tmpState: *types2.Var): syntax.Stmt {
 	var nif = &syntax.IfStmt{
 		Cond: r.cond(syntax.Neq, r.useObj(tmpState), r.stateConst(abi.RF_READY)),
@@ -1543,9 +1591,11 @@ func (r: *Rewriter) next(): *syntax.Name {
 	return r.useObj(r.nextVar)
 }
 
-// forRangeFunc checks whether n is a range-over-func.
-// If so, it returns n.(*syntax.ForStmt), true.
-// Otherwise it returns nil, false.
+/**
+ * forRangeFunc checks whether n is a range-over-func.
+ * If so, it returns n.(*syntax.ForStmt), true.
+ * Otherwise it returns nil, false.
+ */
 func forRangeFunc(n: syntax.Node): (out: *syntax.ForStmt, ok2: boolean) {
 	var nfor, ok = n.(*syntax.ForStmt)
 	if (!ok) {
@@ -1635,9 +1685,11 @@ func (r: *Rewriter) declOuterVar(name: string, typ: types2.Type, init: syntax.Ex
 	return obj
 }
 
-// declSingleVar declares a variable with a given name, type, and initializer value,
-// and returns both the declaration and variable, so that the declaration can be placed
-// in a specific scope.
+/**
+ * declSingleVar declares a variable with a given name, type, and initializer value,
+ * and returns both the declaration and variable, so that the declaration can be placed
+ * in a specific scope.
+ */
 func (r: *Rewriter) declSingleVar(name: string, typ: types2.Type, init: syntax.Expr): (out: *syntax.DeclStmt, out2: *types2.Var) {
 	var stmt = &syntax.DeclStmt{}
 	var obj, n = r.makeVarName(stmt.Pos(), name, typ)
@@ -1687,12 +1739,14 @@ func runtimeSym(info: *types2.Info, name: string): *syntax.Name {
 	return n
 }
 
-// setPos walks the top structure of x that has no position assigned
-// and assigns it all to have position pos.
-// When setPos encounters a syntax node with a position assigned,
-// setPos does not look inside that node.
-// setPos only needs to handle syntax we create in this package;
-// all other syntax should have positions assigned already.
+/**
+ * setPos walks the top structure of x that has no position assigned
+ * and assigns it all to have position pos.
+ * When setPos encounters a syntax node with a position assigned,
+ * setPos does not look inside that node.
+ * setPos only needs to handle syntax we create in this package;
+ * all other syntax should have positions assigned already.
+ */
 func setPos(x: syntax.Node, pos: syntax.Pos) {
 	if (x == null) {
 		return
@@ -1702,9 +1756,11 @@ func setPos(x: syntax.Node, pos: syntax.Pos) {
 			return false
 		}
 		n.SetPos(pos)
-		// Migration note: the type switch over n is spelled with
-		// assertions hoisted above a boolean switch, in the same
-		// case order, as type switches have no native spelling.
+		/**
+		 * Migration note: the type switch over n is spelled with
+		 * assertions hoisted above a boolean switch, in the same
+		 * case order, as type switches have no native spelling.
+		 */
 		var nBlockStmt4, isBlockStmt4 = n.(*syntax.BlockStmt)
 		switch () {
 		case isBlockStmt4: {

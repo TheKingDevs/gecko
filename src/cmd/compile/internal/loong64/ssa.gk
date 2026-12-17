@@ -88,15 +88,17 @@ func storeByType(t: *types.Type, r: int16): obj.As {
 	panic("bad store type")
 }
 
-// largestMove returns the largest move instruction possible and its size,
-// given the alignment of the total size of the move.
-//
-// e.g., a 16-byte move may use MOVV, but an 11-byte move must use MOVB.
-//
-// Note that the moves may not be on naturally aligned addresses depending on
-// the source and destination.
-//
-// This matches the calculation in ssa.moveSize.
+/**
+ * largestMove returns the largest move instruction possible and its size,
+ * given the alignment of the total size of the move.
+ *
+ * e.g., a 16-byte move may use MOVV, but an 11-byte move must use MOVB.
+ *
+ * Note that the moves may not be on naturally aligned addresses depending on
+ * the source and destination.
+ *
+ * This matches the calculation in ssa.moveSize.
+ */
 func largestMove(alignment: int64): (result: obj.As, result2: int64) {
 	switch () {
 	case alignment%8 == 0: {
@@ -233,12 +235,14 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		ssaop.OpLOONG64FMIND,
 		ssaop.OpLOONG64FMAXF,
 		ssaop.OpLOONG64FMAXD: {
-		// ADDD Rarg0, Rarg1, Rout
-		// CMPEQD Rarg0, Rarg0, FCC0
-		// bceqz FCC0, end
-		// CMPEQD Rarg1, Rarg1, FCC0
-		// bceqz FCC0, end
-		// F(MIN|MAX)(F|D)
+		/**
+		 * ADDD Rarg0, Rarg1, Rout
+		 * CMPEQD Rarg0, Rarg0, FCC0
+		 * bceqz FCC0, end
+		 * CMPEQD Rarg1, Rarg1, FCC0
+		 * bceqz FCC0, end
+		 * F(MIN|MAX)(F|D)
+		 */
 		var r0 = v.Args[0].Reg()
 		var r1 = v.Args[1].Reg()
 		var out = v.Reg()
@@ -384,9 +388,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		ssaop.OpLOONG64FNMSUBF,
 		ssaop.OpLOONG64FNMSUBD: {
 		var p = s.Prog(v.Op.Asm())
-		// r=(FMA x y z) -> FMADDD z, y, x, r
-		// the SSA operand order is for taking advantage of
-		// commutativity (that only applies for the first two operands)
+		/**
+		 * r=(FMA x y z) -> FMADDD z, y, x, r
+		 * the SSA operand order is for taking advantage of
+		 * commutativity (that only applies for the first two operands)
+		 */
 		var r = v.Reg()
 		var x = v.Args[0].Reg()
 		var y = v.Args[1].Reg()
@@ -403,13 +409,15 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p.From.Type = obj.TYPE_ADDR
 		p.From.Reg = v.Args[0].Reg()
 		var wantreg: string
-		// MOVV $sym+off(base), R
-		// the assembler expands it as the following:
-		// - base is SP: add constant offset to SP (R3)
-		// when constant is large, tmp register (R30) may be used
-		// - base is SB: load external address with relocation
-		// Migration note: type switch has no native Gecko spelling;
-		// rewritten as type assertions in the same order.
+		/**
+		 * MOVV $sym+off(base), R
+		 * the assembler expands it as the following:
+		 * - base is SP: add constant offset to SP (R3)
+		 * when constant is large, tmp register (R30) may be used
+		 * - base is SB: load external address with relocation
+		 * Migration note: type switch has no native Gecko spelling;
+		 * rewritten as type assertions in the same order.
+		 */
 		var ok: boolean
 		if (_, ok = v.Aux.(*obj.LSym); ok) {
 			wantreg = "SB"
@@ -536,9 +544,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 				a = a.Args[0]
 			}
 			if (a.Op == ssaop.OpLoadReg && loong64.REG_R0 <= a.Reg() && a.Reg() <= loong64.REG_R31) {
-				// LoadReg from a narrower type does an extension, except loading
-				// to a floating point register. So only eliminate the extension
-				// if it is loaded to an integer register.
+				/**
+				 * LoadReg from a narrower type does an extension, except loading
+				 * to a floating point register. So only eliminate the extension
+				 * if it is loaded to an integer register.
+				 */
 				var t = a.Type
 				switch () {
 				case v.Op == ssaop.OpLOONG64MOVBreg && t.Size() == 1 && t.IsSigned(),
@@ -618,43 +628,47 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		var n = v.AuxInt
 		var loopSize = int64(64)
 		if (n < 3*loopSize) {
-			// - a loop count of 0 won't work.
-			// - a loop count of 1 is useless.
-			// - a loop count of 2 is a code size ~tie
-			//     4 instructions to implement the loop
-			//     8 instructions in the loop body
-			//   vs
-			//     16 instuctions in the straightline code
-			//   Might as well use straightline code.
+			/**
+			 * - a loop count of 0 won't work.
+			 * - a loop count of 1 is useless.
+			 * - a loop count of 2 is a code size ~tie
+			 *     4 instructions to implement the loop
+			 *     8 instructions in the loop body
+			 *   vs
+			 *     16 instuctions in the straightline code
+			 *   Might as well use straightline code.
+			 */
 			v.Fatalf("ZeroLoop size too small %d", n)
 		}
-		//    ADDV    n - n%loopSize, ptrReg, endReg
-		//    MOVBU   ir.Syms.Loong64HasLSX, flagReg
-		//    BNE     flagReg, lsxInit
-		// genericLoop:
-		//    for off = 0; off < loopSize; off += 8 {
-		//            zero8(s, ptrReg, off)
-		//    }
-		//    ADDV    $loopSize, ptrReg
-		//    BNE     endReg, ptrReg, genericLoop
-		//    JMP     tail
-		// lsxInit:
-		//    VXORV   V31, V31, V31
-		// lsxLoop:
-		//    for off = 0; off < loopSize; off += 16 {
-		//            zero16(s, V31, ptrReg, off)
-		//    }
-		//    ADDV    $loopSize, ptrReg
-		//    BNE     endReg, ptrReg, lsxLoop
-		// tail:
-		//    n %= loopSize
-		//    for off = 0; n >= 8; off += 8, n -= 8 {
-		//            zero8(s, ptrReg, off)
-		//    }
-		//
-		//    if n != 0 {
-		//           zero8(s, ptrReg, off+n-8)
-		//    }
+		/**
+		 *    ADDV    n - n%loopSize, ptrReg, endReg
+		 *    MOVBU   ir.Syms.Loong64HasLSX, flagReg
+		 *    BNE     flagReg, lsxInit
+		 * genericLoop:
+		 *    for off = 0; off < loopSize; off += 8 {
+		 *            zero8(s, ptrReg, off)
+		 *    }
+		 *    ADDV    $loopSize, ptrReg
+		 *    BNE     endReg, ptrReg, genericLoop
+		 *    JMP     tail
+		 * lsxInit:
+		 *    VXORV   V31, V31, V31
+		 * lsxLoop:
+		 *    for off = 0; off < loopSize; off += 16 {
+		 *            zero16(s, V31, ptrReg, off)
+		 *    }
+		 *    ADDV    $loopSize, ptrReg
+		 *    BNE     endReg, ptrReg, lsxLoop
+		 * tail:
+		 *    n %= loopSize
+		 *    for off = 0; n >= 8; off += 8, n -= 8 {
+		 *            zero8(s, ptrReg, off)
+		 *    }
+		 *
+		 *    if n != 0 {
+		 *           zero8(s, ptrReg, off+n-8)
+		 *    }
+		 */
 		var p1 = s.Prog(loong64.AADDV)
 		p1.From.Type = obj.TYPE_CONST
 		p1.From.Offset = n - n%loopSize
@@ -758,44 +772,48 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		var n = v.AuxInt
 		var loopSize = int64(64)
 		if (n < 3*loopSize) {
-			// - a loop count of 0 won't work.
-			// - a loop count of 1 is useless.
-			// - a loop count of 2 is a code size ~tie
-			//     4 instructions to implement the loop
-			//     8 instructions in the loop body
-			//   vs
-			//     16 instructions in the straightline code
-			//   Might as well use straightline code.
+			/**
+			 * - a loop count of 0 won't work.
+			 * - a loop count of 1 is useless.
+			 * - a loop count of 2 is a code size ~tie
+			 *     4 instructions to implement the loop
+			 *     8 instructions in the loop body
+			 *   vs
+			 *     16 instructions in the straightline code
+			 *   Might as well use straightline code.
+			 */
 			v.Fatalf("MoveLoop size too small %d", n)
 		}
-		//    ADDV    n - n%loopSize, srcReg, srcEndReg
-		//    MOVBU   ir.Syms.Loong64HasLASX, tmpReg
-		//    BNE     tmpReg, loop32
-		// loop8:
-		//    for off = 0; off < loopSize; off += 8 {
-		//            move8(s, srcReg, dstReg, tmpReg, off)
-		//    }
-		//    ADDV    $loopSize, srcReg
-		//    ADDV    $loopSize, dstReg
-		//    BNE     srcEndReg, srcReg, loop8
-		//    JMP     tail
-		// loop32:
-		//    for off = 0; off < loopSize; off =+ 32 {
-		//    	      move32(s, srcReg, dstReg, loong64.REG_X30, off)
-		//    }
-		//    ADDV    $loopSize, srcReg
-		//    ADDV    $loopSize, dstReg
-		//    BNE     srcEndReg, srcReg, loop32
-		// tail:
-		//    n %= loopSize
-		//    for off = 0; n >= 8; off += 8 {
-		//           move8(s, srcReg, dstReg, tmpReg, off)
-		//           n -= 8
-		//    }
-		//
-		//    if n != 0 {
-		//           move8(s, srcReg, dstReg, tmpReg, off+n-8)
-		//    }
+		/**
+		 *    ADDV    n - n%loopSize, srcReg, srcEndReg
+		 *    MOVBU   ir.Syms.Loong64HasLASX, tmpReg
+		 *    BNE     tmpReg, loop32
+		 * loop8:
+		 *    for off = 0; off < loopSize; off += 8 {
+		 *            move8(s, srcReg, dstReg, tmpReg, off)
+		 *    }
+		 *    ADDV    $loopSize, srcReg
+		 *    ADDV    $loopSize, dstReg
+		 *    BNE     srcEndReg, srcReg, loop8
+		 *    JMP     tail
+		 * loop32:
+		 *    for off = 0; off < loopSize; off =+ 32 {
+		 *    	      move32(s, srcReg, dstReg, loong64.REG_X30, off)
+		 *    }
+		 *    ADDV    $loopSize, srcReg
+		 *    ADDV    $loopSize, dstReg
+		 *    BNE     srcEndReg, srcReg, loop32
+		 * tail:
+		 *    n %= loopSize
+		 *    for off = 0; n >= 8; off += 8 {
+		 *           move8(s, srcReg, dstReg, tmpReg, off)
+		 *           n -= 8
+		 *    }
+		 *
+		 *    if n != 0 {
+		 *           move8(s, srcReg, dstReg, tmpReg, off+n-8)
+		 *    }
+		 */
 		var p1 = s.Prog(loong64.AADDV)
 		p1.From.Type = obj.TYPE_CONST
 		p1.From.Offset = n - n%loopSize
@@ -1000,9 +1018,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	case ssaop.OpLOONG64LoweredAtomicStore8,
 		ssaop.OpLOONG64LoweredAtomicStore32,
 		ssaop.OpLOONG64LoweredAtomicStore64: {
-		// DBAR 0x12
-		// MOVx (Rarg1), Rout
-		// DBAR 0x18
+		/**
+		 * DBAR 0x12
+		 * MOVx (Rarg1), Rout
+		 * DBAR 0x18
+		 */
 		var movx = loong64.AMOVV
 		switch (v.Op) {
 		case ssaop.OpLOONG64LoweredAtomicStore8: {
@@ -1088,14 +1108,16 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p1.To.Reg = v.Reg0()
 	}
 	case ssaop.OpLOONG64LoweredAtomicCas32, ssaop.OpLOONG64LoweredAtomicCas64: {
-		// MOVV $0, Rout
-		// DBAR 0x14
-		// LL	(Rarg0), Rtmp
-		// BNE	Rtmp, Rarg1, 4(PC)
-		// MOVV Rarg2, Rout
-		// SC	Rout, (Rarg0)
-		// BEQ	Rout, -4(PC)
-		// DBAR 0x12
+		/**
+		 * MOVV $0, Rout
+		 * DBAR 0x14
+		 * LL	(Rarg0), Rtmp
+		 * BNE	Rtmp, Rarg1, 4(PC)
+		 * MOVV Rarg2, Rout
+		 * SC	Rout, (Rarg0)
+		 * BEQ	Rout, -4(PC)
+		 * DBAR 0x12
+		 */
 		var ll = loong64.ALLV
 		var sc = loong64.ASCV
 		if (v.Op == ssaop.OpLOONG64LoweredAtomicCas32) {
@@ -1163,12 +1185,14 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p.RegTo2 = v.Reg0()
 	}
 	case ssaop.OpLOONG64LoweredAtomicCas64Variant, ssaop.OpLOONG64LoweredAtomicCas32Variant: {
-		// MOVV         $0, Rout
-		// MOVV         Rarg1, Rtmp
-		// AMCASDBx     Rarg2, (Rarg0), Rtmp
-		// BNE          Rarg1, Rtmp, 2(PC)
-		// MOVV         $1, Rout
-		// NOP
+		/**
+		 * MOVV         $0, Rout
+		 * MOVV         Rarg1, Rtmp
+		 * AMCASDBx     Rarg2, (Rarg0), Rtmp
+		 * BNE          Rarg1, Rtmp, 2(PC)
+		 * MOVV         $1, Rout
+		 * NOP
+		 */
 		var amcasx = loong64.AAMCASDBV
 		if (v.Op == ssaop.OpLOONG64LoweredAtomicCas32Variant) {
 			amcasx = loong64.AAMCASDBW
@@ -1220,9 +1244,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	}
 	case ssaop.OpLOONG64FPFlagTrue,
 		ssaop.OpLOONG64FPFlagFalse: {
-		// MOVV	$0, r
-		// BFPF	2(PC)
-		// MOVV	$1, r
+		/**
+		 * MOVV	$0, r
+		 * BFPF	2(PC)
+		 * MOVV	$1, r
+		 */
 		var branch = loong64.ABFPF
 		if (v.Op == ssaop.OpLOONG64FPFlagFalse) {
 			branch = loong64.ABFPT
@@ -1297,9 +1323,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p.To.Reg = v.Reg()
 	}
 	case ssaop.OpClobber: {
-		// MOVV $0xdeaddead, REGTMP
-		// MOVW REGTMP, (slot)
-		// MOVW REGTMP, 4(slot)
+		/**
+		 * MOVV $0xdeaddead, REGTMP
+		 * MOVW REGTMP, (slot)
+		 * MOVW REGTMP, 4(slot)
+		 */
 		var x = uint32(0xdeaddead)
 		var p1 = s.Prog(loong64.AMOVV)
 		p1.From.Type = obj.TYPE_CONST
@@ -1333,9 +1361,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	}
 }
 
-// Migration note: anonymous struct types have no native Gecko
-// spelling, so the element type is a named shape; it lowers to
-// the unexported blockJump type.
+/**
+ * Migration note: anonymous struct types have no native Gecko
+ * spelling, so the element type is a named shape; it lowers to
+ * the unexported blockJump type.
+ */
 interface BlockJump {
 	asm: obj.As
 	invasm: obj.As
@@ -1418,9 +1448,11 @@ func ssaGenBlock(s: *ssagen.State, b: *ssa.Block, next: *ssa.Block) {
 		}
 	}
 	case block.BlockLOONG64JUMPTABLE: {
-		// ALSLV $3, Rarg0, Rarg1, REGTMP
-		// MOVV (REGTMP), REGTMP
-		// JMP	(REGTMP)
+		/**
+		 * ALSLV $3, Rarg0, Rarg1, REGTMP
+		 * MOVV (REGTMP), REGTMP
+		 * JMP	(REGTMP)
+		 */
 		var p = s.Prog(loong64.AALSLV)
 		p.From.Type = obj.TYPE_CONST
 		p.From.Offset = 3 // idx*8

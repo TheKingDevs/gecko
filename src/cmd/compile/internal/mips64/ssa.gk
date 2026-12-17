@@ -191,11 +191,13 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		ssaop.OpMIPS64MULVU,
 		ssaop.OpMIPS64DIVV,
 		ssaop.OpMIPS64DIVVU: {
-		// HI, LO results exist in low quality registers that can't
-		// be stored without using REGTMP.
-		// This used to cause corruptions due to nested REGTMP issues
-		// since store might also need REGTMP to materialize the address.
-		// Instead we move the result into high quality registers.
+		/**
+		 * HI, LO results exist in low quality registers that can't
+		 * be stored without using REGTMP.
+		 * This used to cause corruptions due to nested REGTMP issues
+		 * since store might also need REGTMP to materialize the address.
+		 * Instead we move the result into high quality registers.
+		 */
 		var p = s.Prog(v.Op.Asm())
 		p.From.Type = obj.TYPE_REG
 		p.From.Reg = v.Args[1].Reg()
@@ -252,13 +254,15 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p.From.Type = obj.TYPE_ADDR
 		p.From.Reg = v.Args[0].Reg()
 		var wantreg: string
-		// MOVV $sym+off(base), R
-		// the assembler expands it as the following:
-		// - base is SP: add constant offset to SP (R29)
-		//               when constant is large, tmp register (R23) may be used
-		// - base is SB: load external address with relocation
-		// Migration note: type switch has no native Gecko spelling;
-		// rewritten as type assertions in the same order.
+		/**
+		 * MOVV $sym+off(base), R
+		 * the assembler expands it as the following:
+		 * - base is SP: add constant offset to SP (R29)
+		 *               when constant is large, tmp register (R23) may be used
+		 * - base is SB: load external address with relocation
+		 * Migration note: type switch has no native Gecko spelling;
+		 * rewritten as type assertions in the same order.
+		 */
 		var ok: boolean
 		if (_, ok = v.Aux.(*obj.LSym); ok) {
 			wantreg = "SB"
@@ -343,9 +347,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 				a = a.Args[0]
 			}
 			if (a.Op == ssaop.OpLoadReg && mips.REG_R0 <= a.Reg() && a.Reg() <= mips.REG_R31) {
-				// LoadReg from a narrower type does an extension, except loading
-				// to a floating point register. So only eliminate the extension
-				// if it is loaded to an integer register.
+				/**
+				 * LoadReg from a narrower type does an extension, except loading
+				 * to a floating point register. So only eliminate the extension
+				 * if it is loaded to an integer register.
+				 */
 				var t = a.Type
 				switch () {
 				case v.Op == ssaop.OpMIPS64MOVBreg && t.Size() == 1 && t.IsSigned(),
@@ -400,11 +406,13 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p.To.Offset = v.AuxInt
 	}
 	case ssaop.OpMIPS64LoweredZero: {
-		// SUBV	$8, R1
-		// MOVV	R0, 8(R1)
-		// ADDV	$8, R1
-		// BNE	Rarg1, R1, -2(PC)
-		// arg1 is the address of the last element to zero
+		/**
+		 * SUBV	$8, R1
+		 * MOVV	R0, 8(R1)
+		 * ADDV	$8, R1
+		 * BNE	Rarg1, R1, -2(PC)
+		 * arg1 is the address of the last element to zero
+		 */
 		var sz: int64
 		var mov: obj.As
 		switch () {
@@ -456,13 +464,15 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p.To.Offset = v.AuxInt
 	}
 	case ssaop.OpMIPS64LoweredMove: {
-		// SUBV	$8, R1
-		// MOVV	8(R1), Rtmp
-		// MOVV	Rtmp, (R2)
-		// ADDV	$8, R1
-		// ADDV	$8, R2
-		// BNE	Rarg2, R1, -4(PC)
-		// arg2 is the address of the last element of src
+		/**
+		 * SUBV	$8, R1
+		 * MOVV	8(R1), Rtmp
+		 * MOVV	Rtmp, (R2)
+		 * ADDV	$8, R1
+		 * ADDV	$8, R2
+		 * BNE	Rarg2, R1, -4(PC)
+		 * arg2 is the address of the last element of src
+		 */
 		var sz: int64
 		var mov: obj.As
 		switch () {
@@ -668,12 +678,14 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		s.Prog(mips.ASYNC)
 	}
 	case ssaop.OpMIPS64LoweredAtomicExchange32, ssaop.OpMIPS64LoweredAtomicExchange64: {
-		// SYNC
-		// MOVV	Rarg1, Rtmp
-		// LL	(Rarg0), Rout
-		// SC	Rtmp, (Rarg0)
-		// BEQ	Rtmp, -3(PC)
-		// SYNC
+		/**
+		 * SYNC
+		 * MOVV	Rarg1, Rtmp
+		 * LL	(Rarg0), Rout
+		 * SC	Rtmp, (Rarg0)
+		 * BEQ	Rtmp, -3(PC)
+		 * SYNC
+		 */
 		var ll = mips.ALLV
 		var sc = mips.ASCV
 		if (v.Op == ssaop.OpMIPS64LoweredAtomicExchange32) {
@@ -704,13 +716,15 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		s.Prog(mips.ASYNC)
 	}
 	case ssaop.OpMIPS64LoweredAtomicAdd32, ssaop.OpMIPS64LoweredAtomicAdd64: {
-		// SYNC
-		// LL	(Rarg0), Rout
-		// ADDV Rarg1, Rout, Rtmp
-		// SC	Rtmp, (Rarg0)
-		// BEQ	Rtmp, -3(PC)
-		// SYNC
-		// ADDV Rarg1, Rout
+		/**
+		 * SYNC
+		 * LL	(Rarg0), Rout
+		 * ADDV Rarg1, Rout, Rtmp
+		 * SC	Rtmp, (Rarg0)
+		 * BEQ	Rtmp, -3(PC)
+		 * SYNC
+		 * ADDV Rarg1, Rout
+		 */
 		var ll = mips.ALLV
 		var sc = mips.ASCV
 		if (v.Op == ssaop.OpMIPS64LoweredAtomicAdd32) {
@@ -748,13 +762,15 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		p4.To.Reg = v.Reg0()
 	}
 	case ssaop.OpMIPS64LoweredAtomicAddconst32, ssaop.OpMIPS64LoweredAtomicAddconst64: {
-		// SYNC
-		// LL	(Rarg0), Rout
-		// ADDV $auxint, Rout, Rtmp
-		// SC	Rtmp, (Rarg0)
-		// BEQ	Rtmp, -3(PC)
-		// SYNC
-		// ADDV $auxint, Rout
+		/**
+		 * SYNC
+		 * LL	(Rarg0), Rout
+		 * ADDV $auxint, Rout, Rtmp
+		 * SC	Rtmp, (Rarg0)
+		 * BEQ	Rtmp, -3(PC)
+		 * SYNC
+		 * ADDV $auxint, Rout
+		 */
 		var ll = mips.ALLV
 		var sc = mips.ASCV
 		if (v.Op == ssaop.OpMIPS64LoweredAtomicAddconst32) {
@@ -793,12 +809,14 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	}
 	case ssaop.OpMIPS64LoweredAtomicAnd32,
 		ssaop.OpMIPS64LoweredAtomicOr32: {
-		// SYNC
-		// LL	(Rarg0), Rtmp
-		// AND/OR	Rarg1, Rtmp
-		// SC	Rtmp, (Rarg0)
-		// BEQ	Rtmp, -3(PC)
-		// SYNC
+		/**
+		 * SYNC
+		 * LL	(Rarg0), Rtmp
+		 * AND/OR	Rarg1, Rtmp
+		 * SC	Rtmp, (Rarg0)
+		 * BEQ	Rtmp, -3(PC)
+		 * SYNC
+		 */
 		s.Prog(mips.ASYNC)
 		var p = s.Prog(mips.ALL)
 		p.From.Type = obj.TYPE_MEM
@@ -825,12 +843,14 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	}
 	case ssaop.OpMIPS64LoweredAtomicAnd32value, ssaop.OpMIPS64LoweredAtomicAnd64value,
 		ssaop.OpMIPS64LoweredAtomicOr32value, ssaop.OpMIPS64LoweredAtomicOr64value: {
-		// SYNC
-		// LL[V]	(Rarg0), Rout
-		// AND/OR	Rarg1, Rout, Rtmp
-		// SC[V]	Rtmp, (Rarg0)
-		// BEQ	Rtmp, -3(PC)
-		// SYNC
+		/**
+		 * SYNC
+		 * LL[V]	(Rarg0), Rout
+		 * AND/OR	Rarg1, Rout, Rtmp
+		 * SC[V]	Rtmp, (Rarg0)
+		 * BEQ	Rtmp, -3(PC)
+		 * SYNC
+		 */
 		var ll = mips.ALLV
 		var sc = mips.ASCV
 		if (v.Op == ssaop.OpMIPS64LoweredAtomicAnd32value || v.Op == ssaop.OpMIPS64LoweredAtomicOr32value) {
@@ -862,14 +882,16 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		s.Prog(mips.ASYNC)
 	}
 	case ssaop.OpMIPS64LoweredAtomicCas32, ssaop.OpMIPS64LoweredAtomicCas64: {
-		// MOVV $0, Rout
-		// SYNC
-		// LL	(Rarg0), Rtmp
-		// BNE	Rtmp, Rarg1, 4(PC)
-		// MOVV Rarg2, Rout
-		// SC	Rout, (Rarg0)
-		// BEQ	Rout, -4(PC)
-		// SYNC
+		/**
+		 * MOVV $0, Rout
+		 * SYNC
+		 * LL	(Rarg0), Rtmp
+		 * BNE	Rtmp, Rarg1, 4(PC)
+		 * MOVV Rarg2, Rout
+		 * SC	Rout, (Rarg0)
+		 * BEQ	Rout, -4(PC)
+		 * SYNC
+		 */
 		var ll = mips.ALLV
 		var sc = mips.ASCV
 		if (v.Op == ssaop.OpMIPS64LoweredAtomicCas32) {
@@ -928,9 +950,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	}
 	case ssaop.OpMIPS64FPFlagTrue,
 		ssaop.OpMIPS64FPFlagFalse: {
-		// MOVV	$0, r
-		// BFPF	2(PC)
-		// MOVV	$1, r
+		/**
+		 * MOVV	$0, r
+		 * BFPF	2(PC)
+		 * MOVV	$1, r
+		 */
 		var branch = mips.ABFPF
 		if (v.Op == ssaop.OpMIPS64FPFlagFalse) {
 			branch = mips.ABFPT
@@ -981,9 +1005,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 	}
 }
 
-// Migration note: anonymous struct types have no native Gecko
-// spelling, so the element type is a named shape; it lowers to
-// the unexported blockJump type.
+/**
+ * Migration note: anonymous struct types have no native Gecko
+ * spelling, so the element type is a named shape; it lowers to
+ * the unexported blockJump type.
+ */
 interface BlockJump {
 	asm: obj.As
 	invasm: obj.As
@@ -1043,10 +1069,12 @@ func ssaGenBlock(s: *ssagen.State, b: *ssa.Block, next: *ssa.Block) {
 		}
 	}
 	case block.BlockMIPS64JUMPTABLE: {
-		// SLLV	$3, Rarg0, Rtmp
-		// ADDVU	Rarg1, Rtmp
-		// MOVV	(Rtmp), Rtmp
-		// JMP	(Rtmp)
+		/**
+		 * SLLV	$3, Rarg0, Rtmp
+		 * ADDVU	Rarg1, Rtmp
+		 * MOVV	(Rtmp), Rtmp
+		 * JMP	(Rtmp)
+		 */
 		var p = s.Prog(mips.ASLLV)
 		p.From.Type = obj.TYPE_CONST
 		p.From.Offset = 3 // idx*8

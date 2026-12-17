@@ -33,142 +33,152 @@ interface AliasAnalysis {
 	doubleCheck: boolean            // whether to do doubleCheck mode
 }
 
-// candidateSlice tracks information about a declared slice
-// that might be unaliased.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported candidateSlice type, as before the migration.
+/**
+ * candidateSlice tracks information about a declared slice
+ * that might be unaliased.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported candidateSlice type, as before the migration.
+ */
 interface CandidateSlice {
 	loopDepth: int // depth of loop when slice was declared
 }
 
-// candidateAppend tracks information about an OAPPEND that
-// might be using an unaliased slice.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported candidateAppend type, as before the migration.
+/**
+ * candidateAppend tracks information about an OAPPEND that
+ * might be using an unaliased slice.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported candidateAppend type, as before the migration.
+ */
 interface CandidateAppend {
 	s: *ir.Name     // the slice argument in 's = append(s, ...)'
 	call: *ir.CallExpr // the append call
 }
 
-// aliasAnalysis looks for specific patterns of slice usage and proves
-// that certain appends are operating on non-aliased slices.
-//
-// This allows us to emit calls to free the backing arrays for certain
-// non-aliased slices at runtime when we know the memory is logically dead.
-//
-// The analysis is conservative, giving up on any operation we do not
-// explicitly understand.
+/**
+ * aliasAnalysis looks for specific patterns of slice usage and proves
+ * that certain appends are operating on non-aliased slices.
+ *
+ * This allows us to emit calls to free the backing arrays for certain
+ * non-aliased slices at runtime when we know the memory is logically dead.
+ *
+ * The analysis is conservative, giving up on any operation we do not
+ * explicitly understand.
+ */
 func (aa: *AliasAnalysis) analyze(fn: *ir.Func) {
-	// Walk the function body to discover slice declarations, their uses,
-	// and any append that we can prove is using an unaliased slice.
-	//
-	// An example is:
-	//
-	//   var s []T
-	//   for _, v := range input {
-	//      f()
-	//      s = append(s, g(v))	   // s cannot be aliased here
-	//      h()
-	//   }
-	//   return s
-	//
-	// Here, we can prove that the append to s is operating on an unaliased slice,
-	// and that conclusion is unaffected by s later being returned and escaping.
-	//
-	// In contrast, in this example, the aliasing of s in the loop body means the
-	// append can be operating on an aliased slice, so we do not record s as unaliased:
-	//
-	//   var s []T
-	//   var alias []T
-	//   for _, v := range input {
-	//      s = append(s, v)	   // s is aliased on second pass through loop body
-	//      alias = s
-	//   }
-	//
-	// Arbitrary uses of s after an append do not affect the aliasing conclusion
-	// for that append, but only if the append cannot be revisited at execution time
-	// via a loop or goto.
-	//
-	// We track the loop depth when a slice was declared and verify all uses of a slice
-	// are non-aliasing until we return to that depth. In other words, we make sure
-	// we have processed any possible execution-time revisiting of the slice prior
-	// to making our final determination.
-	//
-	// This approach helps for example with nested loops, such as:
-	//
-	//   var s []int
-	//   for range 10 {
-	//       for range 10 {
-	//           s = append(s, 0)  // s is proven as non-aliased here
-	//       }
-	//   }
-	//   alias = s                 // both loops are complete
-	//
-	// Or in contrast:
-	//
-	//   var s []int
-	//   for range 10 {
-	//       for range 10 {
-	//           s = append(s, 0)  // s is treated as aliased here
-	//       }
-	//       alias = s             // aliased, and outermost loop cycles back
-	//   }
-	//
-	// As we walk the function, we look for things like:
-	//
-	// 1. Slice declarations (currently supporting 'var s []T', 's := make([]T, ...)',
-	//    and 's := []T{...}').
-	// 2. Appends to a slice of the form 's = append(s, ...)'.
-	// 3. Other uses of the slice, which we treat as potential aliasing outside
-	//    of a few known safe cases.
-	// 4. A start of a loop, which we track in a stack so that
-	//    any uses of a slice within a loop body are treated as potential
-	//    aliasing, including statements in the loop body after an append.
-	//    Candidate appends are stored in the loop stack at the loop depth of their
-	//    corresponding slice declaration (rather than the loop depth of the append),
-	//    which essentially postpones a decision about the candidate append.
-	// 5. An end of a loop, which pops the loop stack and allows us to
-	//    conclusively treat candidate appends from the loop body based
-	//    on the loop depth of the slice declaration.
-	//
-	// Note that as we pop a candidate append at the end of a loop, we know
-	// its corresponding slice was unaliased throughout the loop being popped
-	// if the slice is still in the candidate slice map (without having been
-	// removed for potential aliasing), and we know we can make a final decision
-	// about a candidate append if we have returned to the loop depth
-	// where its slice was declared. In other words, there is no unanalyzed
-	// control flow that could take us back at execution-time to the
-	// candidate append in the now analyzed loop. This helps for example
-	// with nested loops, such as in our examples just above.
-	//
-	// We give up on a particular candidate slice if we see any use of it
-	// that we don't explicitly understand, and we give up on all of
-	// our candidate slices if we see any goto or label, which could be
-	// unstructured control flow. (TODO(thepudds): we remove the goto/label
-	// restriction in a subsequent CL.)
-	//
-	// Note that the intended use is to indicate that a slice is safe to pass
-	// to runtime.freegc, which currently requires that the passed pointer
-	// point to the base of its heap object.
-	//
-	// Therefore, we currently do not allow any re-slicing of the slice, though we could
-	// potentially allow s[0:x] or s[:x] or similar. (Slice expressions that alter
-	// the capacity might be possible to allow with freegc changes, though they are
-	// currently disallowed here like all slice expressions).
-	//
-	// TODO(thepudds): we could support the slice being used as non-escaping function call parameter
-	// but to do that, we need to verify any creation of specials via user code triggers an escape,
-	// or mail better runtime.freegc support for specials, or have a temporary compile-time solution
-	// for specials. (Currently, this analysis side-steps specials because any use of a slice
-	// that might cause a user-created special will cause it to be treated as aliased, and
-	// separately, runtime.freegc handles profiling-related specials).
-	// Initialize.
+	/**
+	 * Walk the function body to discover slice declarations, their uses,
+	 * and any append that we can prove is using an unaliased slice.
+	 *
+	 * An example is:
+	 *
+	 *   var s []T
+	 *   for _, v := range input {
+	 *      f()
+	 *      s = append(s, g(v))	   // s cannot be aliased here
+	 *      h()
+	 *   }
+	 *   return s
+	 *
+	 * Here, we can prove that the append to s is operating on an unaliased slice,
+	 * and that conclusion is unaffected by s later being returned and escaping.
+	 *
+	 * In contrast, in this example, the aliasing of s in the loop body means the
+	 * append can be operating on an aliased slice, so we do not record s as unaliased:
+	 *
+	 *   var s []T
+	 *   var alias []T
+	 *   for _, v := range input {
+	 *      s = append(s, v)	   // s is aliased on second pass through loop body
+	 *      alias = s
+	 *   }
+	 *
+	 * Arbitrary uses of s after an append do not affect the aliasing conclusion
+	 * for that append, but only if the append cannot be revisited at execution time
+	 * via a loop or goto.
+	 *
+	 * We track the loop depth when a slice was declared and verify all uses of a slice
+	 * are non-aliasing until we return to that depth. In other words, we make sure
+	 * we have processed any possible execution-time revisiting of the slice prior
+	 * to making our final determination.
+	 *
+	 * This approach helps for example with nested loops, such as:
+	 *
+	 *   var s []int
+	 *   for range 10 {
+	 *       for range 10 {
+	 *           s = append(s, 0)  // s is proven as non-aliased here
+	 *       }
+	 *   }
+	 *   alias = s                 // both loops are complete
+	 *
+	 * Or in contrast:
+	 *
+	 *   var s []int
+	 *   for range 10 {
+	 *       for range 10 {
+	 *           s = append(s, 0)  // s is treated as aliased here
+	 *       }
+	 *       alias = s             // aliased, and outermost loop cycles back
+	 *   }
+	 *
+	 * As we walk the function, we look for things like:
+	 *
+	 * 1. Slice declarations (currently supporting 'var s []T', 's := make([]T, ...)',
+	 *    and 's := []T{...}').
+	 * 2. Appends to a slice of the form 's = append(s, ...)'.
+	 * 3. Other uses of the slice, which we treat as potential aliasing outside
+	 *    of a few known safe cases.
+	 * 4. A start of a loop, which we track in a stack so that
+	 *    any uses of a slice within a loop body are treated as potential
+	 *    aliasing, including statements in the loop body after an append.
+	 *    Candidate appends are stored in the loop stack at the loop depth of their
+	 *    corresponding slice declaration (rather than the loop depth of the append),
+	 *    which essentially postpones a decision about the candidate append.
+	 * 5. An end of a loop, which pops the loop stack and allows us to
+	 *    conclusively treat candidate appends from the loop body based
+	 *    on the loop depth of the slice declaration.
+	 *
+	 * Note that as we pop a candidate append at the end of a loop, we know
+	 * its corresponding slice was unaliased throughout the loop being popped
+	 * if the slice is still in the candidate slice map (without having been
+	 * removed for potential aliasing), and we know we can make a final decision
+	 * about a candidate append if we have returned to the loop depth
+	 * where its slice was declared. In other words, there is no unanalyzed
+	 * control flow that could take us back at execution-time to the
+	 * candidate append in the now analyzed loop. This helps for example
+	 * with nested loops, such as in our examples just above.
+	 *
+	 * We give up on a particular candidate slice if we see any use of it
+	 * that we don't explicitly understand, and we give up on all of
+	 * our candidate slices if we see any goto or label, which could be
+	 * unstructured control flow. (TODO(thepudds): we remove the goto/label
+	 * restriction in a subsequent CL.)
+	 *
+	 * Note that the intended use is to indicate that a slice is safe to pass
+	 * to runtime.freegc, which currently requires that the passed pointer
+	 * point to the base of its heap object.
+	 *
+	 * Therefore, we currently do not allow any re-slicing of the slice, though we could
+	 * potentially allow s[0:x] or s[:x] or similar. (Slice expressions that alter
+	 * the capacity might be possible to allow with freegc changes, though they are
+	 * currently disallowed here like all slice expressions).
+	 *
+	 * TODO(thepudds): we could support the slice being used as non-escaping function call parameter
+	 * but to do that, we need to verify any creation of specials via user code triggers an escape,
+	 * or mail better runtime.freegc support for specials, or have a temporary compile-time solution
+	 * for specials. (Currently, this analysis side-steps specials because any use of a slice
+	 * that might cause a user-created special will cause it to be treated as aliased, and
+	 * separately, runtime.freegc handles profiling-related specials).
+	 * Initialize.
+	 */
 	aa.fn = fn
 	aa.candidateSlices = make(map[*ir.Name]CandidateSlice) // slices that might be unaliased
-	// doubleCheck controls whether we do a sanity check of our processing logic
-	// by counting each node visited in our main pass, and then comparing those counts
-	// against a simple walk at the end. The main intent is to help catch missing
-	// any nodes squirreled away in some spot we forgot to examine in our main pass.
+	/**
+	 * doubleCheck controls whether we do a sanity check of our processing logic
+	 * by counting each node visited in our main pass, and then comparing those counts
+	 * against a simple walk at the end. The main intent is to help catch missing
+	 * any nodes squirreled away in some spot we forgot to examine in our main pass.
+	 */
 	aa.doubleCheck = base.Debug.EscapeAliasCheck > 0
 	aa.processed = make(map[ir.Node]int)
 	if (base.Debug.EscapeAlias >= 2) {
@@ -200,23 +210,25 @@ func (aa: *AliasAnalysis) visit(n: ir.Node): boolean {
 		fmt.Printf("%-25s alias analysis: visiting node: %12s  %-18T  %v\n",
 			fmtPosShort(n.Pos())+":", n.Op().String(), n, n)
 	}
-	// As we visit nodes, we want to ensure we handle all children
-	// without missing any (through ignorance or future changes).
-	// We do this by counting nodes as we visit them or otherwise
-	// declare a node to be fully processed.
-	//
-	// In particular, we want to ensure we don't miss the use
-	// of a slice in some expression that might be an aliasing usage.
-	//
-	// When doubleCheck is enabled, we compare the counts
-	// accumulated in our analysis against counts from a trivial walk,
-	// failing if there is any mismatch.
-	//
-	// This call here counts that we have visited this node n
-	// via our main visit method. (In contrast, some nodes won't
-	// be visited by the main visit method, but instead will be
-	// manually marked via countProcessed when we believe we have fully
-	// dealt with the node).
+	/**
+	 * As we visit nodes, we want to ensure we handle all children
+	 * without missing any (through ignorance or future changes).
+	 * We do this by counting nodes as we visit them or otherwise
+	 * declare a node to be fully processed.
+	 *
+	 * In particular, we want to ensure we don't miss the use
+	 * of a slice in some expression that might be an aliasing usage.
+	 *
+	 * When doubleCheck is enabled, we compare the counts
+	 * accumulated in our analysis against counts from a trivial walk,
+	 * failing if there is any mismatch.
+	 *
+	 * This call here counts that we have visited this node n
+	 * via our main visit method. (In contrast, some nodes won't
+	 * be visited by the main visit method, but instead will be
+	 * manually marked via countProcessed when we believe we have fully
+	 * dealt with the node).
+	 */
 	aa.countProcessed(n)
 	switch (n.Op()) {
 	case ir.ODCL: {
@@ -267,10 +279,12 @@ func (aa: *AliasAnalysis) visit(n: ir.Node): boolean {
 	case ir.OFOR, ir.ORANGE: {
 		aa.visitList(n.Init())
 		if (n.Op() == ir.ORANGE) {
-			// TODO(thepudds): previously we visited this range expression
-			// in the switch just below, after pushing the loop. This current placement
-			// is more correct, but generate a test or find an example in stdlib or similar
-			// where it matters. (Our current tests do not complain.)
+			/**
+			 * TODO(thepudds): previously we visited this range expression
+			 * in the switch just below, after pushing the loop. This current placement
+			 * is more correct, but generate a test or find an example in stdlib or similar
+			 * where it matters. (Our current tests do not complain.)
+			 */
 			aa.visit(n.(*ir.RangeStmt).X)
 		}
 		// Push a new loop.
@@ -299,16 +313,20 @@ func (aa: *AliasAnalysis) visit(n: ir.Node): boolean {
 		{
 			var a: CandidateAppend
 			for (_, a = range candidateAppends) {
-				// We are done with the loop, so we can validate any candidate appends
-				// that have not had their slice removed yet. We know a slice is unaliased
-				// throughout the loop if the slice is still in the candidate slice map.
+				/**
+				 * We are done with the loop, so we can validate any candidate appends
+				 * that have not had their slice removed yet. We know a slice is unaliased
+				 * throughout the loop if the slice is still in the candidate slice map.
+				 */
 				{
 					var cs, ok = aa.candidateSlices[a.s]
 					if (ok) {
 						if (cs.loopDepth == len(aa.loops)) {
-							// We've returned to the loop depth where the slice was declared and
-							// hence made it all the way through any loops that started after
-							// that declaration.
+							/**
+							 * We've returned to the loop depth where the slice was declared and
+							 * hence made it all the way through any loops that started after
+							 * that declaration.
+							 */
 							if (base.Debug.EscapeAlias >= 2) {
 								aa.diag(n.Pos(), a.s, "proved non-aliased append",
 							"(completed loop, decl at depth: %d)", cs.loopDepth)
@@ -373,9 +391,11 @@ func (aa: *AliasAnalysis) visitList(nodes: []ir.Node) {
 	}
 }
 
-// analyzeAssign evaluates the assignment dsts... = srcs...
-//
-// assign is an *ir.AssignStmt or *ir.AssignListStmt.
+/**
+ * analyzeAssign evaluates the assignment dsts... = srcs...
+ *
+ * assign is an *ir.AssignStmt or *ir.AssignListStmt.
+ */
 func (aa: *AliasAnalysis) analyzeAssign(assign: ir.Node, dsts: []ir.Node, srcs: []ir.Node) {
 	aa.visitList(assign.Init())
 	{
@@ -405,27 +425,31 @@ func (aa: *AliasAnalysis) analyzeAssign(assign: ir.Node, dsts: []ir.Node, srcs: 
 			}
 			// Now check what we have on the RHS.
 			switch (src.Op()) {
-			// Cases:
-			// Check for s := make([]T, ...) or s := []T{...}, along with the '=' version
-			// of those which does not alias s as long as s is not used in the make.
-			//
-			// TODO(thepudds): we need to be sure that 's := []T{1,2,3}' does not end up backed by a
-			// global static. Ad-hoc testing indicates that example and similar seem to be
-			// stack allocated, but that was not exhaustive testing. We do have runtime.freegc
-			// able to throw if it finds a global static, but should test more.
-			//
-			// TODO(thepudds): could also possibly allow 's := append([]T(nil), ...)'
-			// and 's := append([]T{}, ...)'.
+			/**
+			 * Cases:
+			 * Check for s := make([]T, ...) or s := []T{...}, along with the '=' version
+			 * of those which does not alias s as long as s is not used in the make.
+			 *
+			 * TODO(thepudds): we need to be sure that 's := []T{1,2,3}' does not end up backed by a
+			 * global static. Ad-hoc testing indicates that example and similar seem to be
+			 * stack allocated, but that was not exhaustive testing. We do have runtime.freegc
+			 * able to throw if it finds a global static, but should test more.
+			 *
+			 * TODO(thepudds): could also possibly allow 's := append([]T(nil), ...)'
+			 * and 's := append([]T{}, ...)'.
+			 */
 			case ir.OMAKESLICE, ir.OSLICELIT: {
 				var name = dst.(*ir.Name)
 				if (name.Class == ir.PAUTO) {
 					if (base.Debug.EscapeAlias > 1) {
 						aa.diag(assign.Pos(), assign, "assignment from make or slice literal", "")
 					}
-					// If this is Def=true, the ODCL in the init will causes this to be tracked
-					// as a candidate slice. We walk the init and RHS but avoid visiting the name
-					// in the LHS, which would remove the slice from the candidate list after it
-					// was just added.
+					/**
+					 * If this is Def=true, the ODCL in the init will causes this to be tracked
+					 * as a candidate slice. We walk the init and RHS but avoid visiting the name
+					 * in the LHS, which would remove the slice from the candidate list after it
+					 * was just added.
+					 */
 					aa.visit(src)
 					aa.countProcessed(name)
 					continue
@@ -441,9 +465,11 @@ func (aa: *AliasAnalysis) analyzeAssign(assign: ir.Node, dsts: []ir.Node, srcs: 
 					aa.visitList(call.Args[1:])
 					// Mark the call as processed, and s twice.
 					aa.countProcessed(s, call, s)
-					// We have now examined all non-ONAME children of assign.
-					// This is now the heart of the analysis.
-					// Check to see if this slice is a live candidate.
+					/**
+					 * We have now examined all non-ONAME children of assign.
+					 * This is now the heart of the analysis.
+					 * Check to see if this slice is a live candidate.
+					 */
 					var cs, ok = aa.candidateSlices[s]
 					if (ok) {
 						if (cs.loopDepth == len(aa.loops)) {
@@ -455,10 +481,12 @@ func (aa: *AliasAnalysis) analyzeAssign(assign: ir.Node, dsts: []ir.Node, srcs: 
 							}
 							aa.noAliasAppends = append(aa.noAliasAppends, call)
 						} else if (cs.loopDepth < len(aa.loops)) {
-							// A new loop has started since the declaration of s,
-							// so we can't validate this append yet, but
-							// remember it in case we can validate it later when
-							// all loops using s are done.
+							/**
+							 * A new loop has started since the declaration of s,
+							 * so we can't validate this append yet, but
+							 * remember it in case we can validate it later when
+							 * all loops using s are done.
+							 */
 							aa.loops[cs.loopDepth] = append(aa.loops[cs.loopDepth],
 							CandidateAppend{s: s, call: call})
 						} else {
@@ -469,9 +497,11 @@ func (aa: *AliasAnalysis) analyzeAssign(assign: ir.Node, dsts: []ir.Node, srcs: 
 				}
 			}
 			}
-			// End of switch on src.Op().
-			// Reached bottom of the loop over assignments.
-			// If we get here, we need to visit the dst and src normally.
+			/**
+			 * End of switch on src.Op().
+			 * Reached bottom of the loop over assignments.
+			 * If we get here, we need to visit the dst and src normally.
+			 */
 			aa.visit(dst)
 			aa.visit(src)
 		}

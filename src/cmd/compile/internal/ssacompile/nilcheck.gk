@@ -18,32 +18,40 @@ interface Bp {
 	op: nilcheckWalkState
 }
 
-// nilcheckelim eliminates unnecessary nil checks.
-// runs on machine-independent code.
-// Migration note: local type hoisted to package level.
+/**
+ * nilcheckelim eliminates unnecessary nil checks.
+ * runs on machine-independent code.
+ * Migration note: local type hoisted to package level.
+ */
 type nilcheckWalkState (int)
 
 func nilcheckelim(f: *ssa.Func) {
-	// A nil check is redundant if the same nil check was successful in a
-	// dominating block. The efficacy of this pass depends heavily on the
-	// efficacy of the cse pass.
+	/**
+	 * A nil check is redundant if the same nil check was successful in a
+	 * dominating block. The efficacy of this pass depends heavily on the
+	 * efficacy of the cse pass.
+	 */
 	var sdom = f.Sdom()
-	// TODO: Eliminate more nil checks.
-	// We can recursively remove any chain of fixed offset calculations,
-	// i.e. struct fields and array elements, even with non-constant
-	// indices: x is non-nil iff x.a.b[i].c is.
+	/**
+	 * TODO: Eliminate more nil checks.
+	 * We can recursively remove any chain of fixed offset calculations,
+	 * i.e. struct fields and array elements, even with non-constant
+	 * indices: x is non-nil iff x.a.b[i].c is.
+	 */
 	const (
 		Work: nilcheckWalkState = iota // process nil checks and traverse to dominees
 		ClearPtr                  // forget the fact that ptr is nil
 	)
 	var work = make([]Bp, 0, 256)
 	work = append(work, Bp{block: f.Entry})
-	// map from value ID to known non-nil version of that value ID
-	// (in the current dominator path being walked). This slice is updated by
-	// nilcheckWalkStates to maintain the known non-nil values.
-	// If there is extrinsic information about non-nil-ness, this map
-	// points a value to itself. If a value is known non-nil because we
-	// already did a nil check on it, it points to the nil check operation.
+	/**
+	 * map from value ID to known non-nil version of that value ID
+	 * (in the current dominator path being walked). This slice is updated by
+	 * nilcheckWalkStates to maintain the known non-nil values.
+	 * If there is extrinsic information about non-nil-ness, this map
+	 * points a value to itself. If a value is known non-nil because we
+	 * already did a nil check on it, it points to the nil check operation.
+	 */
 	var nonNilValues = f.Cache.AllocValueSlice(f.NumValues())
 	defer f.Cache.FreeValueSlice(nonNilValues)
 	// make an initial pass identifying any non-nil values
@@ -51,12 +59,14 @@ func nilcheckelim(f: *ssa.Func) {
 	for (_, b = range f.Blocks) {
 		var v: *ssa.Value
 		for (_, v = range b.Values) {
-			// a value resulting from taking the address of a
-			// value, or a value constructed from an offset of a
-			// non-nil ptr (OpAddPtr) implies it is non-nil
-			// We also assume unsafe pointer arithmetic generates non-nil pointers. See #27180.
-			// We assume that SlicePtr is non-nil because we do a bounds check
-			// before the slice access (and all cap>0 slices have a non-nil ptr). See #30366.
+			/**
+			 * a value resulting from taking the address of a
+			 * value, or a value constructed from an offset of a
+			 * non-nil ptr (OpAddPtr) implies it is non-nil
+			 * We also assume unsafe pointer arithmetic generates non-nil pointers. See #27180.
+			 * We assume that SlicePtr is non-nil because we do a bounds check
+			 * before the slice access (and all cap>0 slices have a non-nil ptr). See #30366.
+			 */
 			if (v.Op == ssaop.OpAddr || v.Op == ssaop.OpLocalAddr || v.Op == ssaop.OpAddPtr || v.Op == ssaop.OpOffPtr || v.Op == ssaop.OpAdd32 || v.Op == ssaop.OpAdd64 || v.Op == ssaop.OpSub32 || v.Op == ssaop.OpSub64 || v.Op == ssaop.OpSlicePtr) {
 				nonNilValues[v.ID] = v
 			}
@@ -138,9 +148,11 @@ func nilcheckelim(f: *ssa.Func) {
 					var ptr = v.Args[0]
 					var nilCheck = nonNilValues[ptr.ID]
 					if (nilCheck != null) {
-						// This is a redundant implicit nil check.
-						// Logging in the style of the former compiler -- and omit line 1,
-						// which is usually in generated code.
+						/**
+						 * This is a redundant implicit nil check.
+						 * Logging in the style of the former compiler -- and omit line 1,
+						 * which is usually in generated code.
+						 */
 						if (f.Fe.Debug_checknil() && v.Pos.Line() > 1) {
 							f.Warnl(v.Pos, "removed nil check")
 						}
@@ -156,9 +168,11 @@ func nilcheckelim(f: *ssa.Func) {
 					// undo that information when this dominator subtree is done.
 					nonNilValues[ptr.ID] = v
 					work = append(work, Bp{op: ClearPtr, ptr: ptr})
-					// Migration note: fallthrough has no native spelling; the
-					// next case body is duplicated here in a block (keep in sync).
-					// a non-eliminated nil check might be a good place for a statement boundary.
+					/**
+					 * Migration note: fallthrough has no native spelling; the
+					 * next case body is duplicated here in a block (keep in sync).
+					 * a non-eliminated nil check might be a good place for a statement boundary.
+					 */
 					{
 						if (v.Pos.IsStmt() != src.PosNotStmt && !isPoorStatementOp(v.Op) && pendingLines.Contains(v.Pos)) {
 							v.Pos = v.Pos.WithIsStmt()
@@ -202,9 +216,11 @@ func nilcheckelim(f: *ssa.Func) {
 	}
 }
 
-// All platforms are guaranteed to fault if we load/store to anything smaller than this address.
-//
-// This should agree with minLegalPointer in the runtime.
+/**
+ * All platforms are guaranteed to fault if we load/store to anything smaller than this address.
+ *
+ * This should agree with minLegalPointer in the runtime.
+ */
 const minZeroPage = 4096
 
 // faultOnLoad is true if a load to an address below minZeroPage will trigger a SIGSEGV.
@@ -218,9 +234,11 @@ func nilcheckelim2(f: *ssa.Func) {
 	var pendingLines = f.CachedLineStarts // Holds statement boundaries that need to be moved to a new value/block
 	var b: *ssa.Block
 	for (_, b = range f.Blocks) {
-		// Walk the block backwards. Find instructions that will fault if their
-		// input pointer is nil. Remove nil checks on those pointers, as the
-		// faulting instruction effectively does the nil check for free.
+		/**
+		 * Walk the block backwards. Find instructions that will fault if their
+		 * input pointer is nil. Remove nil checks on those pointers, as the
+		 * faulting instruction effectively does the nil check for free.
+		 */
 		unnecessary.Clear()
 		pendingLines.Clear()
 		// Optimization: keep track of removed nilcheck with smallest index
@@ -232,10 +250,12 @@ func nilcheckelim2(f: *ssa.Func) {
 				if (f.Fe.Debug_checknil() && v.Pos.Line() > 1) {
 					f.Warnl(v.Pos, "removed nil check")
 				}
-				// For bug 33724, policy is that we might choose to bump an existing position
-				// off the faulting load/store in favor of the one from the nil check.
-				// Iteration order means that first nilcheck in the chain wins, others
-				// are bumped into the ordinary statement preservation algorithm.
+				/**
+				 * For bug 33724, policy is that we might choose to bump an existing position
+				 * off the faulting load/store in favor of the one from the nil check.
+				 * Iteration order means that first nilcheck in the chain wins, others
+				 * are bumped into the ordinary statement preservation algorithm.
+				 */
 				var uid, _ = unnecessary.Get(v.Args[0].ID)
 				var u = b.Values[uid]
 				if (!u.Pos.SameFileAndLine(v.Pos)) {
@@ -254,37 +274,41 @@ func nilcheckelim2(f: *ssa.Func) {
 				if (v.Op == ssaop.OpVarLive || (v.Op == ssaop.OpVarDef && !v.Aux.(*ir.Name).Type().HasPointers())) {
 					// These ops don't really change memory.
 					continue
-					// Note: OpVarDef requires that the defined variable not have pointers.
-					// We need to make sure that there's no possible faulting
-					// instruction between a VarDef and that variable being
-					// fully initialized. If there was, then anything scanning
-					// the stack during the handling of that fault will see
-					// a live but uninitialized pointer variable on the stack.
-					//
-					// If we have:
-					//
-					//   NilCheck p
-					//   VarDef x
-					//   x = *p
-					//
-					// We can't rewrite that to
-					//
-					//   VarDef x
-					//   NilCheck p
-					//   x = *p
-					//
-					// Particularly, even though *p faults on p==nil, we still
-					// have to do the explicit nil check before the VarDef.
-					// See issue #32288.
+					/**
+					 * Note: OpVarDef requires that the defined variable not have pointers.
+					 * We need to make sure that there's no possible faulting
+					 * instruction between a VarDef and that variable being
+					 * fully initialized. If there was, then anything scanning
+					 * the stack during the handling of that fault will see
+					 * a live but uninitialized pointer variable on the stack.
+					 *
+					 * If we have:
+					 *
+					 *   NilCheck p
+					 *   VarDef x
+					 *   x = *p
+					 *
+					 * We can't rewrite that to
+					 *
+					 *   VarDef x
+					 *   NilCheck p
+					 *   x = *p
+					 *
+					 * Particularly, even though *p faults on p==nil, we still
+					 * have to do the explicit nil check before the VarDef.
+					 * See issue #32288.
+					 */
 				}
 				// This op changes memory.  Any faulting instruction after v that
 				// we've recorded in the unnecessary map is now obsolete.
 				unnecessary.Clear()
 			}
-			// Any use of a pointer, other than the FaultOnNil* ones identified below,
-			// cause the nil check on that pointer to be needed.
-			// The other use could be pointer arithmetic, a load with a large offset, etc.
-			// See issue 80518.
+			/**
+			 * Any use of a pointer, other than the FaultOnNil* ones identified below,
+			 * cause the nil check on that pointer to be needed.
+			 * The other use could be pointer arithmetic, a load with a large offset, etc.
+			 * See issue 80518.
+			 */
 			var a: *ssa.Value
 			for (_, a = range v.Args) {
 				unnecessary.Remove(a.ID)

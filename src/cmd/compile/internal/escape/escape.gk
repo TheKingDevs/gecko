@@ -15,87 +15,95 @@ import token from "go/token"
 import goexperiment from "internal/goexperiment"
 import slices from "slices"
 
-// Escape analysis.
-//
-// Here we analyze functions to determine which Go variables
-// (including implicit allocations such as calls to "new" or "make",
-// composite literals, etc.) can be allocated on the stack. The two
-// key invariants we have to ensure are: (1) pointers to stack objects
-// cannot be stored in the heap, and (2) pointers to a stack object
-// cannot outlive that object (e.g., because the declaring function
-// returned and destroyed the object's stack frame, or its space is
-// reused across loop iterations for logically distinct variables).
-//
-// We implement this with a static data-flow analysis of the AST.
-// First, we construct a directed weighted graph where vertices
-// (termed "locations") represent variables allocated by statements
-// and expressions, and edges represent assignments between variables
-// (with weights representing addressing/dereference counts).
-//
-// Next we walk the graph looking for assignment paths that might
-// violate the invariants stated above. If a variable v's address is
-// stored in the heap or elsewhere that may outlive it, then v is
-// marked as requiring heap allocation.
-//
-// To support interprocedural analysis, we also record data-flow from
-// each function's parameters to the heap and to its result
-// parameters. This information is summarized as "parameter tags",
-// which are used at static call sites to improve escape analysis of
-// function arguments.
+/**
+ * Escape analysis.
+ *
+ * Here we analyze functions to determine which Go variables
+ * (including implicit allocations such as calls to "new" or "make",
+ * composite literals, etc.) can be allocated on the stack. The two
+ * key invariants we have to ensure are: (1) pointers to stack objects
+ * cannot be stored in the heap, and (2) pointers to a stack object
+ * cannot outlive that object (e.g., because the declaring function
+ * returned and destroyed the object's stack frame, or its space is
+ * reused across loop iterations for logically distinct variables).
+ *
+ * We implement this with a static data-flow analysis of the AST.
+ * First, we construct a directed weighted graph where vertices
+ * (termed "locations") represent variables allocated by statements
+ * and expressions, and edges represent assignments between variables
+ * (with weights representing addressing/dereference counts).
+ *
+ * Next we walk the graph looking for assignment paths that might
+ * violate the invariants stated above. If a variable v's address is
+ * stored in the heap or elsewhere that may outlive it, then v is
+ * marked as requiring heap allocation.
+ *
+ * To support interprocedural analysis, we also record data-flow from
+ * each function's parameters to the heap and to its result
+ * parameters. This information is summarized as "parameter tags",
+ * which are used at static call sites to improve escape analysis of
+ * function arguments.
+ */
 
-// Constructing the location graph.
-//
-// Every allocating statement (e.g., variable declaration) or
-// expression (e.g., "new" or "make") is first mapped to a unique
-// "location."
-//
-// We also model every Go assignment as a directed edges between
-// locations. The number of dereference operations minus the number of
-// addressing operations is recorded as the edge's weight (termed
-// "derefs"). For example:
-//
-//     p = &q    // -1
-//     p = q     //  0
-//     p = *q    //  1
-//     p = **q   //  2
-//
-//     p = **&**&q  // 2
-//
-// Note that the & operator can only be applied to addressable
-// expressions, and the expression &x itself is not addressable, so
-// derefs cannot go below -1.
-//
-// Every Go language construct is lowered into this representation,
-// generally without sensitivity to flow, path, or context; and
-// without distinguishing elements within a compound variable. For
-// example:
-//
-//     var x struct { f, g *int }
-//     var u []*int
-//
-//     x.f = u[0]
-//
-// is modeled simply as
-//
-//     x = *u
-//
-// That is, we don't distinguish x.f from x.g, or u[0] from u[1],
-// u[2], etc. However, we do record the implicit dereference involved
-// in indexing a slice.
+/**
+ * Constructing the location graph.
+ *
+ * Every allocating statement (e.g., variable declaration) or
+ * expression (e.g., "new" or "make") is first mapped to a unique
+ * "location."
+ *
+ * We also model every Go assignment as a directed edges between
+ * locations. The number of dereference operations minus the number of
+ * addressing operations is recorded as the edge's weight (termed
+ * "derefs"). For example:
+ *
+ *     p = &q    // -1
+ *     p = q     //  0
+ *     p = *q    //  1
+ *     p = **q   //  2
+ *
+ *     p = **&**&q  // 2
+ *
+ * Note that the & operator can only be applied to addressable
+ * expressions, and the expression &x itself is not addressable, so
+ * derefs cannot go below -1.
+ *
+ * Every Go language construct is lowered into this representation,
+ * generally without sensitivity to flow, path, or context; and
+ * without distinguishing elements within a compound variable. For
+ * example:
+ *
+ *     var x struct { f, g *int }
+ *     var u []*int
+ *
+ *     x.f = u[0]
+ *
+ * is modeled simply as
+ *
+ *     x = *u
+ *
+ * That is, we don't distinguish x.f from x.g, or u[0] from u[1],
+ * u[2], etc. However, we do record the implicit dereference involved
+ * in indexing a slice.
+ */
 
-// A batch holds escape analysis state that's shared across an entire
-// batch of functions being analyzed at once.
-// Migration note: shape name would collide, so it carries a
-// suffix and lowers to the unexported batchImpl type instead of batch;
-// internal uses were renamed accordingly.
+/**
+ * A batch holds escape analysis state that's shared across an entire
+ * batch of functions being analyzed at once.
+ * Migration note: shape name would collide, so it carries a
+ * suffix and lowers to the unexported batchImpl type instead of batch;
+ * internal uses were renamed accordingly.
+ */
 interface BatchImpl {
 	allLocs: []*Location
 	closures: []Closure
 	reassignOracles: map[*ir.Func]*ir.ReassignOracle
 
-	// staleOracles collects the ReassignOracles that cover a function whose IR
-	// was modified by rewriteClosureVarsWithLiterals, so that they can be
-	// dropped from reassignOracles once the rewriting is done.
+	/**
+	 * staleOracles collects the ReassignOracles that cover a function whose IR
+	 * was modified by rewriteClosureVarsWithLiterals, so that they can be
+	 * dropped from reassignOracles once the rewriting is done.
+	 */
 	staleOracles: []*ir.ReassignOracle
 
 	heapLoc: Location
@@ -104,23 +112,27 @@ interface BatchImpl {
 	blankLoc: Location
 }
 
-// A closure holds a closure expression and its spill hole (i.e.,
-// where the hole representing storing into its closure record).
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported closure type, as before the migration.
+/**
+ * A closure holds a closure expression and its spill hole (i.e.,
+ * where the hole representing storing into its closure record).
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported closure type, as before the migration.
+ */
 interface Closure {
 	k: Hole
 	clo: *ir.ClosureExpr
 }
 
-// An escape holds state specific to a single function being analyzed
-// within a batch.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported escape type, as before the migration.
-// Migration note: embedding is an explicit field in the same
-// position; promoted methods are forwarded explicitly below
-// the shape where needed, and promoted field uses name the
-// embedded field.
+/**
+ * An escape holds state specific to a single function being analyzed
+ * within a batch.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported escape type, as before the migration.
+ * Migration note: embedding is an explicit field in the same
+ * position; promoted methods are forwarded explicitly below
+ * the shape where needed, and promoted field uses name the
+ * embedded field.
+ */
 interface Escape {
 	batch: *BatchImpl
 
@@ -128,19 +140,23 @@ interface Escape {
 
 	labels: map[*types.Sym]labelState // known labels
 
-	// loopDepth counts the current loop nesting depth within
-	// curfn. It increments within each "for" loop and at each
-	// label with a corresponding backwards "goto" (i.e.,
-	// unstructured loop).
+	/**
+	 * loopDepth counts the current loop nesting depth within
+	 * curfn. It increments within each "for" loop and at each
+	 * label with a corresponding backwards "goto" (i.e.,
+	 * unstructured loop).
+	 */
 	loopDepth: int
 }
 
 export Funcs
 
 func Funcs(all: []*ir.Func) {
-	// Make a cache of ir.ReassignOracles. The cache is lazily populated.
-	// TODO(thepudds): consider adding a field on ir.Func instead. We might also be able
-	// to use that field elsewhere, like in walk. See discussion in https://go.dev/cl/688075.
+	/**
+	 * Make a cache of ir.ReassignOracles. The cache is lazily populated.
+	 * TODO(thepudds): consider adding a field on ir.Func instead. We might also be able
+	 * to use that field elsewhere, like in walk. See discussion in https://go.dev/cl/688075.
+	 */
 	var reassignOracles = make(map[*ir.Func]*ir.ReassignOracle)
 	ir.VisitFuncsBottomUp(all, func(list: []*ir.Func, recursive: boolean) {
 		Batch(list, reassignOracles)
@@ -178,10 +194,12 @@ func Batch(fns: []*ir.Func, reassignOracles: map[*ir.Func]*ir.ReassignOracle) {
 			}
 		}
 	}
-	// We've walked the function bodies, so we've seen everywhere a
-	// variable might be reassigned or have its address taken. Now we
-	// can decide whether closures should capture their free variables
-	// by value or reference.
+	/**
+	 * We've walked the function bodies, so we've seen everywhere a
+	 * variable might be reassigned or have its address taken. Now we
+	 * can decide whether closures should capture their free variables
+	 * by value or reference.
+	 */
 	{
 		var closure: Closure
 		for (_, closure = range b.closures) {
@@ -333,18 +351,22 @@ func (b: *BatchImpl) flowClosure(k: Hole, clo: *ir.ClosureExpr) {
 	}
 }
 
-// rewriteClosureVarsWithLiterals rewrites the variables that clofn captures by
-// value and whose value is a known constant into ordinary local variables of
-// clofn, initialized with that constant, so that clofn does not need to
-// capture them. A closure that is left capturing nothing is not a closure
-// anymore, and walkClosure can then refer to its function directly instead of
-// building a closure record for it. See #5370.
+/**
+ * rewriteClosureVarsWithLiterals rewrites the variables that clofn captures by
+ * value and whose value is a known constant into ordinary local variables of
+ * clofn, initialized with that constant, so that clofn does not need to
+ * capture them. A closure that is left capturing nothing is not a closure
+ * anymore, and walkClosure can then refer to its function directly instead of
+ * building a closure record for it. See #5370.
+ */
 func (b: *BatchImpl) rewriteClosureVarsWithLiterals(clofn: *ir.Func) {
-	// All the copies that inlining made of a closure share a single linker
-	// symbol, so we must not specialize the body of just one of them: every
-	// copy would end up capturing the same constants. In particular, a copy
-	// that captures nothing is referred to through its func value symbol,
-	// f.func1·f, and there is one of those per copy under the very same name.
+	/**
+	 * All the copies that inlining made of a closure share a single linker
+	 * symbol, so we must not specialize the body of just one of them: every
+	 * copy would end up capturing the same constants. In particular, a copy
+	 * that captures nothing is referred to through its func value symbol,
+	 * f.func1·f, and there is one of those per copy under the very same name.
+	 */
 	if (clofn.IsInlinedClosure()) {
 		return
 	}
@@ -375,20 +397,22 @@ func (b: *BatchImpl) rewriteClosureVarsWithLiterals(clofn: *ir.Func) {
 				// De-selected by literal alloc optimizations debug hash.
 				continue
 			}
-			// Redeclare the variable inside clofn, keeping the name and the
-			// declaration position of the variable it replaces, so that the debug
-			// information still describes it the same way: dwarfgen reports a
-			// variable at the position of its canonical variable, which for a
-			// closure variable is where it was declared in the enclosing function.
-			// The statements below belong to the closure body, though, so they keep
-			// the position of the closure itself.
-			//
-			// Note we assign the constant to a variable instead of substituting it
-			// at every use. Substituting it would report a compile time error for
-			// expressions like make([]byte, n) with a negative n, where the spec
-			// asks for a run time panic instead (see #4085). Assigning it also
-			// keeps the value reachable for rewriteWithLiterals below, which knows
-			// where replacing an expression with a literal is safe.
+			/**
+			 * Redeclare the variable inside clofn, keeping the name and the
+			 * declaration position of the variable it replaces, so that the debug
+			 * information still describes it the same way: dwarfgen reports a
+			 * variable at the position of its canonical variable, which for a
+			 * closure variable is where it was declared in the enclosing function.
+			 * The statements below belong to the closure body, though, so they keep
+			 * the position of the closure itself.
+			 *
+			 * Note we assign the constant to a variable instead of substituting it
+			 * at every use. Substituting it would report a compile time error for
+			 * expressions like make([]byte, n) with a negative n, where the spec
+			 * asks for a run time panic instead (see #4085). Assigning it also
+			 * keeps the value reachable for rewriteWithLiterals below, which knows
+			 * where replacing an expression with a literal is safe.
+			 */
 			var pos = clofn.Pos()
 			var name = clofn.NewLocal(declPos, cv.Sym(), cv.Type())
 			name.SetUsed(true)
@@ -412,9 +436,11 @@ func (b: *BatchImpl) rewriteClosureVarsWithLiterals(clofn: *ir.Func) {
 	// Substitute the captured variables with the local variables declared above.
 	var edit: func(_: ir.Node): ir.Node
 	edit = func(n: ir.Node): ir.Node {
-		// Migration note: the type switch over n is spelled with
-		// assertions hoisted above a boolean switch, in the same
-		// case order, as type switches have no native spelling.
+		/**
+		 * Migration note: the type switch over n is spelled with
+		 * assertions hoisted above a boolean switch, in the same
+		 * case order, as type switches have no native spelling.
+		 */
 		var nName, isName = n.(*ir.Name)
 		var nClosureExpr, isClosureExpr = n.(*ir.ClosureExpr)
 		switch () {
@@ -429,12 +455,14 @@ func (b: *BatchImpl) rewriteClosureVarsWithLiterals(clofn: *ir.Func) {
 		}
 		case isClosureExpr: {
 			var n = nClosureExpr
-			// A closure nested inside clofn reads the variables it captures
-			// out of clofn's closure record, which no longer holds the ones
-			// rewritten above, so point it at the local that holds the
-			// constant instead. Only its captures change; its body is left
-			// alone, which is what lets this work for a closure that inlining
-			// copied.
+			/**
+			 * A closure nested inside clofn reads the variables it captures
+			 * out of clofn's closure record, which no longer holds the ones
+			 * rewritten above, so point it at the local that holds the
+			 * constant instead. Only its captures change; its body is left
+			 * alone, which is what lets this work for a closure that inlining
+			 * copied.
+			 */
 			{
 			{
 			var cv: *ir.Name
@@ -462,10 +490,12 @@ func (b: *BatchImpl) rewriteClosureVarsWithLiterals(clofn: *ir.Func) {
 	b.staleOracles = append(b.staleOracles, ro)
 }
 
-// invalidateStaleOracles drops the cached ReassignOracles that cover a function
-// whose IR was modified by rewriteClosureVarsWithLiterals, so that
-// reassignOracle initializes them again from the current IR.
-// See ir.ReassignOracle.Init.
+/**
+ * invalidateStaleOracles drops the cached ReassignOracles that cover a function
+ * whose IR was modified by rewriteClosureVarsWithLiterals, so that
+ * reassignOracle initializes them again from the current IR.
+ * See ir.ReassignOracle.Init.
+ */
 func (b: *BatchImpl) invalidateStaleOracles() {
 	if (len(b.staleOracles) == 0) {
 		return
@@ -517,10 +547,12 @@ func (b: *BatchImpl) finish(fns: []*ir.Func) {
 				var n = n.(*ir.Name)
 				n.Opt = null
 			}
-			// Update n.Esc based on escape analysis results.
-			// Omit escape diagnostics for go/defer wrappers, at least for now.
-			// Historically, we haven't printed them, and test cases don't expect them.
-			// TODO(mdempsky): Update tests to expect this.
+			/**
+			 * Update n.Esc based on escape analysis results.
+			 * Omit escape diagnostics for go/defer wrappers, at least for now.
+			 * Historically, we haven't printed them, and test cases don't expect them.
+			 * TODO(mdempsky): Update tests to expect this.
+			 */
 			var goDeferWrapper = n.Op() == ir.OCLOSURE && n.(*ir.ClosureExpr).Func.Wrapper()
 			if (loc.hasAttr(attrEscapes)) {
 				if (n.Op() == ir.ONAME) {
@@ -612,11 +644,13 @@ func (b: *BatchImpl) finish(fns: []*ir.Func) {
 	}
 }
 
-// inMutualBatch reports whether function fn is in the batch of
-// mutually recursive functions being analyzed. When this is true,
-// fn has not yet been analyzed, so its parameters and results
-// should be incorporated directly into the flow graph instead of
-// relying on its escape analysis tagging.
+/**
+ * inMutualBatch reports whether function fn is in the batch of
+ * mutually recursive functions being analyzed. When this is true,
+ * fn has not yet been analyzed, so its parameters and results
+ * should be incorporated directly into the flow graph instead of
+ * relying on its escape analysis tagging.
+ */
 func (b: *BatchImpl) inMutualBatch(fn: *ir.Name): boolean {
 	if (fn.Defn != null && fn.Defn.Esc() < escFuncTagged) {
 		if (fn.Defn.Esc() == escFuncUnknown) {
@@ -649,17 +683,21 @@ func (b: *BatchImpl) paramTag(fn: *ir.Func, narg: int, f: *types.Field): string 
 		}
 		return fmt.Sprintf("arg#%d", narg)
 	}
-	// Only report diagnostics for user code;
-	// not for wrappers generated around them.
-	// TODO(mdempsky): Generalize this.
+	/**
+	 * Only report diagnostics for user code;
+	 * not for wrappers generated around them.
+	 * TODO(mdempsky): Generalize this.
+	 */
 	var diagnose = base.Flag.LowerM != 0 && !(fn.Wrapper() || fn.Dupok())
 	if (len(fn.Body) == 0) {
-		// Assume that uintptr arguments must be held live across the call.
-		// This is most important for syscall.Syscall.
-		// See golang.org/issue/13372.
-		// This really doesn't have much to do with escape analysis per se,
-		// but we are reusing the ability to annotate an individual function
-		// argument and pass those annotations along to importing code.
+		/**
+		 * Assume that uintptr arguments must be held live across the call.
+		 * This is most important for syscall.Syscall.
+		 * See golang.org/issue/13372.
+		 * This really doesn't have much to do with escape analysis per se,
+		 * but we are reusing the ability to annotate an individual function
+		 * argument and pass those annotations along to importing code.
+		 */
 		fn.Pragma |= ir.UintptrKeepAlive
 		if (f.Type.IsUintptr()) {
 			if (diagnose) {
@@ -797,9 +835,11 @@ func (b: *BatchImpl) rewriteWithLiterals(n: ir.Node, fn: *ir.Func) {
 		if (n.Cap == null) {
 			r = &n.Len
 		}
-		// Rewriting the capacity hoists it into n's init list, which runs
-		// before the length is evaluated, so only rewrite it when the length
-		// do not have side effects. See #81696.
+		/**
+		 * Rewriting the capacity hoists it into n's init list, which runs
+		 * before the length is evaluated, so only rewrite it when the length
+		 * do not have side effects. See #81696.
+		 */
 		if (r == &n.Cap && ir.AnySideEffects(n.Len)) {
 			return
 		}
@@ -869,11 +909,13 @@ func (b: *BatchImpl) rewriteWithLiterals(n: ir.Node, fn: *ir.Func) {
 	}
 }
 
-// reassignOracle returns an initialized *ir.ReassignOracle for fn.
-// If fn is a closure, it returns the ReassignOracle for the ultimate parent.
-//
-// A new ReassignOracle is initialized lazily if needed, and the result
-// is cached to reduce duplicative work of preparing a ReassignOracle.
+/**
+ * reassignOracle returns an initialized *ir.ReassignOracle for fn.
+ * If fn is a closure, it returns the ReassignOracle for the ultimate parent.
+ *
+ * A new ReassignOracle is initialized lazily if needed, and the result
+ * is cached to reduce duplicative work of preparing a ReassignOracle.
+ */
 func (b: *BatchImpl) reassignOracle(fn: *ir.Func): *ir.ReassignOracle {
 	{
 		var ro, ok = b.reassignOracles[fn]

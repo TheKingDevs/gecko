@@ -9,45 +9,51 @@ import logopt from "cmd/compile/internal/logopt"
 import types from "cmd/compile/internal/types"
 import fmt from "fmt"
 
-// Below we implement the methods for walking the AST and recording
-// data flow edges. Note that because a sub-expression might have
-// side-effects, it's important to always visit the entire AST.
-//
-// For example, write either:
-//
-//     if x {
-//         e.discard(n.Left)
-//     } else {
-//         e.value(k, n.Left)
-//     }
-//
-// or
-//
-//     if x {
-//         k = e.discardHole()
-//     }
-//     e.value(k, n.Left)
-//
-// Do NOT write:
-//
-//    // BAD: possibly loses side-effects within n.Left
-//    if !x {
-//        e.value(k, n.Left)
-//    }
+/**
+ * Below we implement the methods for walking the AST and recording
+ * data flow edges. Note that because a sub-expression might have
+ * side-effects, it's important to always visit the entire AST.
+ *
+ * For example, write either:
+ *
+ *     if x {
+ *         e.discard(n.Left)
+ *     } else {
+ *         e.value(k, n.Left)
+ *     }
+ *
+ * or
+ *
+ *     if x {
+ *         k = e.discardHole()
+ *     }
+ *     e.value(k, n.Left)
+ *
+ * Do NOT write:
+ *
+ *    // BAD: possibly loses side-effects within n.Left
+ *    if !x {
+ *        e.value(k, n.Left)
+ *    }
+ */
 
-// A location represents an abstract location that stores a Go
-// variable.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported location type, as before the migration.
+/**
+ * A location represents an abstract location that stores a Go
+ * variable.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported location type, as before the migration.
+ */
 interface Location {
 	n: ir.Node  // represented variable or expression, if any
 	curfn: *ir.Func // enclosing function
 	edges: []Edge   // incoming edges
 	loopDepth: int      // loopDepth at declaration
 
-	// resultIndex records the tuple index (starting at 1) for
-	// PPARAMOUT variables within their function's result type.
-	// For non-PPARAMOUT variables it's 0.
+	/**
+	 * resultIndex records the tuple index (starting at 1) for
+	 * PPARAMOUT variables within their function's result type.
+	 * For non-PPARAMOUT variables it's 0.
+	 */
 	resultIndex: int
 
 	// derefs and walkgen are used during walk to track the
@@ -59,9 +65,11 @@ interface Location {
 	// in its work queue.
 	queuedWalkAll: boolean
 
-	// queuedWalk is used by walk to track whether this location is
-	// in its work queue. The value is the walkgen when this location was
-	// last queued for walk, or 0 if it's not currently queued.
+	/**
+	 * queuedWalk is used by walk to track whether this location is
+	 * in its work queue. The value is the walkgen when this location was
+	 * last queued for walk, or 0 if it's not currently queued.
+	 */
 	queuedWalk: uint32
 
 	// attrs is a bitset of location attributes.
@@ -84,20 +92,26 @@ const (
 	// escapes; that is, whether the variable must be heap allocated.
 	attrEscapes: locAttr = 1 << iota
 
-	// attrPersists indicates whether the represented expression's
-	// address outlives the statement; that is, whether its storage
-	// cannot be immediately reused.
+	/**
+	 * attrPersists indicates whether the represented expression's
+	 * address outlives the statement; that is, whether its storage
+	 * cannot be immediately reused.
+	 */
 	attrPersists
 
-	// attrMutates indicates whether pointers that are reachable from
-	// this location may have their addressed memory mutated. This is
-	// used to detect string->[]byte conversions that can be safely
-	// optimized away.
+	/**
+	 * attrMutates indicates whether pointers that are reachable from
+	 * this location may have their addressed memory mutated. This is
+	 * used to detect string->[]byte conversions that can be safely
+	 * optimized away.
+	 */
 	attrMutates
 
-	// attrCalls indicates whether closures that are reachable from this
-	// location may be called without tracking their results. This is
-	// used to better optimize indirect closure calls.
+	/**
+	 * attrCalls indicates whether closures that are reachable from this
+	 * location may be called without tracking their results. This is
+	 * used to better optimize indirect closure calls.
+	 */
 	attrCalls
 )
 
@@ -105,9 +119,11 @@ func (l: *Location) hasAttr(attr: locAttr): boolean {
 	return l.attrs&attr != 0
 }
 
-// An edge represents an assignment edge between two Go variables.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported edge type, as before the migration.
+/**
+ * An edge represents an assignment edge between two Go variables.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported edge type, as before the migration.
+ */
 interface Edge {
 	src: *Location
 	derefs: int // >= -1
@@ -120,9 +136,11 @@ func (l: *Location) asHole(): Hole {
 
 // leak records that parameter l leaks to sink.
 func (l: *Location) leakTo(sink: *Location, derefs: int) {
-	// If sink is a result parameter that doesn't escape (#44614)
-	// and we can fit return bits into the escape analysis tag,
-	// then record as a result leak.
+	/**
+	 * If sink is a result parameter that doesn't escape (#44614)
+	 * and we can fit return bits into the escape analysis tag,
+	 * then record as a result leak.
+	 */
 	if (!sink.hasAttr(attrEscapes) && sink.isName(ir.PPARAMOUT) && sink.curfn == l.curfn) {
 		var ri = sink.resultIndex - 1
 		if (ri < numEscResults) {
@@ -139,19 +157,23 @@ func (l: *Location) isName(c: ir.Class): boolean {
 	return l.n != null && l.n.Op() == ir.ONAME && l.n.(*ir.Name).Class == c
 }
 
-// A hole represents a context for evaluation of a Go
-// expression. E.g., when evaluating p in "x = **p", we'd have a hole
-// with dst==x and derefs==2.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported hole type, as before the migration.
+/**
+ * A hole represents a context for evaluation of a Go
+ * expression. E.g., when evaluating p in "x = **p", we'd have a hole
+ * with dst==x and derefs==2.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported hole type, as before the migration.
+ */
 interface Hole {
 	dst: *Location
 	derefs: int // >= -1
 	notes: *Note
 
-	// addrtaken indicates whether this context is taking the address of
-	// the expression, independent of whether the address will actually
-	// be stored into a variable.
+	/**
+	 * addrtaken indicates whether this context is taking the address of
+	 * the expression, independent of whether the address will actually
+	 * be stored into a variable.
+	 */
 	addrtaken: boolean
 }
 
@@ -311,19 +333,23 @@ func (e: *Escape) teeHole(ks: ...Hole): Hole {
 	if (len(ks) == 1) {
 		return ks[0]
 	}
-	// TODO(mdempsky): Optimize if there's only one non-discard hole?
-	// Given holes "l1 = _", "l2 = **_", "l3 = *_", ..., create a
-	// new temporary location ltmp, wire it into place, and return
-	// a hole for "ltmp = _".
+	/**
+	 * TODO(mdempsky): Optimize if there's only one non-discard hole?
+	 * Given holes "l1 = _", "l2 = **_", "l3 = *_", ..., create a
+	 * new temporary location ltmp, wire it into place, and return
+	 * a hole for "ltmp = _".
+	 */
 	var loc = e.newLoc(null, false)
 	{
 		var k: Hole
 		for (_, k = range ks) {
-			// N.B., "p = &q" and "p = &tmp; tmp = q" are not
-			// semantically equivalent. To combine holes like "l1
-			// = _" and "l2 = &_", we'd need to wire them as "l1 =
-			// *ltmp" and "l2 = ltmp" and return "ltmp = &_"
-			// instead.
+			/**
+			 * N.B., "p = &q" and "p = &tmp; tmp = q" are not
+			 * semantically equivalent. To combine holes like "l1
+			 * = _" and "l2 = &_", we'd need to wire them as "l1 =
+			 * *ltmp" and "l2 = ltmp" and return "ltmp = &_"
+			 * instead.
+			 */
 			if (k.derefs < 0) {
 				base.Fatalf("teeHole: negative derefs")
 			}
@@ -333,9 +359,11 @@ func (e: *Escape) teeHole(ks: ...Hole): Hole {
 	return loc.asHole()
 }
 
-// later returns a new hole that flows into k, but some time later.
-// Its main effect is to prevent immediate reuse of temporary
-// variables introduced during Order.
+/**
+ * later returns a new hole that flows into k, but some time later.
+ * Its main effect is to prevent immediate reuse of temporary
+ * variables introduced during Order.
+ */
 func (e: *Escape) later(k: Hole): Hole {
 	var loc = e.newLoc(null, true)
 	e.flow(k, loc)

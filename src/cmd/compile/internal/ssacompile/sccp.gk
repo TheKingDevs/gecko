@@ -8,36 +8,38 @@ import blockpkg from "cmd/compile/internal/ssa/block"
 import generic from "cmd/compile/internal/ssa/rewrite/generic"
 import ssaop from "cmd/compile/internal/ssa/ssaop"
 
-// ----------------------------------------------------------------------------
-// Sparse Conditional Constant Propagation
-//
-// Described in
-// Mark N. Wegman, F. Kenneth Zadeck: Constant Propagation with Conditional Branches.
-// TOPLAS 1991.
-//
-// This algorithm uses three level lattice for SSA value
-//
-//      Top        undefined
-//     / | \
-// .. 1  2  3 ..   constant
-//     \ | /
-//     Bottom      not constant
-//
-// It starts with optimistically assuming that all SSA values are initially Top
-// and then propagates constant facts only along reachable control flow paths.
-// Since some basic blocks are not visited yet, corresponding inputs of phi become
-// Top, we use the meet(phi) to compute its lattice.
-//
-// 	  Top ∩ any = any
-// 	  Bottom ∩ any = Bottom
-// 	  ConstantA ∩ ConstantA = ConstantA
-// 	  ConstantA ∩ ConstantB = Bottom
-//
-// Each lattice value is lowered most twice(Top to Constant, Constant to Bottom)
-// due to lattice depth, resulting in a fast convergence speed of the algorithm.
-// In this way, sccp can discover optimization opportunities that cannot be found
-// by just combining constant folding and constant propagation and dead code
-// elimination separately.
+/**
+ * ----------------------------------------------------------------------------
+ * Sparse Conditional Constant Propagation
+ *
+ * Described in
+ * Mark N. Wegman, F. Kenneth Zadeck: Constant Propagation with Conditional Branches.
+ * TOPLAS 1991.
+ *
+ * This algorithm uses three level lattice for SSA value
+ *
+ *      Top        undefined
+ *     / | \
+ * .. 1  2  3 ..   constant
+ *     \ | /
+ *     Bottom      not constant
+ *
+ * It starts with optimistically assuming that all SSA values are initially Top
+ * and then propagates constant facts only along reachable control flow paths.
+ * Since some basic blocks are not visited yet, corresponding inputs of phi become
+ * Top, we use the meet(phi) to compute its lattice.
+ *
+ * 	  Top ∩ any = any
+ * 	  Bottom ∩ any = Bottom
+ * 	  ConstantA ∩ ConstantA = ConstantA
+ * 	  ConstantA ∩ ConstantB = Bottom
+ *
+ * Each lattice value is lowered most twice(Top to Constant, Constant to Bottom)
+ * due to lattice depth, resulting in a fast convergence speed of the algorithm.
+ * In this way, sccp can discover optimization opportunities that cannot be found
+ * by just combining constant folding and constant propagation and dead code
+ * elimination separately.
+ */
 
 // Three level lattice holds compile time knowledge about SSA value
 const (
@@ -67,9 +69,11 @@ interface Worklist {
 	visitedBlock: []boolean                      // visited block
 }
 
-// sccp stands for sparse conditional constant propagation, it propagates constants
-// through CFG conditionally and applies constant folding, constant replacement and
-// dead code elimination all together.
+/**
+ * sccp stands for sparse conditional constant propagation, it propagates constants
+ * through CFG conditionally and applies constant folding, constant replacement and
+ * dead code elimination all together.
+ */
 func sccp(f: *ssa.Func) {
 	var t: Worklist
 	t.f = f
@@ -255,11 +259,13 @@ func isConst(val: *ssa.Value): boolean {
 	}
 }
 
-// buildDefUses builds def-use chain for some values early, because once the
-// lattice of a value is changed, we need to update lattices of use. But we don't
-// need all uses of it, only uses that can become constants would be added into
-// re-visit worklist since no matter how many times they are revisited, uses which
-// can't become constants lattice remains unchanged, i.e. Bottom.
+/**
+ * buildDefUses builds def-use chain for some values early, because once the
+ * lattice of a value is changed, we need to update lattices of use. But we don't
+ * need all uses of it, only uses that can become constants would be added into
+ * re-visit worklist since no matter how many times they are revisited, uses which
+ * can't become constants lattice remains unchanged, i.e. Bottom.
+ */
 func (t: *Worklist) buildDefUses() {
 	var block: *ssa.Block
 	for (_, block = range t.f.Blocks) {
@@ -320,11 +326,13 @@ func (t: *Worklist) meet(val: *ssa.Value): Lattice {
 	var i = 0
 	for (i = 0; i < len(val.Args); i++) {
 		var edge = ssa.Edge{B: val.Block, I: i}
-		// If incoming edge for phi is not visited, assume top optimistically.
-		// According to rules of meet:
-		// 		Top ∩ any = any
-		// Top participates in meet() but does not affect the result, so here
-		// we will ignore Top and only take other lattices into consideration.
+		/**
+		 * If incoming edge for phi is not visited, assume top optimistically.
+		 * According to rules of meet:
+		 * 		Top ∩ any = any
+		 * Top participates in meet() but does not affect the result, so here
+		 * we will ignore Top and only take other lattices into consideration.
+		 */
 		var _, exist = t.visited[edge]
 		if (exist) {
 			var lt = t.getLatticeCell(val.Args[i])
@@ -352,31 +360,33 @@ func (t: *Worklist) meet(val: *ssa.Value): Lattice {
 }
 
 func computeLattice(f: *ssa.Func, val: *ssa.Value, args: ...*ssa.Value): Lattice {
-	// In general, we need to perform constant evaluation based on constant args:
-	//
-	//  res := lattice{constant, nil}
-	// 	switch op {
-	// 	case OpAdd16:
-	//		res.val = newConst(argLt1.val.AuxInt16() + argLt2.val.AuxInt16())
-	// 	case OpAdd32:
-	// 		res.val = newConst(argLt1.val.AuxInt32() + argLt2.val.AuxInt32())
-	//	case OpDiv8:
-	//		if !isDivideByZero(argLt2.val.AuxInt8()) {
-	//			res.val = newConst(argLt1.val.AuxInt8() / argLt2.val.AuxInt8())
-	//		}
-	//  ...
-	// 	}
-	//
-	// However, this would create a huge switch for all opcodes that can be
-	// evaluated during compile time. Moreover, some operations can be evaluated
-	// only if its arguments satisfy additional conditions(e.g. divide by zero).
-	// It's fragile and error-prone. We did a trick by reusing the existing rules
-	// in generic rules for compile-time evaluation. But generic rules rewrite
-	// original value, this behavior is undesired, because the lattice of values
-	// may change multiple times, once it was rewritten, we lose the opportunity
-	// to change it permanently, which can lead to errors. For example, We cannot
-	// change its value immediately after visiting Phi, because some of its input
-	// edges may still not be visited at this moment.
+	/**
+	 * In general, we need to perform constant evaluation based on constant args:
+	 *
+	 *  res := lattice{constant, nil}
+	 * 	switch op {
+	 * 	case OpAdd16:
+	 *		res.val = newConst(argLt1.val.AuxInt16() + argLt2.val.AuxInt16())
+	 * 	case OpAdd32:
+	 * 		res.val = newConst(argLt1.val.AuxInt32() + argLt2.val.AuxInt32())
+	 *	case OpDiv8:
+	 *		if !isDivideByZero(argLt2.val.AuxInt8()) {
+	 *			res.val = newConst(argLt1.val.AuxInt8() / argLt2.val.AuxInt8())
+	 *		}
+	 *  ...
+	 * 	}
+	 *
+	 * However, this would create a huge switch for all opcodes that can be
+	 * evaluated during compile time. Moreover, some operations can be evaluated
+	 * only if its arguments satisfy additional conditions(e.g. divide by zero).
+	 * It's fragile and error-prone. We did a trick by reusing the existing rules
+	 * in generic rules for compile-time evaluation. But generic rules rewrite
+	 * original value, this behavior is undesired, because the lattice of values
+	 * may change multiple times, once it was rewritten, we lose the opportunity
+	 * to change it permanently, which can lead to errors. For example, We cannot
+	 * change its value immediately after visiting Phi, because some of its input
+	 * edges may still not be visited at this moment.
+	 */
 	var constValue = f.NewValue(val.Op, val.Type, f.Entry, val.Pos)
 	constValue.AddArgs(args...)
 	var matched = generic.RewriteValue(constValue)
@@ -385,9 +395,11 @@ func computeLattice(f: *ssa.Func, val: *ssa.Value, args: ...*ssa.Value): Lattice
 			return Lattice{constant, constValue}
 		}
 	}
-	// Either we can not match generic rules for given value or it does not
-	// satisfy additional constraints(e.g. divide by zero), in these cases, clean
-	// up temporary value immediately in case they are not dominated by their args.
+	/**
+	 * Either we can not match generic rules for given value or it does not
+	 * satisfy additional constraints(e.g. divide by zero), in these cases, clean
+	 * up temporary value immediately in case they are not dominated by their args.
+	 */
 	constValue.Reset(ssaop.OpInvalid)
 	return Lattice{bottom, null}
 }
@@ -513,9 +525,11 @@ func (t: *Worklist) visitValue(val: *ssa.Value) {
 	}
 }
 
-// propagate propagates constants facts through CFG. If the block has single successor,
-// add the successor anyway. If the block has multiple successors, only add the
-// branch destination corresponding to lattice value of condition value.
+/**
+ * propagate propagates constants facts through CFG. If the block has single successor,
+ * add the successor anyway. If the block has multiple successors, only add the
+ * branch destination corresponding to lattice value of condition value.
+ */
 func (t: *Worklist) propagate(block: *ssa.Block) {
 	switch (block.Kind) {
 	case blockpkg.BlockExit, blockpkg.BlockRet, blockpkg.BlockRetJmp, blockpkg.BlockInvalid: {
@@ -527,9 +541,11 @@ func (t: *Worklist) propagate(block: *ssa.Block) {
 		t.edges = append(t.edges, block.Succs...)
 	}
 	case blockpkg.BlockFirst: {
-		// Migration note: fallthrough has no native spelling; the
-		// next case body is duplicated here in a block (keep in sync).
-		// always takes the first branch
+		/**
+		 * Migration note: fallthrough has no native spelling; the
+		 * next case body is duplicated here in a block (keep in sync).
+		 * always takes the first branch
+		 */
 		{
 			t.edges = append(t.edges, block.Succs[0])
 		}
@@ -566,9 +582,11 @@ func (t: *Worklist) propagate(block: *ssa.Block) {
 	}
 }
 
-// rewireSuccessor rewires corresponding successors according to constant value
-// discovered by previous analysis. As the result, some successors become unreachable
-// and thus can be removed in further deadcode phase
+/**
+ * rewireSuccessor rewires corresponding successors according to constant value
+ * discovered by previous analysis. As the result, some successors become unreachable
+ * and thus can be removed in further deadcode phase
+ */
 func rewireSuccessor(block: *ssa.Block, constVal: *ssa.Value): boolean {
 	switch (block.Kind) {
 	case blockpkg.BlockIf: {
@@ -582,10 +600,12 @@ func rewireSuccessor(block: *ssa.Block, constVal: *ssa.Value): boolean {
 		// Remove everything but the known taken branch.
 		var idx = int(constVal.AuxInt)
 		if (idx < 0 || idx >= len(block.Succs)) {
-			// This can only happen in unreachable code,
-			// as an invariant of jump tables is that their
-			// input index is in range.
-			// See issue 64826.
+			/**
+			 * This can only happen in unreachable code,
+			 * as an invariant of jump tables is that their
+			 * input index is in range.
+			 * See issue 64826.
+			 */
 			return false
 		}
 		block.SwapSuccessorsByIdx(0, idx)

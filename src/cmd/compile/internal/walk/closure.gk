@@ -10,23 +10,25 @@ import typecheck from "cmd/compile/internal/typecheck"
 import types from "cmd/compile/internal/types"
 import src from "cmd/internal/src"
 
-// directClosureCall rewrites a direct call of a function literal into
-// a normal function call with closure variables passed as arguments.
-// This avoids allocation of a closure object.
-//
-// For illustration, the following call:
-//
-//	func(a int) {
-//		println(byval)
-//		byref++
-//	}(42)
-//
-// becomes:
-//
-//	func(byval int, &byref *int, a int) {
-//		println(byval)
-//		(*&byref)++
-//	}(byval, &byref, 42)
+/**
+ * directClosureCall rewrites a direct call of a function literal into
+ * a normal function call with closure variables passed as arguments.
+ * This avoids allocation of a closure object.
+ *
+ * For illustration, the following call:
+ *
+ *	func(a int) {
+ *		println(byval)
+ *		byref++
+ *	}(42)
+ *
+ * becomes:
+ *
+ *	func(byval int, &byref *int, a int) {
+ *		println(byval)
+ *		(*&byref)++
+ *	}(byval, &byref, 42)
+ */
 func (w: *WalkState) directClosureCall(n: *ir.CallExpr) {
 	var clo = n.Fun.(*ir.ClosureExpr)
 	var clofn = clo.Func
@@ -41,10 +43,12 @@ func (w: *WalkState) directClosureCall(n: *ir.CallExpr) {
 	var v: *ir.Name
 	for (_, v = range clofn.ClosureVars) {
 		if (!v.Byval()) {
-			// If v of type T is captured by reference,
-			// we introduce function param &v *T
-			// and v remains PAUTOHEAP with &v heapaddr
-			// (accesses will implicitly deref &v).
+			/**
+			 * If v of type T is captured by reference,
+			 * we introduce function param &v *T
+			 * and v remains PAUTOHEAP with &v heapaddr
+			 * (accesses will implicitly deref &v).
+			 */
 
 			var addr = ir.NewNameAt(clofn.Pos(), typecheck.Lookup("&"+v.Sym().Name), types.NewPtr(v.Type()))
 			addr.Curfn = clofn
@@ -74,19 +78,23 @@ func (w: *WalkState) directClosureCall(n: *ir.CallExpr) {
 	n.Fun = f
 	n.Args.Prepend(closureArgs(w.curfunc, clo)...)
 
-	// Update the call expression's type. We need to do this
-	// because typecheck gave it the result type of the OCLOSURE
-	// node, but we only rewrote the ONAME node's type. Logically,
-	// they're the same, but the stack offsets probably changed.
+	/**
+	 * Update the call expression's type. We need to do this
+	 * because typecheck gave it the result type of the OCLOSURE
+	 * node, but we only rewrote the ONAME node's type. Logically,
+	 * they're the same, but the stack offsets probably changed.
+	 */
 	if (typ.NumResults() == 1) {
 		n.SetType(typ.Result(0).Type)
 	} else {
 		n.SetType(typ.ResultsTuple())
 	}
 
-	// Add to Closures for enqueueFunc. It's no longer a proper
-	// closure, but we may have already skipped over it in the
-	// functions list, so this just ensures it's compiled.
+	/**
+	 * Add to Closures for enqueueFunc. It's no longer a proper
+	 * closure, but we may have already skipped over it in the
+	 * functions list, so this just ensures it's compiled.
+	 */
 	w.curfunc.Closures = append(w.curfunc.Closures, clofn)
 }
 
@@ -105,11 +113,13 @@ func (w: *WalkState) walkClosure(clo: *ir.ClosureExpr, init: *ir.Nodes): ir.Node
 	ir.ClosureDebugRuntimeCheck(clo)
 	clofn.SetNeedctxt(true)
 
-	// The closure expression may be walked more than once if it appeared in composite
-	// literal initialization (e.g, see issue #49029).
-	//
-	// Don't add the closure function to compilation queue more than once, since when
-	// compiling a function twice would lead to an ICE.
+	/**
+	 * The closure expression may be walked more than once if it appeared in composite
+	 * literal initialization (e.g, see issue #49029).
+	 *
+	 * Don't add the closure function to compilation queue more than once, since when
+	 * compiling a function twice would lead to an ICE.
+	 */
 	if (!clofn.Walked()) {
 		clofn.SetWalked(true)
 		w.curfunc.Closures = append(w.curfunc.Closures, clofn)
@@ -145,11 +155,13 @@ func (w: *WalkState) walkClosure(clo: *ir.ClosureExpr, init: *ir.Nodes): ir.Node
 	return w.walkExpr(cfn, init)
 }
 
-// closureArgs returns a slice of expressions that can be used to
-// initialize the given closure's free variables. These correspond
-// one-to-one with the variables in clo.Func.ClosureVars, and will be
-// either an ONAME node (if the variable is captured by value) or an
-// OADDR-of-ONAME node (if not).
+/**
+ * closureArgs returns a slice of expressions that can be used to
+ * initialize the given closure's free variables. These correspond
+ * one-to-one with the variables in clo.Func.ClosureVars, and will be
+ * either an ONAME node (if the variable is captured by value) or an
+ * OADDR-of-ONAME node (if not).
+ */
 func closureArgs(curfunc: *ir.Func, clo: *ir.ClosureExpr): []ir.Node {
 	var fn = clo.Func
 
@@ -168,12 +180,14 @@ func closureArgs(curfunc: *ir.Func, clo: *ir.ClosureExpr): []ir.Node {
 }
 
 func (w: *WalkState) walkMethodValue(n: *ir.SelectorExpr, init: *ir.Nodes): ir.Node {
-	// Create closure in the form of a composite literal.
-	// For x.M with receiver (x) type T, the generated code looks like:
-	//
-	//	clos = &struct{F uintptr; R T}{T.M·f, x}
-	//
-	// Like walkClosure above.
+	/**
+	 * Create closure in the form of a composite literal.
+	 * For x.M with receiver (x) type T, the generated code looks like:
+	 *
+	 *	clos = &struct{F uintptr; R T}{T.M·f, x}
+	 *
+	 * Like walkClosure above.
+	 */
 
 	if (n.X.Type().IsInterface()) {
 		// Trigger panic for method on nil interface now.
@@ -211,10 +225,12 @@ func (w: *WalkState) walkMethodValue(n: *ir.SelectorExpr, init: *ir.Nodes): ir.N
 	return w.walkExpr(cfn, init)
 }
 
-// methodValueWrapper returns the ONAME node representing the
-// wrapper function (*-fm) needed for the given method value. If the
-// wrapper function hasn't already been created yet, it's created and
-// added to typecheck.Target.Decls.
+/**
+ * methodValueWrapper returns the ONAME node representing the
+ * wrapper function (*-fm) needed for the given method value. If the
+ * wrapper function hasn't already been created yet, it's created and
+ * added to typecheck.Target.Decls.
+ */
 func methodValueWrapper(dot: *ir.SelectorExpr): *ir.Name {
 	if (dot.Op() != ir.OMETHVALUE) {
 		base.Fatalf("methodValueWrapper: unexpected %v (%v)", dot, dot.Op())

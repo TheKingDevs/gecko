@@ -10,160 +10,164 @@ import fmt from "fmt"
 import buildcfg from "internal/buildcfg"
 import strings from "strings"
 
-// "Midway" rewriting
-//
-// Go attempts to provide a package similar to the "Highway" library
-// for C++ (https://google.github.io/highway).  The library package is "simd"
-// and defines vector types with unspecified widths that are bound to particular
-// machine dependent types as late as program execution.  This is accomplished
-// by rewriting code that depends on these types into code that references
-// architecture-specific types, perhaps more than once, and if necessary
-// dynamically choosing which version to execute based on hardware attributes.
-//
-// The rewriting takes place early in the compiler, after type checking but
-// before conversion to "unified" IR.  To ensure that types are correctly set
-// on the modified version of the code, type checking information is reset and
-// the type checking phase is re-run.  This places some limits on the shape of
-// the rewrites, but it also ensures that the rewritten code is well-formed.
-//
-// Rewritten code does not reference "archsimd" types directly, but instead
-// references types in a "bridge" package that filters the available methods
-// and adds a few more.  The package used relies on a builder/compiler hack;
-// the compiler's type checker enforces export naming conventions, but the
-// build system limits visibility to unrelated "internal" packages and can be
-// modified to allow access in special cases (like this one).  This allows the
-// rewritten code to reference types, functions, and methods that are not
-// accessible otherwise.
-//
-// The rewrite works in phases.  The first is "analysis", to discover functions,
-// types, methods, and variables that depend on "simd" types.  "Depend on" means
-// any mention of a simd type, and for types, also includes types that have a
-// simd-dependent method.  Dependent functions are split into two categories;
-// those whose dependence includes their signature, and those that do not.
-// The second category forms the boundary between code that depends on simd and
-// code that does not.  Notice that there cannot be a boundary method, because
-// (by design) the receiver type is simd-dependent and thus a dependent method
-// also has a dependent type in its signature.
-//
-// The second phase rewrites such "boundary" functions into a "dispatch" version
-// and (later, third phase) "specialized" versions.  The dispatch function
-// will choose which specialized version to call based on which simd implementation
-// has been chosen, and forward parameters and results to/from that specialized version
-// of the function.  The dispatch version shares the same name as the original function.
-// Note that this applies to functions only, and not methods.
+/**
+ * "Midway" rewriting
+ *
+ * Go attempts to provide a package similar to the "Highway" library
+ * for C++ (https://google.github.io/highway).  The library package is "simd"
+ * and defines vector types with unspecified widths that are bound to particular
+ * machine dependent types as late as program execution.  This is accomplished
+ * by rewriting code that depends on these types into code that references
+ * architecture-specific types, perhaps more than once, and if necessary
+ * dynamically choosing which version to execute based on hardware attributes.
+ *
+ * The rewriting takes place early in the compiler, after type checking but
+ * before conversion to "unified" IR.  To ensure that types are correctly set
+ * on the modified version of the code, type checking information is reset and
+ * the type checking phase is re-run.  This places some limits on the shape of
+ * the rewrites, but it also ensures that the rewritten code is well-formed.
+ *
+ * Rewritten code does not reference "archsimd" types directly, but instead
+ * references types in a "bridge" package that filters the available methods
+ * and adds a few more.  The package used relies on a builder/compiler hack;
+ * the compiler's type checker enforces export naming conventions, but the
+ * build system limits visibility to unrelated "internal" packages and can be
+ * modified to allow access in special cases (like this one).  This allows the
+ * rewritten code to reference types, functions, and methods that are not
+ * accessible otherwise.
+ *
+ * The rewrite works in phases.  The first is "analysis", to discover functions,
+ * types, methods, and variables that depend on "simd" types.  "Depend on" means
+ * any mention of a simd type, and for types, also includes types that have a
+ * simd-dependent method.  Dependent functions are split into two categories;
+ * those whose dependence includes their signature, and those that do not.
+ * The second category forms the boundary between code that depends on simd and
+ * code that does not.  Notice that there cannot be a boundary method, because
+ * (by design) the receiver type is simd-dependent and thus a dependent method
+ * also has a dependent type in its signature.
+ *
+ * The second phase rewrites such "boundary" functions into a "dispatch" version
+ * and (later, third phase) "specialized" versions.  The dispatch function
+ * will choose which specialized version to call based on which simd implementation
+ * has been chosen, and forward parameters and results to/from that specialized version
+ * of the function.  The dispatch version shares the same name as the original function.
+ * Note that this applies to functions only, and not methods.
+ */
 
-// The third phase specializes dependent functions (both kinds), methods,
-// global variables, and types into size- and emulation-specific versions.
-// Except for methods, this is done by adding a suffix beginning with "@" to
-// the name.  Because "@" cannot appear in legal Go identifiers this removes
-// the risk of a naming overlap.  Methods are specialized, but not renamed,
-// because their receiver type is renamed instead.  Not changing method names
-// preserves interface satisfaction, for example in the case of generic interfaces.
-//
-// Non-boundary dependent function and methods are not rewritten into dispatch
-// functions/methods, but remain in the generated code because they must be
-// present in the export data so that other packages that import them will still
-// compile before rewriting.  Their bodies are replaced with panic(...) so that
-// they still type check.
-//
-// These, and the dependent types and variables, which also remain, are the
-// "originals".  Rewritten code never refers to an original; it refers to the
-// specialized versions instead.  In this respect an original is like a generic
-// declaration whose type argument is the vector size, and the specialized
-// versions are its instantiations.  As with a generic declaration, the compiler
-// writes an original to the export data but doesn't compile it: no code, type
-// descriptor, or storage is generated for it.  RewriteWrapper reports which
-// declarations are originals.
-//
+/**
+ * The third phase specializes dependent functions (both kinds), methods,
+ * global variables, and types into size- and emulation-specific versions.
+ * Except for methods, this is done by adding a suffix beginning with "@" to
+ * the name.  Because "@" cannot appear in legal Go identifiers this removes
+ * the risk of a naming overlap.  Methods are specialized, but not renamed,
+ * because their receiver type is renamed instead.  Not changing method names
+ * preserves interface satisfaction, for example in the case of generic interfaces.
+ *
+ * Non-boundary dependent function and methods are not rewritten into dispatch
+ * functions/methods, but remain in the generated code because they must be
+ * present in the export data so that other packages that import them will still
+ * compile before rewriting.  Their bodies are replaced with panic(...) so that
+ * they still type check.
+ *
+ * These, and the dependent types and variables, which also remain, are the
+ * "originals".  Rewritten code never refers to an original; it refers to the
+ * specialized versions instead.  In this respect an original is like a generic
+ * declaration whose type argument is the vector size, and the specialized
+ * versions are its instantiations.  As with a generic declaration, the compiler
+ * writes an original to the export data but doesn't compile it: no code, type
+ * descriptor, or storage is generated for it.  RewriteWrapper reports which
+ * declarations are originals.
+ *
+ */
 
-/* Example rewrites
-
-// Type alias, global variable, and init function:
-
-// before:
-type MyInt8s = simd.Int8s
-func Generic[T haslen](x int) int {
-    var v T
-    return x + v.Len()
-}
-var VL int
-func init() {
-    VL = Generic[MyInt8s](1)
-}
-// dispatch:
-func init() {
-    switch simd.VectorBits() {
-    case
-        128:
-            init@simd128()
-            return
-    case 256:
-            init@simd256()
-            return
-    case 512:
-            init@simd512()
-            return
-    default:
-        panic("unsupported vector size")
-    }
-}
-// specialized (128)
-type MyInt8s@simd128 = archsimd.Int8x16
-func init@simd128() {
-        VL = Generic[MyInt8s@simd128](1)
-}
-
-
-// structure containing simd fields, and with simd methods
-
-// before
-// A struct dependent on SIMD
-type VectorC struct {
-    Field simd.Float32s
-}
-func (v *VectorC) MethodOfSimd() bool {
-    return false
-}
-func (v VectorC) Data() simd.Float32s {
-    return v.Field
-}
-func (v VectorC) Foo(x VectorC) VectorC {
-    return VectorC{Field: v.Field.Add(x.Field)}
-}
-
-// dispatch
-// technically there is none, but functions with panicking bodies
-// remain because code must pass type checking before rewriting.
-type VectorC struct {
-    Field simd.Float32s
-}
-func (v *VectorC) MethodOfSimd() bool {
-    panic(...)
-}
-func (v VectorC) Data() simd.Float32s {
-    panic(...)
-}
-func (v VectorC) Foo(x VectorC) VectorC {
-    panic(...)
-}
-
-// specialized (128)
-
-// A struct dependent on SIMD
-type VectorC@simd128 struct {
-    Field bridge.Float32x4
-}
-func (v *VectorC@simd128) MethodOfSimd() bool {
-    return false
-}
-func (v VectorC@simd128) Data() bridge.Float32x4 {
-    return v.Field
-}
-func (v VectorC@simd128) Foo(x VectorC@simd128) VectorC@simd128 {
-    return VectorC@simd128{Field: v.Field.Add(x.Field)}
-}
-
-*/
+/**
+ * Example rewrites
+ *
+ * // Type alias, global variable, and init function:
+ *
+ * // before:
+ * type MyInt8s = simd.Int8s
+ * func Generic[T haslen](x int) int {
+ *    var v T
+ *    return x + v.Len()
+ * }
+ * var VL int
+ * func init() {
+ *    VL = Generic[MyInt8s](1)
+ * }
+ * // dispatch:
+ * func init() {
+ *    switch simd.VectorBits() {
+ *    case
+ *        128:
+ *            init@simd128()
+ *            return
+ *    case 256:
+ *            init@simd256()
+ *            return
+ *    case 512:
+ *            init@simd512()
+ *            return
+ *    default:
+ *        panic("unsupported vector size")
+ *    }
+ * }
+ * // specialized (128)
+ * type MyInt8s@simd128 = archsimd.Int8x16
+ * func init@simd128() {
+ *        VL = Generic[MyInt8s@simd128](1)
+ * }
+ *
+ *
+ * // structure containing simd fields, and with simd methods
+ *
+ * // before
+ * // A struct dependent on SIMD
+ * type VectorC struct {
+ *    Field simd.Float32s
+ * }
+ * func (v *VectorC) MethodOfSimd() bool {
+ *    return false
+ * }
+ * func (v VectorC) Data() simd.Float32s {
+ *    return v.Field
+ * }
+ * func (v VectorC) Foo(x VectorC) VectorC {
+ *    return VectorC{Field: v.Field.Add(x.Field)}
+ * }
+ *
+ * // dispatch
+ * // technically there is none, but functions with panicking bodies
+ * // remain because code must pass type checking before rewriting.
+ * type VectorC struct {
+ *    Field simd.Float32s
+ * }
+ * func (v *VectorC) MethodOfSimd() bool {
+ *    panic(...)
+ * }
+ * func (v VectorC) Data() simd.Float32s {
+ *    panic(...)
+ * }
+ * func (v VectorC) Foo(x VectorC) VectorC {
+ *    panic(...)
+ * }
+ *
+ * // specialized (128)
+ *
+ * // A struct dependent on SIMD
+ * type VectorC@simd128 struct {
+ *    Field bridge.Float32x4
+ * }
+ * func (v *VectorC@simd128) MethodOfSimd() bool {
+ *    return false
+ * }
+ * func (v VectorC@simd128) Data() bridge.Float32x4 {
+ *    return v.Field
+ * }
+ * func (v VectorC@simd128) Foo(x VectorC@simd128) VectorC@simd128 {
+ *    return VectorC@simd128{Field: v.Field.Add(x.Field)}
+ * }
+ */
 interface Rewriter {
 	pkg: *types2.Package
 	// Migration note: the field was named analyzer, which collides
@@ -200,11 +204,13 @@ func (r: *Rewriter) nextBlankTarget(): string {
 }
 
 func (r: *Rewriter) Rewrite(files: []*syntax.File) {
-	// First duplicate and specialize all dependent functions and types,
-	// collecting them in newDecls to append at the end of the file.
-	// Top-level variable declarations are instead rewritten in place during
-	// generateDispatchers so that source declaration order (and thus
-	// types2 initialization order) is preserved.
+	/**
+	 * First duplicate and specialize all dependent functions and types,
+	 * collecting them in newDecls to append at the end of the file.
+	 * Top-level variable declarations are instead rewritten in place during
+	 * generateDispatchers so that source declaration order (and thus
+	 * types2 initialization order) is preserved.
+	 */
 	var fileAST: *syntax.File
 	for (_, fileAST = range files) {
 		var newDecls: []syntax.Decl
@@ -212,9 +218,11 @@ func (r: *Rewriter) Rewrite(files: []*syntax.File) {
 		for (_, k = range r.sizes) {
 			newDecls = r.generateForSize(fileAST, k, newDecls)
 		}
-		// Then replace original functions with dispatchers and rewrite
-		// top-level variable declarations in place.
-		// This also edits the DeclList of fileAST.
+		/**
+		 * Then replace original functions with dispatchers and rewrite
+		 * top-level variable declarations in place.
+		 * This also edits the DeclList of fileAST.
+		 */
 		r.generateDispatchers(fileAST)
 		fileAST.DeclList = append(fileAST.DeclList, newDecls...)
 	}
@@ -260,9 +268,11 @@ func (r: *Rewriter) generateDispatchers(fileAST: *syntax.File) {
 					newDecls = append(newDecls, d)
 					continue
 				}
-				// Clean signature -> Replace body with dispatcher.
-				// For methods, ensure the receiver has a usable name so the dispatcher
-				// can forward the call to the specialized method on the receiver.
+				/**
+				 * Clean signature -> Replace body with dispatcher.
+				 * For methods, ensure the receiver has a usable name so the dispatcher
+				 * can forward the call to the specialized method on the receiver.
+				 */
 				if (d.Recv != null && (d.Recv.Name == null || d.Recv.Name.Value == "_")) {
 					d.Recv.Name = syntax.NewName(d.Recv.Pos(), "recv@")
 				}
@@ -322,10 +332,12 @@ func (r: *Rewriter) generateDispatchers(fileAST: *syntax.File) {
 		}
 		r.injectImport(fileAST, simdPkgAlias, SimdPkg, p)
 		r.injectImport(fileAST, archPkgAlias, SimdBridgePkg, p)
-		// Ensure at least one use of the injected @simd import and any user
-		// imports of "simd" (unaliased, aliased, or dot-imported) whose
-		// references may have been rewritten.
-		// var _ = <pkgIdent>.VectorBits()  (or var _ = VectorBits() for dot-import)
+		/**
+		 * Ensure at least one use of the injected @simd import and any user
+		 * imports of "simd" (unaliased, aliased, or dot-imported) whose
+		 * references may have been rewritten.
+		 * var _ = <pkgIdent>.VectorBits()  (or var _ = VectorBits() for dot-import)
+		 */
 		var appendSimdUse = func(pkgIdent: string, pos: syntax.Pos) {
 			var fun: syntax.Expr
 			if ( pkgIdent == ".") {
@@ -411,18 +423,20 @@ func (r: *Rewriter) createDispatcherBody(d: *syntax.FuncDecl, sig: *types2.Signa
 			}),
 		})
 	}
-	// switch ast node.
-	// the goal is something like (for now, till there are finer-grained choices)
-	// switch @simd.VectorBits() {
-	//   case 128: if @simd.Emulated() { call the specialize-for-emulation-code(args) }
-	//             else { call the specialize-for-128-code(args) }
-	//   case 256: call the specialize-for-256-code(args)
-	//   etc
-	// }
-	//
-	// Keep this runtime dispatch logic in sync with noder.(*reader).simdInitGuard.
-	//
-	// the cases above deal with the usual `return call(...)` vs `call(...); return`
+	/**
+	 * switch ast node.
+	 * the goal is something like (for now, till there are finer-grained choices)
+	 * switch @simd.VectorBits() {
+	 *   case 128: if @simd.Emulated() { call the specialize-for-emulation-code(args) }
+	 *             else { call the specialize-for-128-code(args) }
+	 *   case 256: call the specialize-for-256-code(args)
+	 *   etc
+	 * }
+	 *
+	 * Keep this runtime dispatch logic in sync with noder.(*reader).simdInitGuard.
+	 *
+	 * the cases above deal with the usual `return call(...)` vs `call(...); return`
+	 */
 	var switchStmt = &syntax.SwitchStmt{
 		Tag:  simdCallExpr(vectorSizeFn),
 		Body: []*syntax.CaseClause{},
@@ -553,39 +567,45 @@ func (r: *Rewriter) generateForSize(fileAST: *syntax.File, k: int, newDecls: []s
 	return newDecls
 }
 
-// rewriteTopLevelVarDecl rewrites a package-level VarDecl in place.
-//
-// Variables whose type depends on SIMD are split into specialized copies
-// (<name>@simd<size>) while retaining the original declaration for
-// pre-rewrite typechecking and export data.
-//
-// Variables whose type does NOT depend on SIMD, but whose initializer depends
-// on SIMD (including blank "_" initializers), remain a single variable: midway
-// emits one synthetic init-proxy declaration (@simdinit<size>@<target>)
-// per SIMD configuration immediately before the original variable, and rewrites
-// the original non-blank variable's initializer to reference the last proxy so
-// that types2 preserves its inferred type. After types2 re-checks the rewritten
-// AST, InitOrderPlan.Apply drops the pre-rewrite dummy initializers and restores
-// the exact pre-midway Go-spec initialization order with each declaration's
-// specialized declarations grouped atomically. The unified IR writer omits proxy
-// declarations from pkgDecl, and the unified IR reader rewrites each proxy
-// initializer into a conditional assignment directly to the real variable (or
-// blank).
+/**
+ * rewriteTopLevelVarDecl rewrites a package-level VarDecl in place.
+ *
+ * Variables whose type depends on SIMD are split into specialized copies
+ * (<name>@simd<size>) while retaining the original declaration for
+ * pre-rewrite typechecking and export data.
+ *
+ * Variables whose type does NOT depend on SIMD, but whose initializer depends
+ * on SIMD (including blank "_" initializers), remain a single variable: midway
+ * emits one synthetic init-proxy declaration (@simdinit<size>@<target>)
+ * per SIMD configuration immediately before the original variable, and rewrites
+ * the original non-blank variable's initializer to reference the last proxy so
+ * that types2 preserves its inferred type. After types2 re-checks the rewritten
+ * AST, InitOrderPlan.Apply drops the pre-rewrite dummy initializers and restores
+ * the exact pre-midway Go-spec initialization order with each declaration's
+ * specialized declarations grouped atomically. The unified IR writer omits proxy
+ * declarations from pkgDecl, and the unified IR reader rewrites each proxy
+ * initializer into a conditional assignment directly to the real variable (or
+ * blank).
+ */
 func (r: *Rewriter) rewriteTopLevelVarDecl(d: *syntax.VarDecl): (result: []syntax.Decl, result2: boolean) {
-	// Package simd's own var initializers run before simd's init() sets
-	// emulated/maxVectorSize, so SIMD-guarded package-var initializers cannot
-	// work inside package simd itself; tofrom_*.go only needs FuncDecl
-	// specialization.
+	/**
+	 * Package simd's own var initializers run before simd's init() sets
+	 * emulated/maxVectorSize, so SIMD-guarded package-var initializers cannot
+	 * work inside package simd itself; tofrom_*.go only needs FuncDecl
+	 * specialization.
+	 */
 	if (r.analyzer_.inSimd) {
 		return []syntax.Decl{d}, false
 	}
-	// Case 1: no initializer.
-	//   var V simd.Float32s
-	// =>
-	//   var V@simd0 @bridge.Float32s
-	//   var V@simd128 @bridge.Float32x4
-	//   ...
-	//   var V simd.Float32s // retained for export data / pre-rewrite refs
+	/**
+	 * Case 1: no initializer.
+	 *   var V simd.Float32s
+	 * =>
+	 *   var V@simd0 @bridge.Float32s
+	 *   var V@simd128 @bridge.Float32x4
+	 *   ...
+	 *   var V simd.Float32s // retained for export data / pre-rewrite refs
+	 */
 	if (d.Values == null) {
 		var hasDepType = false
 		var name: *syntax.Name
@@ -607,13 +627,15 @@ func (r: *Rewriter) rewriteTopLevelVarDecl(d: *syntax.VarDecl): (result: []synta
 		out = append(out, d)
 		return out, true
 	}
-	// Case 2: parallel N:N declaration ("var a, b [T] = e1, e2").
-	// Split into individual 1:1 declarations if any item depends on SIMD so
-	// non-dependent siblings stay untouched and source order is preserved:
-	//   var a, b = 30, simdExpr
-	// =>
-	//   var a = 30
-	//   <Case 3 rewrite of: var b = simdExpr>
+	/**
+	 * Case 2: parallel N:N declaration ("var a, b [T] = e1, e2").
+	 * Split into individual 1:1 declarations if any item depends on SIMD so
+	 * non-dependent siblings stay untouched and source order is preserved:
+	 *   var a, b = 30, simdExpr
+	 * =>
+	 *   var a = 30
+	 *   <Case 3 rewrite of: var b = simdExpr>
+	 */
 	var list, ok = d.Values.(*syntax.ListExpr)
 	if (ok) {
 		var anyChanged = false
@@ -638,27 +660,31 @@ func (r: *Rewriter) rewriteTopLevelVarDecl(d: *syntax.VarDecl): (result: []synta
 		}
 		return out2, true
 	}
-	// Case 3: single 1:1 declaration ("var x [T] = expr").
-	// - SIMD-typed:
-	//     var V = expr
-	//   =>
-	//     var V@simd<k> = expr<k> ...
-	//     var V = expr // dummy init dropped from InitOrder
-	// - Non-SIMD-typed ("boundary" var):
-	//     var N = expr
-	//   =>
-	//     var @simdinit<k>@N = expr<k> ... // omitted by writer, redirected in reader
-	//     var N = @simdinit<last>@N        // dummy init dropped from InitOrder
+	/**
+	 * Case 3: single 1:1 declaration ("var x [T] = expr").
+	 * - SIMD-typed:
+	 *     var V = expr
+	 *   =>
+	 *     var V@simd<k> = expr<k> ...
+	 *     var V = expr // dummy init dropped from InitOrder
+	 * - Non-SIMD-typed ("boundary" var):
+	 *     var N = expr
+	 *   =>
+	 *     var @simdinit<k>@N = expr<k> ... // omitted by writer, redirected in reader
+	 *     var N = @simdinit<last>@N        // dummy init dropped from InitOrder
+	 */
 	if (len(d.NameList) == 1) {
 		return r.rewriteSingleVarDecl(d, false)
 	}
-	// Case 4: multi-variable N:1 declaration ("var a, b [T] = multiReturn()").
-	// E.g. for non-SIMD `a` and SIMD-typed `b`:
-	//   var a, b = pair()
-	// =>
-	//   var @simdinit<k>@a, b@simd<k> = pair@simd<k>() ...
-	//   var a = @simdinit<last>@a // dummy init dropped from InitOrder
-	//   var _, b = pair()         // retained for b's export data; dropped from InitOrder
+	/**
+	 * Case 4: multi-variable N:1 declaration ("var a, b [T] = multiReturn()").
+	 * E.g. for non-SIMD `a` and SIMD-typed `b`:
+	 *   var a, b = pair()
+	 * =>
+	 *   var @simdinit<k>@a, b@simd<k> = pair@simd<k>() ...
+	 *   var a = @simdinit<last>@a // dummy init dropped from InitOrder
+	 *   var _, b = pair()         // retained for b's export data; dropped from InitOrder
+	 */
 	var hasDepType4 = false
 	var name4: *syntax.Name
 	var obj4: types2.Object
@@ -742,9 +768,11 @@ func (r: *Rewriter) rewriteTopLevelVarDecl(d: *syntax.VarDecl): (result: []synta
 		out4 = append(out4, origDecl)
 	}
 	if (hasDepType4) {
-		// Retain original declaration for the SIMD-typed variables (replacing
-		// non-SIMD-typed variables with "_") so export data and pre-rewrite
-		// references continue to see their original SIMD types.
+		/**
+		 * Retain original declaration for the SIMD-typed variables (replacing
+		 * non-SIMD-typed variables with "_") so export data and pre-rewrite
+		 * references continue to see their original SIMD types.
+		 */
 		var origNames = make([]*syntax.Name, len(d.NameList))
 		for (i4, name4 = range d.NameList) {
 			obj4 = r.info.Defs[name4]
@@ -853,18 +881,22 @@ func nameToElemBitWidth(name: string): int {
 }
 
 func (r: *Rewriter) isExcludedSimdFile(decl: syntax.Decl): boolean {
-	// Files in package simd only declare stubs backed by simd/internal/bridge,
-	// except for "tofrom_*" files, whose generic *FromArch functions live in
-	// package simd itself and must be specialized by midway.
+	/**
+	 * Files in package simd only declare stubs backed by simd/internal/bridge,
+	 * except for "tofrom_*" files, whose generic *FromArch functions live in
+	 * package simd itself and must be specialized by midway.
+	 */
 	if (!r.analyzer_.inSimd) {
 		return false
 	}
 	var theFile = decl.Pos().Base().Filename()
 	var lastSlash = strings.LastIndex(theFile, SimdPkg+"/")
 	var lastBackslash = strings.LastIndex(theFile, SimdPkg+"\\")
-	// Windows paths can be chaos, all we care, is whether the very last part
-	// of the path is any-path-separator + "tofrom_" + anything-else, given that
-	// we already know that we are in the simd package.
+	/**
+	 * Windows paths can be chaos, all we care, is whether the very last part
+	 * of the path is any-path-separator + "tofrom_" + anything-else, given that
+	 * we already know that we are in the simd package.
+	 */
 	var maxSlash = max(lastSlash, lastBackslash)
 	if (maxSlash == -1) {
 		return true
@@ -898,9 +930,11 @@ func (r: *Rewriter) shouldIncludeDecl(decl: syntax.Decl): boolean {
 	return false
 }
 
-// originals returns the names of the package-level types, variables, and
-// functions that are originals, in sorted order. The methods of an original
-// type are originals too, but aren't listed.
+/**
+ * originals returns the names of the package-level types, variables, and
+ * functions that are originals, in sorted order. The methods of an original
+ * type are originals too, but aren't listed.
+ */
 func (a: *Analyzer) originals(): []string {
 	var names: []string
 	var scope = a.pkg.Scope()
@@ -921,17 +955,19 @@ func (a: *Analyzer) originals(): []string {
 	return names
 }
 
-// RewriteWrapper applies the midway rewrite to files, which are the type
-// checked files of pkg.
-//
-// If any rewriting was performed, it returns a non-nil InitOrderPlan capturing
-// the pre-rewrite Go-spec initialization order, which the caller must Apply to
-// the re-checked types2.Info after typechecking finishes.
-//
-// It also returns the names of the package-level declarations that are
-// originals (see the comment at the top of this file) and the set of
-// FuncDecls whose bodies were replaced with SIMD dispatchers. Every method
-// of an original type is also an original.
+/**
+ * RewriteWrapper applies the midway rewrite to files, which are the type
+ * checked files of pkg.
+ *
+ * If any rewriting was performed, it returns a non-nil InitOrderPlan capturing
+ * the pre-rewrite Go-spec initialization order, which the caller must Apply to
+ * the re-checked types2.Info after typechecking finishes.
+ *
+ * It also returns the names of the package-level declarations that are
+ * originals (see the comment at the top of this file) and the set of
+ * FuncDecls whose bodies were replaced with SIMD dispatchers. Every method
+ * of an original type is also an original.
+ */
 func RewriteWrapper(pkg: *types2.Package, info: *types2.Info, files: []*syntax.File): (originals: []string, dispatchers: map[*syntax.FuncDecl]boolean, initOrderPlan: *InitOrderPlan) {
 	if (!buildcfg.Experiment.SIMDStable) {
 		return null, null, null

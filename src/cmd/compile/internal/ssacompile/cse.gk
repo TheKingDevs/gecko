@@ -11,24 +11,28 @@ import ssaop from "cmd/compile/internal/ssa/ssaop"
 import types from "cmd/compile/internal/types"
 import src from "cmd/internal/src"
 
-// cse does common-subexpression elimination on the Function.
-// Values are just relinked, nothing is deleted. A subsequent deadcode
-// pass is required to actually remove duplicate expressions.
+/**
+ * cse does common-subexpression elimination on the Function.
+ * Values are just relinked, nothing is deleted. A subsequent deadcode
+ * pass is required to actually remove duplicate expressions.
+ */
 func cse(f: *ssa.Func) {
-	// Two values are equivalent if they satisfy the following definition:
-	// equivalent(v, w):
-	//   v.op == w.op
-	//   v.type == w.type
-	//   v.aux == w.aux
-	//   v.auxint == w.auxint
-	//   len(v.args) == len(w.args)
-	//   v.block == w.block if v.op == OpPhi
-	//   equivalent(v.args[i], w.args[i]) for i in 0..len(v.args)-1
-	// The algorithm searches for a partition of f's values into
-	// equivalence classes using the above definition.
-	// It starts with a coarse partition and iteratively refines it
-	// until it reaches a fixed point.
-	// Make initial coarse partitions by using a subset of the conditions above.
+	/**
+	 * Two values are equivalent if they satisfy the following definition:
+	 * equivalent(v, w):
+	 *   v.op == w.op
+	 *   v.type == w.type
+	 *   v.aux == w.aux
+	 *   v.auxint == w.auxint
+	 *   len(v.args) == len(w.args)
+	 *   v.block == w.block if v.op == OpPhi
+	 *   equivalent(v.args[i], w.args[i]) for i in 0..len(v.args)-1
+	 * The algorithm searches for a partition of f's values into
+	 * equivalence classes using the above definition.
+	 * It starts with a coarse partition and iteratively refines it
+	 * until it reaches a fixed point.
+	 * Make initial coarse partitions by using a subset of the conditions above.
+	 */
 	var a = f.Cache.AllocValueSlice(f.NumValues())
 	defer func() { f.Cache.FreeValueSlice(a) }() // inside closure to use final value of a
 	a = a[:0]
@@ -91,29 +95,33 @@ func cse(f: *ssa.Func) {
 	// to some dominating memory operation, skipping the memory defs that do not alias with it.
 	var memTable = f.Cache.AllocInt32Slice(f.NumValues())
 	defer f.Cache.FreeInt32Slice(memTable)
-	// Split equivalence classes at points where they have
-	// non-equivalent arguments.
-	//
-	// Every class here is uniform: its members share one tuple of argument
-	// classes. A member only stops fitting once one of its own arguments moves
-	// to a different class, so the values that moved drive the work and a visit
-	// costs the number of values that actually changed rather than the size of
-	// the class they sit in. Rescanning whole classes is what made this
-	// quadratic: a chain of n dependent values splits one value per pass and
-	// re-sorted the remaining n on every one of them, which is n²/2 comparisons
-	// for a single function.
-	//
-	// Memory arguments take no part. Memory values are left out of the
-	// partition above and keep their unique negative class for the whole pass,
-	// so a memory argument is never the argument that moved.
-	// users gives, for each value, the values that take it as an argument.
-	// Nothing below changes which values a value reads, so it stays valid
-	// until the substitutions are applied.
+	/**
+	 * Split equivalence classes at points where they have
+	 * non-equivalent arguments.
+	 *
+	 * Every class here is uniform: its members share one tuple of argument
+	 * classes. A member only stops fitting once one of its own arguments moves
+	 * to a different class, so the values that moved drive the work and a visit
+	 * costs the number of values that actually changed rather than the size of
+	 * the class they sit in. Rescanning whole classes is what made this
+	 * quadratic: a chain of n dependent values splits one value per pass and
+	 * re-sorted the remaining n on every one of them, which is n²/2 comparisons
+	 * for a single function.
+	 *
+	 * Memory arguments take no part. Memory values are left out of the
+	 * partition above and keep their unique negative class for the whole pass,
+	 * so a memory argument is never the argument that moved.
+	 * users gives, for each value, the values that take it as an argument.
+	 * Nothing below changes which values a value reads, so it stays valid
+	 * until the substitutions are applied.
+	 */
 	var users = uses(f)
 	defer users.free(f)
-	// classIdx is the partition slot holding a value's class, or -1 once the
-	// value stands alone. posInClass is its index inside that slot, which is
-	// what lets a value be pulled out of its class without walking it.
+	/**
+	 * classIdx is the partition slot holding a value's class, or -1 once the
+	 * value stands alone. posInClass is its index inside that slot, which is
+	 * what lets a value be pulled out of its class without walking it.
+	 */
 	var classIdx = f.Cache.AllocInt32Slice(f.NumValues())
 	defer f.Cache.FreeInt32Slice(classIdx)
 	var posInClass = f.Cache.AllocInt32Slice(f.NumValues())
@@ -132,10 +140,12 @@ func cse(f: *ssa.Func) {
 			posInClass[v.ID] = int32(j)
 		}
 	}
-	// keyOf writes v's argument classes into buf. Commutative operands are put
-	// in class order first so that the two orders produce one key. The second
-	// argument of OpLocalAddr is left out, matching the equivalence the split
-	// below has always used.
+	/**
+	 * keyOf writes v's argument classes into buf. Commutative operands are put
+	 * in class order first so that the two orders produce one key. The second
+	 * argument of OpLocalAddr is left out, matching the equivalence the split
+	 * below has always used.
+	 */
 	var keyOf = func(buf: []ssa.ID, v: *ssa.Value): []ssa.ID {
 		if ( ssaop.OpcodeTable[v.Op].Commutative) {
 			if ( valueEqClass[v.Args[0].ID] > valueEqClass[v.Args[1].ID]) {
@@ -244,16 +254,18 @@ func cse(f: *ssa.Func) {
 			if (len(e) < 2) {
 				continue
 			}
-			// Every member of ds leaves. In the first round ds is the whole
-			// class. After that a value is queued only because one of its
-			// arguments moved, and a move gives the argument a class number no
-			// key has held before. A key can only pick that number up by reading
-			// a value that moved with it, and every such reader was queued too,
-			// so no member outside ds can match a member inside it.
-			//
-			// Push them to the tail of the class in place, so the class that
-			// stays and the group that leaves are both contiguous and no new
-			// backing array is needed.
+			/**
+			 * Every member of ds leaves. In the first round ds is the whole
+			 * class. After that a value is queued only because one of its
+			 * arguments moved, and a move gives the argument a class number no
+			 * key has held before. A key can only pick that number up by reading
+			 * a value that moved with it, and every such reader was queued too,
+			 * so no member outside ds can match a member inside it.
+			 *
+			 * Push them to the tail of the class in place, so the class that
+			 * stays and the group that leaves are both contiguous and no new
+			 * backing array is needed.
+			 */
 			var last = len(e)
 			var v: *ssa.Value
 			for (_, v = range ds) {
@@ -283,11 +295,13 @@ func cse(f: *ssa.Func) {
 				}
 			}
 			runs = append(runs, len(leaving))
-			// One group has to inherit the class number, otherwise every member
-			// counts as moved and everything reading them is queued again,
-			// which is the rescan this pass is trying to avoid. The members
-			// that stayed inherit it when there are any; otherwise the largest
-			// group of movers does. That is the smaller-half rule.
+			/**
+			 * One group has to inherit the class number, otherwise every member
+			 * counts as moved and everything reading them is queued again,
+			 * which is the rescan this pass is trying to avoid. The members
+			 * that stayed inherit it when there are any; otherwise the largest
+			 * group of movers does. That is the smaller-half rule.
+			 */
 			var keep = -1
 			if (len(staying) >= 2) {
 				partition[ci] = staying
@@ -351,9 +365,11 @@ func cse(f: *ssa.Func) {
 			}
 			var _, _, _, ok = isMemUser(v)
 			if (ok) {
-				// Additional ordering among the memory users within one block: prefer the earliest
-				// possible value among the set of equivalent values, that is the one with the lowest
-				// skip count (lowest number of memory defs skipped until their common def).
+				/**
+				 * Additional ordering among the memory users within one block: prefer the earliest
+				 * possible value among the set of equivalent values, that is the one with the lowest
+				 * skip count (lowest number of memory defs skipped until their common def).
+				 */
 				var _, vSkips = getEffectiveMemoryArg(memTable, v)
 				var _, wSkips = getEffectiveMemoryArg(memTable, w)
 				var c = cmp.Compare(vSkips, wSkips)
@@ -368,9 +384,11 @@ func cse(f: *ssa.Func) {
 				if ( vm == wm) {
 					return cmp.Compare(v.ID, w.ID)
 				}
-				// if the two OpLocalAddrs are in the same block, and one's memory
-				// arg also in the same block, but the other one's memory arg not,
-				// the latter must be in an ancestor block
+				/**
+				 * if the two OpLocalAddrs are in the same block, and one's memory
+				 * arg also in the same block, but the other one's memory arg not,
+				 * the latter must be in an ancestor block
+				 */
 				if ( vm.Block != v.Block) {
 					return -1
 				}
@@ -437,9 +455,11 @@ func cse(f: *ssa.Func) {
 				var x = rewrite[w.ID]
 				if (x != null) {
 					if (w.Pos.IsStmt() == src.PosIsStmt && w.Op != ssaop.OpNilCheck) {
-						// about to lose a statement marker, w
-						// w is an input to v; if they're in the same block
-						// and the same file and line, v is a good-enough new statement boundary.
+						/**
+						 * about to lose a statement marker, w
+						 * w is an input to v; if they're in the same block
+						 * and the same file and line, v is a good-enough new statement boundary.
+						 */
 						if (w.Block == v.Block && w.Pos.SameFileAndLine(v.Pos)) {
 							v.Pos = v.Pos.WithIsStmt()
 							w.Pos = w.Pos.WithNotStmt()
@@ -482,10 +502,12 @@ func cse(f: *ssa.Func) {
 	})
 }
 
-// storeOrdering computes the order for stores by iterate over the store
-// chain, assigns a score to each store. The scores only make sense for
-// stores within the same block, and the first store by store order has
-// the lowest score. The cache was used to ensure only compute once.
+/**
+ * storeOrdering computes the order for stores by iterate over the store
+ * chain, assigns a score to each store. The scores only make sense for
+ * stores within the same block, and the first store by store order has
+ * the lowest score. The cache was used to ensure only compute once.
+ */
 func storeOrdering(v: *ssa.Value, cache: []int32): int32 {
 	const minScore: int32 = 1
 	var score = minScore
@@ -518,26 +540,30 @@ func storeOrdering(v: *ssa.Value, cache: []int32): int32 {
 	return cache[v.ID]
 }
 
-// An eqclass approximates an equivalence class. During the
-// algorithm it may represent the union of several of the
-// final equivalence classes.
+/**
+ * An eqclass approximates an equivalence class. During the
+ * algorithm it may represent the union of several of the
+ * final equivalence classes.
+ */
 type eqclass ([]*ssa.Value)
 
-// partitionValues partitions the values into equivalence classes
-// based on having all the following features match:
-//   - opcode
-//   - type
-//   - auxint
-//   - aux
-//   - nargs
-//   - block # if a phi op
-//   - first two arg's opcodes and auxint
-//   - NOT first two arg's aux; that can break CSE.
-//
-// partitionValues returns a list of equivalence classes, each
-// being a sorted by ID list of *Values. The eqclass slices are
-// backed by the same storage as the input slice.
-// Equivalence classes of size 1 are ignored.
+/**
+ * partitionValues partitions the values into equivalence classes
+ * based on having all the following features match:
+ *   - opcode
+ *   - type
+ *   - auxint
+ *   - aux
+ *   - nargs
+ *   - block # if a phi op
+ *   - first two arg's opcodes and auxint
+ *   - NOT first two arg's aux; that can break CSE.
+ *
+ * partitionValues returns a list of equivalence classes, each
+ * being a sorted by ID list of *Values. The eqclass slices are
+ * backed by the same storage as the input slice.
+ * Equivalence classes of size 1 are ignored.
+ */
 func partitionValues(a: []*ssa.Value, auxIDs: ssa.AuxMap): []eqclass {
 	slices.SortFunc(a, func(v: *ssa.Value, w: *ssa.Value): int {
 		switch ( cmpVal(v, w, auxIDs)) {
@@ -597,9 +623,11 @@ func cmpVal(v: *ssa.Value, w: *ssa.Value, auxIDs: ssa.AuxMap): types.Cmp {
 		// that generate memory.
 		return lt2Cmp(v.ID < w.ID)
 	}
-	// OpSelect is a pseudo-op. We need to be more aggressive
-	// regarding CSE to keep multiple OpSelect's of the same
-	// argument from existing.
+	/**
+	 * OpSelect is a pseudo-op. We need to be more aggressive
+	 * regarding CSE to keep multiple OpSelect's of the same
+	 * argument from existing.
+	 */
 	if (v.Op != ssaop.OpSelect0 && v.Op != ssaop.OpSelect1 && v.Op != ssaop.OpSelectN) {
 		var tc = v.Type.Compare(w.Type)
 		if (tc != types.CMPeq) {
@@ -634,9 +662,11 @@ func isMemUser(v: *ssa.Value): (result: int, result2: int, result3: int64, resul
 	}
 }
 
-// Query if the given "memory"-defining instruction's memory destination can be analyzed for aliasing with a memory "user" instructions.
-// Return index of pointer argument, index of "memory" argument, the access width and true on such instructions, otherwise return (-1, -1, 0, false).
-// If the access width is 0, the pointer index may be -1 (no pointer operand is needed).
+/**
+ * Query if the given "memory"-defining instruction's memory destination can be analyzed for aliasing with a memory "user" instructions.
+ * Return index of pointer argument, index of "memory" argument, the access width and true on such instructions, otherwise return (-1, -1, 0, false).
+ * If the access width is 0, the pointer index may be -1 (no pointer operand is needed).
+ */
 func isMemDef(v: *ssa.Value): (result: int, result2: int, result3: int64, result4: boolean) {
 	switch (v.Op) {
 	case ssaop.OpStore: {

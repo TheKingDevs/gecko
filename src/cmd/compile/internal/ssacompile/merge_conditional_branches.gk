@@ -20,58 +20,62 @@ export TrueConditionSuccIndex
 
 export FalseConditionSuccIndex
 
-// mergeConditionalBranches performs if-conversion optimization on ARM64 by
-// transforming nested conditional branches into conditional comparison instructions.
-//
-// The optimization detects patterns where two consecutive conditional branches
-// implement logical AND/OR operations and replaces them with CCMP/CCMN instructions
-// that execute the second conditionally based on the first comparison result.
-//
-// Transformation Pattern:
-//
-// Original CFG:
-//
-//	  if1 (outer condition)
-//	  /  \
-//	 /    \
-//	/      if2 (inner condition)
-//	|     /   \
-//	|    /     \
-//	|   /       \
-//	b1 (common)  b2 (target)
-//
-// Transformed CFG:
-//
-//	 new_if (conditional comparison)
-//	  /   \
-//	 /     \
-//	/        p (empty plain block)
-//	|         \
-//	|          \
-//	|           \
-//	b1 (common)  b2 (target)
-//
-// Transformation Conditions:
-// - Both if1 and if2 must be ARM64 conditional blocks
-// - if2 must have exactly one predecessor from if1
-// - if2 must not contain memory operations or side effects
-// - The transformation must preserve phi node consistency in successor blocks
-//
-// This optimization eliminates branch mispredictions and improves instruction-level
-// parallelism by leveraging ARM64's conditional execution capabilities.
-// The resulting code uses conditional comparison instructions that test the second
-// condition only if the first condition evaluates to a specific value.
+/**
+ * mergeConditionalBranches performs if-conversion optimization on ARM64 by
+ * transforming nested conditional branches into conditional comparison instructions.
+ *
+ * The optimization detects patterns where two consecutive conditional branches
+ * implement logical AND/OR operations and replaces them with CCMP/CCMN instructions
+ * that execute the second conditionally based on the first comparison result.
+ *
+ * Transformation Pattern:
+ *
+ * Original CFG:
+ *
+ *	  if1 (outer condition)
+ *	  /  \
+ *	 /    \
+ *	/      if2 (inner condition)
+ *	|     /   \
+ *	|    /     \
+ *	|   /       \
+ *	b1 (common)  b2 (target)
+ *
+ * Transformed CFG:
+ *
+ *	 new_if (conditional comparison)
+ *	  /   \
+ *	 /     \
+ *	/        p (empty plain block)
+ *	|         \
+ *	|          \
+ *	|           \
+ *	b1 (common)  b2 (target)
+ *
+ * Transformation Conditions:
+ * - Both if1 and if2 must be ARM64 conditional blocks
+ * - if2 must have exactly one predecessor from if1
+ * - if2 must not contain memory operations or side effects
+ * - The transformation must preserve phi node consistency in successor blocks
+ *
+ * This optimization eliminates branch mispredictions and improves instruction-level
+ * parallelism by leveraging ARM64's conditional execution capabilities.
+ * The resulting code uses conditional comparison instructions that test the second
+ * condition only if the first condition evaluates to a specific value.
+ */
 func mergeConditionalBranches(f: *ssa.Func) {
 	if (f.Config.Arch != "arm64") {
 		return
 	}
-	// We iterate in postorder to ensure we process inner conditional blocks before
-	// their outer counterparts. This is crucial because:
-	// 1. Transformations create new conditional comparisons that combine inner and outer conditions
-	// 2. Processing inner blocks first ensures we don't miss nested patterns
-	// 3. It maintains the integrity of the CFG during transformations
-	// Reverse order (from leaves to root) allows safe modification without affecting
-	// yet-to-be-processed outer structures.
+	/**
+	 * We iterate in postorder to ensure we process inner conditional blocks before
+	 * their outer counterparts. This is crucial because:
+	 * 1. Transformations create new conditional comparisons that combine inner and outer conditions
+	 * 2. Processing inner blocks first ensures we don't miss nested patterns
+	 * 3. It maintains the integrity of the CFG during transformations
+	 * Reverse order (from leaves to root) allows safe modification without affecting
+	 * yet-to-be-processed outer structures.
+	 */
 	var blocks = f.Postorder()
 	var block: *ssa.Block
 	for (_, block = range blocks) {
@@ -84,9 +88,11 @@ func mergeConditionalBranches(f: *ssa.Func) {
 	}
 }
 
-// findFirstNonEmptyPlainBlock finds the first non-empty block in a chain of empty plain blocks
-// starting from the specified child index of the parent block. It skips over empty blocks
-// that serve only as pass-through nodes in the control flow graph.
+/**
+ * findFirstNonEmptyPlainBlock finds the first non-empty block in a chain of empty plain blocks
+ * starting from the specified child index of the parent block. It skips over empty blocks
+ * that serve only as pass-through nodes in the control flow graph.
+ */
 func findFirstNonEmptyPlainBlock(parentBlock: *ssa.Block, childIndex: int): *ssa.Block {
 	var childBlock = parentBlock.Succs[childIndex].Block()
 	for (isEmptyPlainBlock(childBlock)) {
@@ -95,19 +101,23 @@ func findFirstNonEmptyPlainBlock(parentBlock: *ssa.Block, childIndex: int): *ssa
 	return childBlock
 }
 
-// isEmptyPlainBlock checks if a block is empty (contains no values), has exactly one
-// predecessor and is of kind BlockPlain. Such blocks are typically
-// artifacts of previous optimizations and can be safely removed or bypassed.
+/**
+ * isEmptyPlainBlock checks if a block is empty (contains no values), has exactly one
+ * predecessor and is of kind BlockPlain. Such blocks are typically
+ * artifacts of previous optimizations and can be safely removed or bypassed.
+ */
 func isEmptyPlainBlock(block: *ssa.Block): boolean {
 	return block.Kind == blockpkg.BlockPlain &&
 	len(block.Values) == 0 &&
 	len(block.Preds) == 1
 }
 
-// removeEmptyPlainBlockChain removes a chain of empty plain blocks starting from
-// the specified child index of the parent block. It traverses through consecutive
-// empty blocks and deletes them from the control flow graph, connecting the parent
-// directly to the first non-empty block in the chain.
+/**
+ * removeEmptyPlainBlockChain removes a chain of empty plain blocks starting from
+ * the specified child index of the parent block. It traverses through consecutive
+ * empty blocks and deletes them from the control flow graph, connecting the parent
+ * directly to the first non-empty block in the chain.
+ */
 func removeEmptyPlainBlockChain(parentBlock: *ssa.Block, childIndex: int): *ssa.Block {
 	var childBlock = parentBlock.Succs[childIndex].Block()
 	for (isEmptyPlainBlock(childBlock)) {
@@ -118,9 +128,11 @@ func removeEmptyPlainBlockChain(parentBlock: *ssa.Block, childIndex: int): *ssa.
 	return childBlock
 }
 
-// removeEmptyPlainBlock removes a single empty plain block from the control flow graph.
-// It connects the block's predecessor directly to its successor, effectively bypassing
-// the empty block, and then marks the block as invalid for future cleanup.
+/**
+ * removeEmptyPlainBlock removes a single empty plain block from the control flow graph.
+ * It connects the block's predecessor directly to its successor, effectively bypassing
+ * the empty block, and then marks the block as invalid for future cleanup.
+ */
 func removeEmptyPlainBlock(block: *ssa.Block) {
 	var prevEdge = block.Preds[0]
 	var nextEdge = block.Succs[0]
@@ -131,11 +143,13 @@ func removeEmptyPlainBlock(block: *ssa.Block) {
 	block.Reset(blockpkg.BlockInvalid)
 }
 
-// detectNestedIfPattern detects nested if patterns that can be transformed to conditional comparisons.
-// It examines the outer block to see if it contains a nested conditional structure that matches
-// the pattern for if-conversion. Returns the outer successor index (which branch contains the
-// nested condition) and internal successor index (which branch of the nested condition leads to
-// the common merge point), or InvalidIndex if no pattern is detected.
+/**
+ * detectNestedIfPattern detects nested if patterns that can be transformed to conditional comparisons.
+ * It examines the outer block to see if it contains a nested conditional structure that matches
+ * the pattern for if-conversion. Returns the outer successor index (which branch contains the
+ * nested condition) and internal successor index (which branch of the nested condition leads to
+ * the common merge point), or InvalidIndex if no pattern is detected.
+ */
 func detectNestedIfPattern(outerBlock: *ssa.Block): (result: int, result2: int) {
 	if (!isIfBlock(outerBlock)) {
 		// outerBlock doesn't contain comparison
@@ -173,20 +187,22 @@ func detectNestedIfPattern(outerBlock: *ssa.Block): (result: int, result2: int) 
 		// This chain of blocks is not in pattern.
 		return InvalidIndex, InvalidIndex
 	}
-	// Tree structure:
-	//
-	//                outerBlock
-	//                 /      \
-	//                /        \
-	//     commonBothBlock   innerBlock
-	//                        /     \
-	//                       /       \
-	//                 thenBlock    elseBlock
-	//
-	// outerBlock: The outer conditional block being examined
-	// innerBlock: The inner conditional block (nested condition)
-	// commonBothBlock: The block reached when the outer condition is not met
-	// thenBlock/elseBlock: Successors of the inner conditional block
+	/**
+	 * Tree structure:
+	 *
+	 *                outerBlock
+	 *                 /      \
+	 *                /        \
+	 *     commonBothBlock   innerBlock
+	 *                        /     \
+	 *                       /       \
+	 *                 thenBlock    elseBlock
+	 *
+	 * outerBlock: The outer conditional block being examined
+	 * innerBlock: The inner conditional block (nested condition)
+	 * commonBothBlock: The block reached when the outer condition is not met
+	 * thenBlock/elseBlock: Successors of the inner conditional block
+	 */
 	var innerBlock = findFirstNonEmptyPlainBlock(outerBlock, outerSuccIndex)
 	var commonBothBlock = findFirstNonEmptyPlainBlock(outerBlock, outerSuccIndex^1)
 	thenBlock = findFirstNonEmptyPlainBlock(innerBlock, TrueConditionSuccIndex)
@@ -196,15 +212,19 @@ func detectNestedIfPattern(outerBlock: *ssa.Block): (result: int, result2: int) 
 	var innerSuccIndex = InvalidIndex
 	switch (commonBothBlock) {
 	case elseBlock: {
-		// Pattern: (if1 && if2) or (!if1 && if2)
-		// False branch of if2 leads to commonBothBlock,
-		// that means True branch leads to b2 (target)
+		/**
+		 * Pattern: (if1 && if2) or (!if1 && if2)
+		 * False branch of if2 leads to commonBothBlock,
+		 * that means True branch leads to b2 (target)
+		 */
 		innerSuccIndex = TrueConditionSuccIndex
 	}
 	case thenBlock: {
-		// Pattern: (if1 && !if2) or (!if1 && !if2)
-		// True branch of if2 leads to commonBothBlock,
-		// that means False branch leads to b2 (target)
+		/**
+		 * Pattern: (if1 && !if2) or (!if1 && !if2)
+		 * True branch of if2 leads to commonBothBlock,
+		 * that means False branch leads to b2 (target)
+		 */
 		innerSuccIndex = FalseConditionSuccIndex
 	}
 	default: {
@@ -222,9 +242,11 @@ func detectNestedIfPattern(outerBlock: *ssa.Block): (result: int, result2: int) 
 	return outerSuccIndex, innerSuccIndex
 }
 
-// detectCyclePattern detects cyclic patterns where a conditional block's successor
-// refers back to the original block. This handles special cases where the control
-// flow forms a loop-like structure that can still be optimized with conditional comparisons.
+/**
+ * detectCyclePattern detects cyclic patterns where a conditional block's successor
+ * refers back to the original block. This handles special cases where the control
+ * flow forms a loop-like structure that can still be optimized with conditional comparisons.
+ */
 func detectCyclePattern(outerBlock: *ssa.Block, outSuccIndex: int): (result: int, result2: int) {
 	var secondCondBlock = findFirstNonEmptyPlainBlock(outerBlock, outSuccIndex)
 	if (len(secondCondBlock.Preds) != 1 ||
@@ -262,10 +284,12 @@ func detectCyclePattern(outerBlock: *ssa.Block, outSuccIndex: int): (result: int
 	}
 }
 
-// checkSameValuesInPhiNodes checks if phi nodes in merge blocks have the same values
-// for the given successor indices. This ensures that after transformation, phi nodes
-// will receive the correct values from both paths. Returns true if all phi nodes
-// have consistent arguments for the specified paths.
+/**
+ * checkSameValuesInPhiNodes checks if phi nodes in merge blocks have the same values
+ * for the given successor indices. This ensures that after transformation, phi nodes
+ * will receive the correct values from both paths. Returns true if all phi nodes
+ * have consistent arguments for the specified paths.
+ */
 func checkSameValuesInPhiNodes(outerBlock: *ssa.Block, innerBlock: *ssa.Block, outToCommonIndex: int, inToCommonIndex: int): boolean {
 	// Skip empty blocks to find actual phi-containing merge blocks
 	// Empty blocks don't affect phi nodes but complicate path tracking
@@ -298,10 +322,12 @@ func checkSameValuesInPhiNodes(outerBlock: *ssa.Block, innerBlock: *ssa.Block, o
 	return true
 }
 
-// canValuesBeMoved checks if all values in a block can be safely moved to another block.
-// This is necessary because during transformation, values from the inner conditional
-// block are moved to the outer block. Values with side effects, memory operations,
-// or phi nodes cannot be moved.
+/**
+ * canValuesBeMoved checks if all values in a block can be safely moved to another block.
+ * This is necessary because during transformation, values from the inner conditional
+ * block are moved to the outer block. Values with side effects, memory operations,
+ * or phi nodes cannot be moved.
+ */
 func canValuesBeMoved(b: *ssa.Block): boolean {
 	var v: *ssa.Value
 	for (_, v = range b.Values) {
@@ -312,9 +338,11 @@ func canValuesBeMoved(b: *ssa.Block): boolean {
 	return true
 }
 
-// canValueBeMoved checks if a single value can be safely moved to another block.
-// Returns false for values that have side effects, are memory operations, phi nodes,
-// or nil checks, as moving these could change program semantics.
+/**
+ * canValueBeMoved checks if a single value can be safely moved to another block.
+ * Returns false for values that have side effects, are memory operations, phi nodes,
+ * or nil checks, as moving these could change program semantics.
+ */
 func canValueBeMoved(v: *ssa.Value): boolean {
 	if (v.Op == ssaop.OpPhi) {
 		return false
@@ -334,9 +362,11 @@ func canValueBeMoved(v: *ssa.Value): boolean {
 	return true
 }
 
-// isIfBlock checks if a block is a conditional block that can participate in
-// if-conversion. This includes all ARM64 conditional block kinds (EQ, NE, LT, etc.)
-// and zero/non-zero test blocks (Z, NZ, ZW, NZW).
+/**
+ * isIfBlock checks if a block is a conditional block that can participate in
+ * if-conversion. This includes all ARM64 conditional block kinds (EQ, NE, LT, etc.)
+ * and zero/non-zero test blocks (Z, NZ, ZW, NZW).
+ */
 func isIfBlock(b: *ssa.Block): boolean {
 	switch (b.Kind) {
 	case blockpkg.BlockARM64EQ,
@@ -363,14 +393,18 @@ func isIfBlock(b: *ssa.Block): boolean {
 	}
 }
 
-// isComparisonOperation checks if a value represents a comparison operation
-// that can be used in conditional execution. Also ensures the value has only
-// one use to prevent unexpected side effects from transformation.
+/**
+ * isComparisonOperation checks if a value represents a comparison operation
+ * that can be used in conditional execution. Also ensures the value has only
+ * one use to prevent unexpected side effects from transformation.
+ */
 func isComparisonOperation(value: *ssa.Value): boolean {
 	if (value.Uses != 1) {
-		// This value can be transformed to another value.
-		// New value can get another results, not which are expected.
-		// That why we need to check this case.
+		/**
+		 * This value can be transformed to another value.
+		 * New value can get another results, not which are expected.
+		 * That why we need to check this case.
+		 */
 		return false
 	}
 	switch (value.Op) {
@@ -390,21 +424,25 @@ func isComparisonOperation(value: *ssa.Value): boolean {
 	}
 }
 
-// transformNestedIfPattern transforms a detected nested if pattern into a
-// conditional comparison. This is the main transformation function that
-// coordinates all the steps needed to convert the nested conditionals into
-// a single conditional comparison instruction.
+/**
+ * transformNestedIfPattern transforms a detected nested if pattern into a
+ * conditional comparison. This is the main transformation function that
+ * coordinates all the steps needed to convert the nested conditionals into
+ * a single conditional comparison instruction.
+ */
 func transformNestedIfPattern(outerBlock: *ssa.Block, outSuccIndex: int, inSuccIndex: int) {
 	clearPatternFromEmptyPlainBlocks(outerBlock, outSuccIndex)
 	var innerBlock = outerBlock.Succs[outSuccIndex].Block()
-	// Transform the control flow step by step:
-	// 1. Transform primary comparison to standard form if needed
-	// 2. Transform dependent comparison to work with conditional execution
-	// 3. Convert to conditional comparison operation (CCMP/CCMN)
-	// 4. Fix comparisons with constants to use constant forms when possible
-	// 5. Set the new control value for the transformed block
-	// 6. Move all values from inner block to outer block
-	// 7. Eliminate the now-redundant nested block
+	/**
+	 * Transform the control flow step by step:
+	 * 1. Transform primary comparison to standard form if needed
+	 * 2. Transform dependent comparison to work with conditional execution
+	 * 3. Convert to conditional comparison operation (CCMP/CCMN)
+	 * 4. Fix comparisons with constants to use constant forms when possible
+	 * 5. Set the new control value for the transformed block
+	 * 6. Move all values from inner block to outer block
+	 * 7. Eliminate the now-redundant nested block
+	 */
 	transformPrimaryComparisonValue(outerBlock)
 	transformDependentComparisonValue(innerBlock)
 	transformToConditionalComparisonValue(outerBlock, outSuccIndex, inSuccIndex)
@@ -423,9 +461,11 @@ func clearPatternFromEmptyPlainBlocks(outerBlock: *ssa.Block, outSuccIndex: int)
 	removeEmptyPlainBlockChain(innerBlock, FalseConditionSuccIndex)
 }
 
-// moveAllValues moves all values from the source block to the destination block.
-// This is used to consolidate the computations from the inner conditional block
-// into the outer block as part of the if-conversion process.
+/**
+ * moveAllValues moves all values from the source block to the destination block.
+ * This is used to consolidate the computations from the inner conditional block
+ * into the outer block as part of the if-conversion process.
+ */
 func moveAllValues(dest: *ssa.Block, src: *ssa.Block) {
 	var value: *ssa.Value
 	for (_, value = range src.Values) {
@@ -435,9 +475,11 @@ func moveAllValues(dest: *ssa.Block, src: *ssa.Block) {
 	src.TruncateValues(0)
 }
 
-// elimNestedBlock eliminates a nested block that has been incorporated into
-// the outer block through if-conversion. It removes the specified successor
-// edge and updates phi nodes in the target block to remove the corresponding argument.
+/**
+ * elimNestedBlock eliminates a nested block that has been incorporated into
+ * the outer block through if-conversion. It removes the specified successor
+ * edge and updates phi nodes in the target block to remove the corresponding argument.
+ */
 func elimNestedBlock(b: *ssa.Block, index: int) {
 	var removedEdge = b.Succs[index^1]
 	var notBothMetBlock = removedEdge.Block()
@@ -456,9 +498,11 @@ func elimNestedBlock(b: *ssa.Block, index: int) {
 	b.Likely = ssa.BranchUnknown
 }
 
-// setNewControlValue sets the new control value for the transformed block
-// based on the inner block's control value. It also updates the branch
-// likelihood based on the original block's branch prediction.
+/**
+ * setNewControlValue sets the new control value for the transformed block
+ * based on the inner block's control value. It also updates the branch
+ * likelihood based on the original block's branch prediction.
+ */
 func setNewControlValue(outerBlock: *ssa.Block, innerBlock: *ssa.Block, outSuccIndex: int, inSuccIndex: int) {
 	outerBlock.ResetWithControl(innerBlock.Kind, innerBlock.Controls[0])
 	if (!isBranchLikelyConsistentWithIndex(outerBlock, outSuccIndex) ||
@@ -478,9 +522,11 @@ func isBranchLikelyConsistentWithIndex(b: *ssa.Block, index: int): boolean {
 	return false
 }
 
-// transformPrimaryComparisonValue transforms special block kinds (Z, NZ, ZW, NZW)
-// into standard comparison operations. These block kinds test for zero/non-zero
-// and need to be converted to explicit comparisons with zero for conditional execution.
+/**
+ * transformPrimaryComparisonValue transforms special block kinds (Z, NZ, ZW, NZW)
+ * into standard comparison operations. These block kinds test for zero/non-zero
+ * and need to be converted to explicit comparisons with zero for conditional execution.
+ */
 func transformPrimaryComparisonValue(block: *ssa.Block) {
 	switch (block.Kind) {
 	case blockpkg.BlockARM64Z: {
@@ -509,9 +555,11 @@ func transformPrimaryComparisonValue(block: *ssa.Block) {
 	}
 }
 
-// transformDependentComparisonValue transforms the comparison in the dependent
-// (inner) block to prepare it for conditional execution. This involves converting
-// constant comparisons to register comparisons and handling special block kinds.
+/**
+ * transformDependentComparisonValue transforms the comparison in the dependent
+ * (inner) block to prepare it for conditional execution. This involves converting
+ * constant comparisons to register comparisons and handling special block kinds.
+ */
 func transformDependentComparisonValue(block: *ssa.Block) {
 	var typ = &block.Func.Config.Types
 	switch (block.Kind) {
@@ -590,9 +638,11 @@ func transformDependentComparisonValue(block: *ssa.Block) {
 	}
 }
 
-// fixComparisonWithConstant optimizes conditional comparisons by converting
-// them to constant forms when one operand is a small constant. This generates
-// more efficient CCMPconst/CCMNconst instructions.
+/**
+ * fixComparisonWithConstant optimizes conditional comparisons by converting
+ * them to constant forms when one operand is a small constant. This generates
+ * more efficient CCMPconst/CCMNconst instructions.
+ */
 func fixComparisonWithConstant(block: *ssa.Block, index: int) {
 	// Helper function to extract 5-bit immediate from int64 constant (0-31 range)
 	var getImm64 = func(auxInt: int64): (result: uint8, result2: boolean) {
@@ -610,11 +660,13 @@ func fixComparisonWithConstant(block: *ssa.Block, index: int) {
 		}
 		return 0, false
 	}
-	// Helper function to convert conditional comparison to constant form if possible
-	// Algorithm: Check if either operand is a small 5-bit constant (0-31). If found:
-	// 1. Convert operation to constant form (CCMP -> CCMPconst, etc.)
-	// 2. Set the 'ind' flag for immediate mode
-	// 3. When constant is first operand (arg0), swap operands and invert condition
+	/**
+	 * Helper function to convert conditional comparison to constant form if possible
+	 * Algorithm: Check if either operand is a small 5-bit constant (0-31). If found:
+	 * 1. Convert operation to constant form (CCMP -> CCMPconst, etc.)
+	 * 2. Set the 'ind' flag for immediate mode
+	 * 3. When constant is first operand (arg0), swap operands and invert condition
+	 */
 	var tryConvertToConstForm = func(value: *ssa.Value, newOp: ssaop.Op, getImm: func(a: int64): (result: uint8, result2: boolean)) {
 		var params = value.AuxArm64ConditionalParams()
 		var arg0 = value.Args[0]
@@ -668,9 +720,11 @@ func fixComparisonWithConstant(block: *ssa.Block, index: int) {
 	}
 }
 
-// invertConditionsInBlock inverts the condition in a block and returns updated
-// conditional parameters. This is used when swapping operands in constant
-// optimizations to maintain correct semantics.
+/**
+ * invertConditionsInBlock inverts the condition in a block and returns updated
+ * conditional parameters. This is used when swapping operands in constant
+ * optimizations to maintain correct semantics.
+ */
 func invertConditionsInBlock(block: *ssa.Block, params: *ssa.Arm64ConditionalParams, index: int) {
 	var invertKind = invertBlockKind(block.Kind)
 	block.Kind = invertKind
@@ -680,10 +734,12 @@ func invertConditionsInBlock(block: *ssa.Block, params: *ssa.Arm64ConditionalPar
 	params.NzcvVal = nzcvByBlockKind(invertKind)
 }
 
-// transformToConditionalComparisonValue transforms the comparison operations
-// to conditional comparison operations (CCMP/CCMN). This is the core transformation
-// that creates the conditional execution pattern by combining the outer and inner
-// conditions into a single conditional comparison instruction.
+/**
+ * transformToConditionalComparisonValue transforms the comparison operations
+ * to conditional comparison operations (CCMP/CCMN). This is the core transformation
+ * that creates the conditional execution pattern by combining the outer and inner
+ * conditions into a single conditional comparison instruction.
+ */
 func transformToConditionalComparisonValue(outerBlock: *ssa.Block, outSuccIndex: int, inSuccIndex: int) {
 	var innerBlock = outerBlock.Succs[outSuccIndex].Block()
 	// Adjust block kinds and successors if needed to match expected pattern
@@ -742,11 +798,13 @@ func transformOpToConditionalComparisonOperation(op: ssaop.Op): ssaop.Op {
 	}
 }
 
-// createConditionalParamsByBlockKind constructs conditional parameters for ARM64 conditional instructions.
-// It combines two block kinds:
-// - outerKind specifies the main condition (e.g., LT, GT) to be evaluated.
-// - innerKind determines the NZCV flag pattern to be used when the main condition is FALSE.
-// The resulting parameters are typically used by conditional comparison operations (CCMP, CCMN).
+/**
+ * createConditionalParamsByBlockKind constructs conditional parameters for ARM64 conditional instructions.
+ * It combines two block kinds:
+ * - outerKind specifies the main condition (e.g., LT, GT) to be evaluated.
+ * - innerKind determines the NZCV flag pattern to be used when the main condition is FALSE.
+ * The resulting parameters are typically used by conditional comparison operations (CCMP, CCMN).
+ */
 func createConditionalParamsByBlockKind(outerKind: blockpkg.BlockKind, innerKind: blockpkg.BlockKind): ssa.Arm64ConditionalParams {
 	var cond = condByBlockKind(outerKind) // the condition code for the primary comparison
 	var nzcv = nzcvByBlockKind(innerKind) // NZCV flags to apply when the condition is false
@@ -793,13 +851,15 @@ func condByBlockKind(kind: blockpkg.BlockKind): ssaop.Op {
 	}
 }
 
-// nzcvByBlockKind returns NZCV flags encoding the *logical opposite* of the specified block condition.
-// The returned flags represent the processor state to be used when the primary comparison condition
-// evaluates to false.
-//
-// Each case constructs the flag pattern for the inverse condition:
-//
-//	EQ -> NE, LT -> GE, GT -> LE, etc.
+/**
+ * nzcvByBlockKind returns NZCV flags encoding the *logical opposite* of the specified block condition.
+ * The returned flags represent the processor state to be used when the primary comparison condition
+ * evaluates to false.
+ *
+ * Each case constructs the flag pattern for the inverse condition:
+ *
+ *	EQ -> NE, LT -> GE, GT -> LE, etc.
+ */
 func nzcvByBlockKind(kind: blockpkg.BlockKind): uint8 {
 	switch (kind) {
 	case blockpkg.BlockARM64EQ: {

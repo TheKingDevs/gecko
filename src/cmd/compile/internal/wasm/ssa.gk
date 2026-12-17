@@ -17,121 +17,121 @@ import wasm from "cmd/internal/obj/wasm"
 import abi from "internal/abi"
 import buildcfg from "internal/buildcfg"
 
-/*
-
-   Wasm implementation
-   -------------------
-
-   Wasm is a strange Gecko port because the machine isn't
-   a register-based machine, threads are different, code paths
-   are different, etc. We outline those differences here.
-
-   See the design doc for some additional info on this topic.
-   https://docs.google.com/document/d/131vjr4DH6JFnb-blm_uRdaC0_Nv3OUwjEY5qVCxCup4/edit#heading=h.mjo1bish3xni
-
-   PCs:
-
-   Wasm doesn't have PCs in the normal sense that you can jump
-   to or call to. Instead, we simulate these PCs using our own construct.
-
-   A PC in the Wasm implementation is the combination of a function
-   ID and a block ID within that function. The function ID is an index
-   into a function table which transfers control to the start of the
-   function in question, and the block ID is a sequential integer
-   indicating where in the function we are.
-
-   Every function starts with a branch table which transfers control
-   to the place in the function indicated by the block ID. The block
-   ID is provided to the function as the sole Wasm argument.
-
-   Block IDs do not encode every possible PC. They only encode places
-   in the function where it might be suspended. Typically these places
-   are call sites.
-
-   Sometimes we encode the function ID and block ID separately. When
-   recorded together as a single integer, wasm uses 1<<63+F<<16+B.
-   wasm32 instead uses a dense 32-bit logical PC token and carries F in
-   the high word of its 8-byte continuation slot. It recovers B by
-   subtracting the function entry PC from the logical PC.
-
-   Threads:
-
-   Wasm doesn't (yet) have threads. We have to simulate threads by
-   keeping goroutine stacks in linear memory and unwinding
-   the Wasm stack each time we want to switch goroutines.
-
-   To support unwinding a stack, each function call returns on the Wasm
-   stack a boolean that tells the function whether it should return
-   immediately or not. When returning immediately, a return address
-   is left on the top of the Gecko stack indicating where the goroutine
-   should be resumed.
-
-   Stack pointer:
-
-   There is a single global stack pointer which records the stack pointer
-   used by the currently active goroutine. This is just an address in
-   linear memory where the Gecko runtime is maintaining the stack for that
-   goroutine.
-
-   Functions cache the global stack pointer in a local variable for
-   faster access, but any changes must be spilled to the global variable
-   before any call and restored from the global variable after any call.
-
-   Calling convention:
-
-   All Gecko arguments and return values are passed on the Gecko stack, not
-   the wasm stack. In addition, return addresses are pushed on the
-   Gecko stack at every call point. Return addresses are not used during
-   normal execution, they are used only when resuming goroutines.
-   (So they are not really a "return address", they are a "resume address".)
-
-   All Gecko functions have the Wasm type (i32)->i32. The argument
-   is the block ID and the return value is the exit immediately flag.
-
-   Callsite:
-    - write arguments to the Gecko stack (starting at SP+0)
-    - push return address to Gecko stack (8 bytes)
-    - write local SP to global SP
-    - push 0 (type i32) to Wasm stack
-    - issue Call
-    - restore local SP from global SP
-    - pop int32 from top of Wasm stack. If nonzero, exit function immediately.
-    - use results from Gecko stack (starting at SP+sizeof(args))
-       - note that the callee will have popped the return address
-
-   Prologue:
-    - initialize local SP from global SP
-    - jump to the location indicated by the block ID argument
-      (which appears in local variable 0)
-    - at block 0
-      - check for Gecko stack overflow, call morestack if needed
-      - subtract frame size from SP
-      - note that arguments now start at SP+framesize+8
-
-   Normal epilogue:
-    - pop frame from Gecko stack
-    - pop return address from Gecko stack
-    - push 0 (type i32) on the Wasm stack
-    - return
-   Exit immediately epilogue:
-    - push 1 (type i32) on the Wasm stack
-    - return
-    - note that the return address and stack frame are left on the Gecko stack
-
-   The main loop that executes goroutines is wasm_pc_f_loop, in
-   runtime/rt0_js_wasm.s. It grabs the saved return address from
-   the top of the Gecko stack (actually SP-8?), splits it up into F
-   and B parts, then calls F with its Wasm argument set to B.
-
-   Note that when resuming a goroutine, only the most recent function
-   invocation of that goroutine appears on the Wasm stack. When that
-   Wasm function returns normally, the next most recent frame will
-   then be started up by wasm_pc_f_loop.
-
-   Global 0 is SP (stack pointer)
-   Global 1 is CTXT (closure pointer)
-   Global 2 is GP (goroutine pointer)
-*/
+/**
+ *
+ *   Wasm implementation
+ *   -------------------
+ *
+ *   Wasm is a strange Gecko port because the machine isn't
+ *   a register-based machine, threads are different, code paths
+ *   are different, etc. We outline those differences here.
+ *
+ *   See the design doc for some additional info on this topic.
+ *   https://docs.google.com/document/d/131vjr4DH6JFnb-blm_uRdaC0_Nv3OUwjEY5qVCxCup4/edit#heading=h.mjo1bish3xni
+ *
+ *   PCs:
+ *
+ *   Wasm doesn't have PCs in the normal sense that you can jump
+ *   to or call to. Instead, we simulate these PCs using our own construct.
+ *
+ *   A PC in the Wasm implementation is the combination of a function
+ *   ID and a block ID within that function. The function ID is an index
+ *   into a function table which transfers control to the start of the
+ *   function in question, and the block ID is a sequential integer
+ *   indicating where in the function we are.
+ *
+ *   Every function starts with a branch table which transfers control
+ *   to the place in the function indicated by the block ID. The block
+ *   ID is provided to the function as the sole Wasm argument.
+ *
+ *   Block IDs do not encode every possible PC. They only encode places
+ *   in the function where it might be suspended. Typically these places
+ *   are call sites.
+ *
+ *   Sometimes we encode the function ID and block ID separately. When
+ *   recorded together as a single integer, wasm uses 1<<63+F<<16+B.
+ *   wasm32 instead uses a dense 32-bit logical PC token and carries F in
+ *   the high word of its 8-byte continuation slot. It recovers B by
+ *   subtracting the function entry PC from the logical PC.
+ *
+ *   Threads:
+ *
+ *   Wasm doesn't (yet) have threads. We have to simulate threads by
+ *   keeping goroutine stacks in linear memory and unwinding
+ *   the Wasm stack each time we want to switch goroutines.
+ *
+ *   To support unwinding a stack, each function call returns on the Wasm
+ *   stack a boolean that tells the function whether it should return
+ *   immediately or not. When returning immediately, a return address
+ *   is left on the top of the Gecko stack indicating where the goroutine
+ *   should be resumed.
+ *
+ *   Stack pointer:
+ *
+ *   There is a single global stack pointer which records the stack pointer
+ *   used by the currently active goroutine. This is just an address in
+ *   linear memory where the Gecko runtime is maintaining the stack for that
+ *   goroutine.
+ *
+ *   Functions cache the global stack pointer in a local variable for
+ *   faster access, but any changes must be spilled to the global variable
+ *   before any call and restored from the global variable after any call.
+ *
+ *   Calling convention:
+ *
+ *   All Gecko arguments and return values are passed on the Gecko stack, not
+ *   the wasm stack. In addition, return addresses are pushed on the
+ *   Gecko stack at every call point. Return addresses are not used during
+ *   normal execution, they are used only when resuming goroutines.
+ *   (So they are not really a "return address", they are a "resume address".)
+ *
+ *   All Gecko functions have the Wasm type (i32)->i32. The argument
+ *   is the block ID and the return value is the exit immediately flag.
+ *
+ *   Callsite:
+ *    - write arguments to the Gecko stack (starting at SP+0)
+ *    - push return address to Gecko stack (8 bytes)
+ *    - write local SP to global SP
+ *    - push 0 (type i32) to Wasm stack
+ *    - issue Call
+ *    - restore local SP from global SP
+ *    - pop int32 from top of Wasm stack. If nonzero, exit function immediately.
+ *    - use results from Gecko stack (starting at SP+sizeof(args))
+ *       - note that the callee will have popped the return address
+ *
+ *   Prologue:
+ *    - initialize local SP from global SP
+ *    - jump to the location indicated by the block ID argument
+ *      (which appears in local variable 0)
+ *    - at block 0
+ *      - check for Gecko stack overflow, call morestack if needed
+ *      - subtract frame size from SP
+ *      - note that arguments now start at SP+framesize+8
+ *
+ *   Normal epilogue:
+ *    - pop frame from Gecko stack
+ *    - pop return address from Gecko stack
+ *    - push 0 (type i32) on the Wasm stack
+ *    - return
+ *   Exit immediately epilogue:
+ *    - push 1 (type i32) on the Wasm stack
+ *    - return
+ *    - note that the return address and stack frame are left on the Gecko stack
+ *
+ *   The main loop that executes goroutines is wasm_pc_f_loop, in
+ *   runtime/rt0_js_wasm.s. It grabs the saved return address from
+ *   the top of the Gecko stack (actually SP-8?), splits it up into F
+ *   and B parts, then calls F with its Wasm argument set to B.
+ *
+ *   Note that when resuming a goroutine, only the most recent function
+ *   invocation of that goroutine appears on the Wasm stack. When that
+ *   Wasm function returns normally, the next most recent frame will
+ *   then be started up by wasm_pc_f_loop.
+ *
+ *   Global 0 is SP (stack pointer)
+ *   Global 1 is CTXT (closure pointer)
+ *   Global 2 is GP (goroutine pointer)
+ */
 func Init(arch: *ssagen.ArchInfo) {
 	if (buildcfg.GOARCH == "wasm32") {
 		arch.LinkArch = &wasm.Linkwasm32
@@ -182,10 +182,12 @@ func ssaGenBlockStart(s: *ssagen.State, b: *ssa.Block) {
 	var ws: *ssa.WasmStructure
 	if (ws = b.Func.WasmStructure; ws != null && b == b.Func.Blocks[0] && len(ws.Prologue) > 0) {
 		genStructured(s, b, ws.Prologue)
-		// The prologue does not advance the PC, and it hides the first
-		// body instruction from genssa's inlined-entry check (issue 58300).
-		// Advance the PC with a NOP at the function's own position so PC 0
-		// does not take an inlined callee's position.
+		/**
+		 * The prologue does not advance the PC, and it hides the first
+		 * body instruction from genssa's inlined-entry check (issue 58300).
+		 * Advance the PC with a NOP at the function's own position so PC 0
+		 * does not take an inlined callee's position.
+		 */
 		var p = s.Prog(obj.ANOP)
 		p.Pos = s.FuncInfo().Text.Pos.WithNotStmt()
 	}
@@ -256,17 +258,19 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		var call: *ssa.AuxCall
 		var ok: boolean
 		if (call, ok = v.Aux.(*ssa.AuxCall); ok && call.Fn == ir.Syms.Deferreturn) {
-			// The runtime needs to inject jumps to
-			// deferreturn calls using the address in
-			// _func.deferreturn. Hence, the call to
-			// deferreturn must itself be a resumption
-			// point so it gets a target PC. Under structured
-			// control flow, nothing jumps to it (a recovered
-			// panic runs a copy of the exit sequence instead),
-			// and a resume point cannot be inside a block.
-			// Emit a NOP so the call still gets its own
-			// non-zero PC for _func.deferreturn, which
-			// runtime.recovery requires.
+			/**
+			 * The runtime needs to inject jumps to
+			 * deferreturn calls using the address in
+			 * _func.deferreturn. Hence, the call to
+			 * deferreturn must itself be a resumption
+			 * point so it gets a target PC. Under structured
+			 * control flow, nothing jumps to it (a recovered
+			 * panic runs a copy of the exit sequence instead),
+			 * and a resume point cannot be inside a block.
+			 * Emit a NOP so the call still gets its own
+			 * non-zero PC for _func.deferreturn, which
+			 * runtime.recovery requires.
+			 */
 			if (v.Block.Func.WasmStructure != null) {
 				s.Prog(obj.ANOP)
 			} else {
@@ -298,9 +302,11 @@ func ssaGenValue(s: *ssagen.State, v: *ssa.Value) {
 		}
 	}
 	case ssaop.OpWasmLoweredPanicExtend: {
-		// Pass the high word, low word, and bound in stack slots that
-		// runtime.panicExtend copies to registers 0, 1, and 2 of the
-		// save area consumed by runtime.panicBounds32X.
+		/**
+		 * Pass the high word, low word, and bound in stack slots that
+		 * runtime.panicExtend copies to registers 0, 1, and 2 of the
+		 * save area consumed by runtime.panicBounds32X.
+		 */
 		var i: int
 		var arg: *ssa.Value
 		for (i, arg = range v.Args[:3]) {

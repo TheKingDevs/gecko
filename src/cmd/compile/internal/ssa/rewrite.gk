@@ -37,18 +37,20 @@ func BoolToAuxInt(b: boolean): int64 {
 
 export BoolToAuxInt
 
-// FlagConstant represents the result of a compile-time comparison.
-// The sense of these flags does not necessarily represent the hardware's notion
-// of a flags register - these are just a compile-time construct.
-// We happen to match the semantics to those of arm/arm64.
-// Note that these semantics differ from x86: the carry flag has the opposite
-// sense on a subtraction!
-//
-//	On amd64, C=1 represents a borrow, e.g. SBB on amd64 does x - y - C.
-//	On arm64, C=0 represents a borrow, e.g. SBC on arm64 does x - y - ^C.
-//	 (because it does x + ^y + C).
-//
-// See https://en.wikipedia.org/wiki/Carry_flag#Vs._borrow_flag
+/**
+ * FlagConstant represents the result of a compile-time comparison.
+ * The sense of these flags does not necessarily represent the hardware's notion
+ * of a flags register - these are just a compile-time construct.
+ * We happen to match the semantics to those of arm/arm64.
+ * Note that these semantics differ from x86: the carry flag has the opposite
+ * sense on a subtraction!
+ *
+ *	On amd64, C=1 represents a borrow, e.g. SBB on amd64 does x - y - C.
+ *	On arm64, C=0 represents a borrow, e.g. SBC on arm64 does x - y - ^C.
+ *	 (because it does x + ^y + C).
+ *
+ * See https://en.wikipedia.org/wiki/Carry_flag#Vs._borrow_flag
+ */
 type FlagConstant (uint8)
 
 export FlagConstant
@@ -179,52 +181,62 @@ func DivisionNeedsFixUp(v: *Value): boolean {
 
 export DivisionNeedsFixUp
 
-// ZeroUpper32Bits checks if value zeroes out upper 32-bit of 64-bit register.
-// depth limits recursion depth. In AMD64.rules 3 is used as limit,
-// because it catches same amount of cases as 4.
-//
-// If you do optimizations depending on this function returning true,
-// make sure that you call WidenType on x to ensure that a spill/restore
-// will not invalidate the results of this call.
+/**
+ * ZeroUpper32Bits checks if value zeroes out upper 32-bit of 64-bit register.
+ * depth limits recursion depth. In AMD64.rules 3 is used as limit,
+ * because it catches same amount of cases as 4.
+ *
+ * If you do optimizations depending on this function returning true,
+ * make sure that you call WidenType on x to ensure that a spill/restore
+ * will not invalidate the results of this call.
+ */
 func ZeroUpper32Bits(x: *Value): boolean {
 	return zeroUpperBits(x, 32, 3)
 }
 
 export ZeroUpper32Bits
 
-// zeroUpperBits reports whether the 64-bit register holding x provably has
-// its upper `bits` bits zero, i.e. the value is below 2^(64-bits).
-//
-// Which ops guarantee this is declared per op in the _gen op definitions
-// (the zeroUpperBits attribute); only the value-dependent cases live here.
-//
-// If you do optimizations depending on this function returning true,
-// make sure that you call WidenType on x to ensure that a spill/restore
-// will not invalidate the results of this call.
+/**
+ * zeroUpperBits reports whether the 64-bit register holding x provably has
+ * its upper `bits` bits zero, i.e. the value is below 2^(64-bits).
+ *
+ * Which ops guarantee this is declared per op in the _gen op definitions
+ * (the zeroUpperBits attribute); only the value-dependent cases live here.
+ *
+ * If you do optimizations depending on this function returning true,
+ * make sure that you call WidenType on x to ensure that a spill/restore
+ * will not invalidate the results of this call.
+ */
 func zeroUpperBits(x: *Value, bits: int64, depth: int): boolean {
 	if (int64(ssaop.OpcodeTable[x.Op].ZeroUpperBits) >= bits) {
 		return true
 	}
 	switch (x.Op) {
 	case ssaop.OpAMD64MOVQconst, ssaop.OpAMD64MOVLconst: {
-		// A constant qualifies whenever its value fits the claimed width.
-		// (MOVLconst always zeroes the upper 32 bits, so for bits==32 it
-		// is already handled by its zeroUpperBits attribute.)
+		/**
+		 * A constant qualifies whenever its value fits the claimed width.
+		 * (MOVLconst always zeroes the upper 32 bits, so for bits==32 it
+		 * is already handled by its zeroUpperBits attribute.)
+		 */
 		return uint64(x.AuxInt)>>(64-bits) == 0
 	}
 	case ssaop.OpArg: {
 	}
-	// note: but not ArgIntReg
-	// amd64 always loads args from the stack unsigned.
-	// most other architectures load them sign/zero extended based on the type.
-	// TODO: reenable? But see CL 833045, it might not be easy.
-	//return 8*x.Type.Size() == 64-bits && x.Block.Func.Config.Arch == "amd64"
+	/**
+	 * note: but not ArgIntReg
+	 * amd64 always loads args from the stack unsigned.
+	 * most other architectures load them sign/zero extended based on the type.
+	 * TODO: reenable? But see CL 833045, it might not be easy.
+	 * return 8*x.Type.Size() == 64-bits && x.Block.Func.Config.Arch == "amd64"
+	 */
 	case ssaop.OpSelect0, ssaop.OpSelect1: {
-		// A Select names one register result of a tuple-producing op, so
-		// the question is what that op's write does. The op's attribute
-		// covers every integer result; a Select of a non-covered result
-		// (flags, memory) never appears as an operand of the rules that
-		// ask about upper bits.
+		/**
+		 * A Select names one register result of a tuple-producing op, so
+		 * the question is what that op's write does. The op's attribute
+		 * covers every integer result; a Select of a non-covered result
+		 * (flags, memory) never appears as an operand of the rules that
+		 * ask about upper bits.
+		 */
 		return int64(ssaop.OpcodeTable[x.Args[0].Op].ZeroUpperBits) >= bits
 	}
 	case ssaop.OpPhi: {
@@ -245,14 +257,16 @@ func zeroUpperBits(x: *Value, bits: int64, depth: int): boolean {
 	return false
 }
 
-// ZeroUpperVec reports whether the vector register holding x provably has
-// all of its bits above x's width zero, so viewing it at a wider width
-// zero-extends x.
-//
-// Which ops guarantee this is declared per op in the _gen op definitions (the
-// zeroUpperVec attribute). This holds through spills, restores, and register
-// moves only because those use VEX encodings for SIMD values (see
-// amd64.avxMove).
+/**
+ * ZeroUpperVec reports whether the vector register holding x provably has
+ * all of its bits above x's width zero, so viewing it at a wider width
+ * zero-extends x.
+ *
+ * Which ops guarantee this is declared per op in the _gen op definitions (the
+ * zeroUpperVec attribute). This holds through spills, restores, and register
+ * moves only because those use VEX encodings for SIMD values (see
+ * amd64.avxMove).
+ */
 func ZeroUpperVec(x: *Value): boolean {
 	return zeroUpperVec(x, 3)
 }
@@ -282,32 +296,38 @@ func zeroUpperVec(x: *Value, depth: int): boolean {
 	return false
 }
 
-// ZeroUpper48Bits is similar to ZeroUpper32Bits, but for upper 48 bits.
-//
-// If you do optimizations depending on this function returning true,
-// make sure that you call WidenType on x to ensure that a spill/restore
-// will not invalidate the results of this call.
+/**
+ * ZeroUpper48Bits is similar to ZeroUpper32Bits, but for upper 48 bits.
+ *
+ * If you do optimizations depending on this function returning true,
+ * make sure that you call WidenType on x to ensure that a spill/restore
+ * will not invalidate the results of this call.
+ */
 func ZeroUpper48Bits(x: *Value): boolean {
 	return zeroUpperBits(x, 48, 3)
 }
 
 export ZeroUpper48Bits
 
-// ZeroUpper56Bits is similar to ZeroUpper32Bits, but for upper 56 bits.
-//
-// If you do optimizations depending on this function returning true,
-// make sure that you call WidenType on x to ensure that a spill/restore
-// will not invalidate the results of this call.
+/**
+ * ZeroUpper56Bits is similar to ZeroUpper32Bits, but for upper 56 bits.
+ *
+ * If you do optimizations depending on this function returning true,
+ * make sure that you call WidenType on x to ensure that a spill/restore
+ * will not invalidate the results of this call.
+ */
 func ZeroUpper56Bits(x: *Value): boolean {
 	return zeroUpperBits(x, 56, 3)
 }
 
 export ZeroUpper56Bits
 
-// WidenType ensures v has width at least as wide as t.
-// Modifies the type of v if necessary.
-// Returns true if widening was successful.
-// This only typically works for integer and boolean types.
+/**
+ * WidenType ensures v has width at least as wide as t.
+ * Modifies the type of v if necessary.
+ * Returns true if widening was successful.
+ * This only typically works for integer and boolean types.
+ */
 func WidenType(v: *Value, t: *types.Type): boolean {
 	if (v.Type.Size() >= t.Size()) {
 		// Quick exit if there is nothing to do.
@@ -316,9 +336,11 @@ func WidenType(v: *Value, t: *types.Type): boolean {
 	if (!canWiden(v, null)) {
 		return false
 	}
-	// Promoting the type of v means we track of more low-order
-	// bytes of v. A widened type ensures that we spill+restore
-	// those extra bytes.
+	/**
+	 * Promoting the type of v means we track of more low-order
+	 * bytes of v. A widened type ensures that we spill+restore
+	 * those extra bytes.
+	 */
 	widen(v, t)
 	// Note: lots of issues relate to correctly removing sign/zero extensions.
 	// See 68227, 21963
@@ -415,18 +437,22 @@ func IsSamePtr(p1: *Value, p2: *Value): boolean {
 
 export IsSamePtr
 
-// Disjoint reports whether the memory region specified by [p1:p1+t1.Size())
-// does not overlap with [p2:p2+t2.Size()).
-// A return value of false does not imply the regions overlap.
+/**
+ * Disjoint reports whether the memory region specified by [p1:p1+t1.Size())
+ * does not overlap with [p2:p2+t2.Size()).
+ * A return value of false does not imply the regions overlap.
+ */
 func Disjoint(p1: *Value, t1: *types.Type, p2: *Value, t2: *types.Type): boolean {
 	return Disjoint1(p1, t1.Size(), p2, t2.Size())
 }
 
 export Disjoint
 
-// Disjoint1 reports whether the memory region specified by [p1:p1+n1)
-// does not overlap with [p2:p2+n2).
-// A return value of false does not imply the regions overlap.
+/**
+ * Disjoint1 reports whether the memory region specified by [p1:p1+n1)
+ * does not overlap with [p2:p2+n2).
+ * A return value of false does not imply the regions overlap.
+ */
 func Disjoint1(p1: *Value, n1: int64, p2: *Value, n2: int64): boolean {
 	if (n1 == 0 || n2 == 0) {
 		return true
@@ -456,10 +482,12 @@ func Disjoint1(p1: *Value, n1: int64, p2: *Value, n2: int64): boolean {
 	if (IsSamePtr(p1, p2)) {
 		return !Overlap(off1, n1, off2, n2)
 	}
-	// p1 and p2 are not the same, so if they are both OpAddrs then
-	// they point to different variables.
-	// If one pointer is on the stack and the other is an argument
-	// then they can't overlap.
+	/**
+	 * p1 and p2 are not the same, so if they are both OpAddrs then
+	 * they point to different variables.
+	 * If one pointer is on the stack and the other is an argument
+	 * then they can't overlap.
+	 */
 	switch (p1.Op) {
 	case ssaop.OpAddr, ssaop.OpLocalAddr: {
 		if (p2.Op == ssaop.OpAddr || p2.Op == ssaop.OpLocalAddr || p2.Op == ssaop.OpSP) {
@@ -481,9 +509,11 @@ func Disjoint1(p1: *Value, n1: int64, p2: *Value, n2: int64): boolean {
 
 export Disjoint1
 
-// DisjointTypes reports whether a memory region pointed to by a pointer of type
-// t1 does not overlap with a memory region pointed to by a pointer of type t2 --
-// based on type aliasing rules.
+/**
+ * DisjointTypes reports whether a memory region pointed to by a pointer of type
+ * t1 does not overlap with a memory region pointed to by a pointer of type t2 --
+ * based on type aliasing rules.
+ */
 func DisjointTypes(t1: *types.Type, t2: *types.Type): boolean {
 	// Unsafe pointer can alias with anything.
 	if (t1.IsUnsafePtr() || t2.IsUnsafePtr()) {
@@ -525,16 +555,20 @@ func Overlap(offset1: int64, size1: int64, offset2: int64, size2: int64): boolea
 
 export Overlap
 
-// isInlinableMemmove reports whether the given arch performs a Move of the given size
-// faster than memmove. It will only return true if replacing the memmove with a Move is
-// safe, either because Move will do all of its loads before any of its stores, or
-// because the arguments are known to be disjoint.
-// This is used as a check for replacing memmove with Move ops.
+/**
+ * isInlinableMemmove reports whether the given arch performs a Move of the given size
+ * faster than memmove. It will only return true if replacing the memmove with a Move is
+ * safe, either because Move will do all of its loads before any of its stores, or
+ * because the arguments are known to be disjoint.
+ * This is used as a check for replacing memmove with Move ops.
+ */
 func isInlinableMemmove(dst: *Value, src: *Value, sz: int64, c: *Config): boolean {
-	// It is always safe to convert memmove into Move when its arguments are disjoint.
-	// Move ops may or may not be faster for large sizes depending on how the platform
-	// lowers them, so we only perform this optimization on platforms that we know to
-	// have fast Move ops.
+	/**
+	 * It is always safe to convert memmove into Move when its arguments are disjoint.
+	 * Move ops may or may not be faster for large sizes depending on how the platform
+	 * lowers them, so we only perform this optimization on platforms that we know to
+	 * have fast Move ops.
+	 */
 	switch (c.Arch) {
 	case "amd64": {
 		return sz <= 16 || (sz < 1024 && Disjoint1(dst, sz, src, sz))
@@ -745,9 +779,11 @@ func AddFlags32(x: int32, y: int32): FlagConstant {
 
 export AddFlags32
 
-// Note: addFlags(x,y) != subFlags(x,-y) in some situations:
-//  - the results of the C flag are different
-//  - the results of the V flag when y==minint are different
+/**
+ * Note: addFlags(x,y) != subFlags(x,-y) in some situations:
+ *  - the results of the C flag are different
+ *  - the results of the V flag when y==minint are different
+ */
 
 // AddFlags64 returns the flags that would be set from computing x+y.
 func AddFlags64(x: int64, y: int64): FlagConstant {
@@ -987,21 +1023,23 @@ func CanMergeLoad(target: *Value, load: *Value): boolean {
 		return false
 	}
 	var mem = load.MemoryArg()
-	// We need the load's memory arg to still be alive at target. That
-	// can't be the case if one of target's args depends on a memory
-	// state that is a successor of load's memory arg.
-	//
-	// For example, it would be invalid to merge load into target in
-	// the following situation because newmem has killed oldmem
-	// before target is reached:
-	//     load = read ... oldmem
-	//   newmem = write ... oldmem
-	//     arg0 = read ... newmem
-	//   target = add arg0 load
-	//
-	// If the argument comes from a different block then we can exclude
-	// it immediately because it must dominate load (which is in the
-	// same block as target).
+	/**
+	 * We need the load's memory arg to still be alive at target. That
+	 * can't be the case if one of target's args depends on a memory
+	 * state that is a successor of load's memory arg.
+	 *
+	 * For example, it would be invalid to merge load into target in
+	 * the following situation because newmem has killed oldmem
+	 * before target is reached:
+	 *     load = read ... oldmem
+	 *   newmem = write ... oldmem
+	 *     arg0 = read ... newmem
+	 *   target = add arg0 load
+	 *
+	 * If the argument comes from a different block then we can exclude
+	 * it immediately because it must dominate load (which is in the
+	 * same block as target).
+	 */
 	var args: []*Value
 	var a: *Value
 	for (_, a = range target.Args) {
@@ -1033,9 +1071,11 @@ func CanMergeLoad(target: *Value, load: *Value): boolean {
 			continue
 		}
 		if (v.Op == ssaop.OpPhi) {
-			// A Phi implies we have reached the top of the block.
-			// The memory phi, if it exists, is always
-			// the first logical store in the block.
+			/**
+			 * A Phi implies we have reached the top of the block.
+			 * The memory phi, if it exists, is always
+			 * the first logical store in the block.
+			 */
 			continue
 		}
 		if (v.Type.IsTuple() && v.Type.FieldType(1).IsMemory()) {
@@ -1044,24 +1084,28 @@ func CanMergeLoad(target: *Value, load: *Value): boolean {
 			return false
 		}
 		if (v.Op.SymEffect()&ssaop.SymAddr != 0) {
-			// This case prevents an operation that calculates the
-			// address of a local variable from being forced to schedule
-			// before its corresponding VarDef.
-			// See issue 28445.
-			//   v1 = LOAD ...
-			//   v2 = VARDEF
-			//   v3 = LEAQ
-			//   v4 = CMPQ v1 v3
-			// We don't want to combine the CMPQ with the load, because
-			// that would force the CMPQ to schedule before the VARDEF, which
-			// in turn requires the LEAQ to schedule before the VARDEF.
+			/**
+			 * This case prevents an operation that calculates the
+			 * address of a local variable from being forced to schedule
+			 * before its corresponding VarDef.
+			 * See issue 28445.
+			 *   v1 = LOAD ...
+			 *   v2 = VARDEF
+			 *   v3 = LEAQ
+			 *   v4 = CMPQ v1 v3
+			 * We don't want to combine the CMPQ with the load, because
+			 * that would force the CMPQ to schedule before the VARDEF, which
+			 * in turn requires the LEAQ to schedule before the VARDEF.
+			 */
 			return false
 		}
 		if (v.Type.IsMemory()) {
 			if (memPreds == null) {
-				// Initialise a map containing memory states
-				// known to be predecessors of load's memory
-				// state.
+				/**
+				 * Initialise a map containing memory states
+				 * known to be predecessors of load's memory
+				 * state.
+				 */
 				memPreds = make(map[*Value]boolean)
 				var m = mem
 				const limit = 50
@@ -1085,14 +1129,16 @@ func CanMergeLoad(target: *Value, load: *Value): boolean {
 					m = m.MemoryArg()
 				}
 			}
-			// We can merge if v is a predecessor of mem.
-			//
-			// For example, we can merge load into target in the
-			// following scenario:
-			//      x = read ... v
-			//    mem = write ... v
-			//   load = read ... mem
-			// target = add x load
+			/**
+			 * We can merge if v is a predecessor of mem.
+			 *
+			 * For example, we can merge load into target in the
+			 * following scenario:
+			 *      x = read ... v
+			 *    mem = write ... v
+			 *   load = read ... mem
+			 * target = add x load
+			 */
 			if (memPreds[v]) {
 				continue
 			}
@@ -1115,29 +1161,35 @@ func CanMergeLoad(target: *Value, load: *Value): boolean {
 
 export CanMergeLoad
 
-// CanMergeLoadClobber reports whether the load can be merged into target without
-// invalidating the schedule.
-// It also checks that the other non-load argument x is something we
-// are ok with clobbering.
+/**
+ * CanMergeLoadClobber reports whether the load can be merged into target without
+ * invalidating the schedule.
+ * It also checks that the other non-load argument x is something we
+ * are ok with clobbering.
+ */
 func CanMergeLoadClobber(target: *Value, load: *Value, x: *Value): boolean {
-	// The register containing x is going to get clobbered.
-	// Don't merge if we still need the value of x.
-	// We don't have liveness information here, but we can
-	// approximate x dying with:
-	//  1) target is x's only use.
-	//  2) target is not in a deeper loop than x.
+	/**
+	 * The register containing x is going to get clobbered.
+	 * Don't merge if we still need the value of x.
+	 * We don't have liveness information here, but we can
+	 * approximate x dying with:
+	 *  1) target is x's only use.
+	 *  2) target is not in a deeper loop than x.
+	 */
 	switch () {
 	case x.Uses == 2 && x.Op == ssaop.OpPhi && len(x.Args) == 2 && (x.Args[0] == target || x.Args[1] == target) && target.Uses == 1: {
 	}
-	// This is a simple detector to determine that x is probably
-	// not live after target. (It does not need to be perfect,
-	// regalloc will issue a reg-reg move to save it if we are wrong.)
-	// We have:
-	//   x = Phi(?, target)
-	//   target = Op(load, x)
-	// Because target has only one use as a Phi argument, we can schedule it
-	// very late. Hopefully, later than the other use of x. (The other use died
-	// between x and target, or exists on another branch entirely).
+	/**
+	 * This is a simple detector to determine that x is probably
+	 * not live after target. (It does not need to be perfect,
+	 * regalloc will issue a reg-reg move to save it if we are wrong.)
+	 * We have:
+	 *   x = Phi(?, target)
+	 *   target = Op(load, x)
+	 * Because target has only one use as a Phi argument, we can schedule it
+	 * very late. Hopefully, later than the other use of x. (The other use died
+	 * between x and target, or exists on another branch entirely).
+	 */
 	case x.Uses > 1: {
 		return false
 	}
@@ -1185,11 +1237,13 @@ func CanonLessThan(x: *Value, y: *Value): boolean {
 
 export CanonLessThan
 
-// Clobber invalidates values. Returns true.
-// Clobber is used by rewrite rules to:
-//
-//	A) make sure the values are really dead and never used again.
-//	B) decrement use counts of the values' args.
+/**
+ * Clobber invalidates values. Returns true.
+ * Clobber is used by rewrite rules to:
+ *
+ *	A) make sure the values are really dead and never used again.
+ *	B) decrement use counts of the values' args.
+ */
 func Clobber(vv: ...*Value): boolean {
 	var v: *Value
 	for (_, v = range vv) {
@@ -1201,9 +1255,11 @@ func Clobber(vv: ...*Value): boolean {
 
 export Clobber
 
-// ClobberIfDead resets v when use count is 1. Returns true.
-// ClobberIfDead is used by rewrite rules to decrement
-// use counts of v's args when v is dead and never used.
+/**
+ * ClobberIfDead resets v when use count is 1. Returns true.
+ * ClobberIfDead is used by rewrite rules to decrement
+ * use counts of v's args when v is dead and never used.
+ */
 func ClobberIfDead(v: *Value): boolean {
 	if (v.Uses == 1) {
 		v.Reset(ssaop.OpInvalid)
@@ -1214,11 +1270,13 @@ func ClobberIfDead(v: *Value): boolean {
 
 export ClobberIfDead
 
-// CountRule increments Func.ruleMatches[key].
-// If Func.ruleMatches is non-nil at the end
-// of compilation, it will be printed to stdout.
-// This is intended to make it easier to find which functions
-// which contain lots of rules matches when developing new rules.
+/**
+ * CountRule increments Func.ruleMatches[key].
+ * If Func.ruleMatches is non-nil at the end
+ * of compilation, it will be printed to stdout.
+ * This is intended to make it easier to find which functions
+ * which contain lots of rules matches when developing new rules.
+ */
 func CountRule(v: *Value, key: string): boolean {
 	var f = v.Block.Func
 	if (f.RuleMatches == null) {
@@ -1234,9 +1292,11 @@ type DeadValueChoice (boolean)
 
 export DeadValueChoice
 
-// Compress mask and shift into single value of the form
-// me | mb<<8 | rotate<<16 | nbits<<24 where me and mb can
-// be used to regenerate the input mask.
+/**
+ * Compress mask and shift into single value of the form
+ * me | mb<<8 | rotate<<16 | nbits<<24 where me and mb can
+ * be used to regenerate the input mask.
+ */
 func EncodePPC64RotateMask(rotate: int64, mask: int64, nbits: int64): int64 {
 	var mb: int
 	var me: int
@@ -1311,9 +1371,11 @@ func Float64ToAuxInt(f: float64): int64 {
 
 export Float64ToAuxInt
 
-// When v is (IMake typ (StructMake ...)), convert to
-// (IMake typ arg) where arg is the pointer-y argument to
-// the StructMake (there must be exactly one).
+/**
+ * When v is (IMake typ (StructMake ...)), convert to
+ * (IMake typ arg) where arg is the pointer-y argument to
+ * the StructMake (there must be exactly one).
+ */
 func ImakeOfStructMake(v: *Value): *Value {
 	var arg: *Value
 	var a: *Value
@@ -1431,9 +1493,11 @@ func IsPowerOfTwo[T: interface{ int8 | int16 | int32 | int64 | uint8 | uint16 | 
 
 export IsPowerOfTwo
 
-// This verifies that the mask is a set of
-// consecutive bits including the least
-// significant bit.
+/**
+ * This verifies that the mask is a set of
+ * consecutive bits including the least
+ * significant bit.
+ */
 func IsPPC64ValidShiftMask(v: int64): boolean {
 	if ((v != 0) && ((v+1)&v) == 0) {
 		return true
@@ -1443,15 +1507,17 @@ func IsPPC64ValidShiftMask(v: int64): boolean {
 
 export IsPPC64ValidShiftMask
 
-// Test if this value can encoded as a mask for a rlwinm like
-// operation.  Masks can also extend from the msb and wrap to
-// the lsb too.  That is, the valid masks are 32 bit strings
-// of the form: 0..01..10..0 or 1..10..01..1 or 1...1
-//
-// Note: This ignores the upper 32 bits of the input. When a
-// zero extended result is desired (e.g a 64 bit result), the
-// user must verify the upper 32 bits are 0 and the mask is
-// contiguous (that is, non-wrapping).
+/**
+ * Test if this value can encoded as a mask for a rlwinm like
+ * operation.  Masks can also extend from the msb and wrap to
+ * the lsb too.  That is, the valid masks are 32 bit strings
+ * of the form: 0..01..10..0 or 1..10..01..1 or 1...1
+ *
+ * Note: This ignores the upper 32 bits of the input. When a
+ * zero extended result is desired (e.g a 64 bit result), the
+ * user must verify the upper 32 bits are 0 and the mask is
+ * contiguous (that is, non-wrapping).
+ */
 func IsPPC64WordRotateMask(v64: int64): boolean {
 	// Isolate rightmost 1 (if none 0) and add.
 	var v = uint32(v64)
@@ -1578,9 +1644,11 @@ func LogicFlags64(x: int64): FlagConstant {
 
 export LogicFlags64
 
-// LogLargeCopyValue logs the occurrence of a large copy.
-// The best place to do this is in the rewrite rules where the size of the move is easy to find.
-// "Large" is arbitrarily chosen to be 128 bytes; this may change.
+/**
+ * LogLargeCopyValue logs the occurrence of a large copy.
+ * The best place to do this is in the rewrite rules where the size of the move is easy to find.
+ * "Large" is arbitrarily chosen to be 128 bytes; this may change.
+ */
 func LogLargeCopyValue(v: *Value, s: int64): boolean {
 	if (s < 128) {
 		return true
@@ -1597,12 +1665,14 @@ export LogLargeCopyValue
 // rewrite rules were generated with the -log option, see _gen/rulegen.gk.
 func LogRule(s: string) {
 	if (ruleFile == null) {
-		// Open a log file to write log to. We open in append
-		// mode because all.bash runs the compiler lots of times,
-		// and we want the concatenation of all of those logs.
-		// This means, of course, that users need to rm the old log
-		// to get fresh data.
-		// TODO: all.bash runs compilers in parallel. Need to synchronize logging somehow?
+		/**
+		 * Open a log file to write log to. We open in append
+		 * mode because all.bash runs the compiler lots of times,
+		 * and we want the concatenation of all of those logs.
+		 * This means, of course, that users need to rm the old log
+		 * to get fresh data.
+		 * TODO: all.bash runs compilers in parallel. Need to synchronize logging somehow?
+		 */
 		var w, err = os.OpenFile(filepath.Join(os.Getenv("GOROOT"), "src", "rulelog"),
 			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
 		if (err != null) {
@@ -1729,19 +1799,23 @@ func MoveSize(align: int64, c: *Config): int64 {
 
 export MoveSize
 
-// MulStrengthReduce returns v*x evaluated at the location
-// (block and source position) of m.
-// canMulStrengthReduce must have returned true.
+/**
+ * MulStrengthReduce returns v*x evaluated at the location
+ * (block and source position) of m.
+ * canMulStrengthReduce must have returned true.
+ */
 func MulStrengthReduce(m: *Value, v: *Value, x: int64): *Value {
 	return v.Block.Func.Config.MulRecipes[x].Build(m, v)
 }
 
 export MulStrengthReduce
 
-// MulStrengthReduce32 returns v*x evaluated at the location
-// (block and source position) of m.
-// canMulStrengthReduce32 must have returned true.
-// The upper 32 bits of m might be set to junk.
+/**
+ * MulStrengthReduce32 returns v*x evaluated at the location
+ * (block and source position) of m.
+ * canMulStrengthReduce32 must have returned true.
+ * The upper 32 bits of m might be set to junk.
+ */
 func MulStrengthReduce32(m: *Value, v: *Value, x: int32): *Value {
 	return v.Block.Func.Config.MulRecipes[int64(x)].Build(m, v)
 }
@@ -1763,12 +1837,14 @@ func NewPPC64ShiftAuxInt(sh: int64, mb: int64, me: int64, sz: int64): int32 {
 
 export NewPPC64ShiftAuxInt
 
-// NoteRule is an easy way to track if a rule is matched when writing
-// new ones.  Make the rule of interest also conditional on
-//
-//	NoteRule("note to self: rule of interest matched")
-//
-// and that message will print when the rule matches.
+/**
+ * NoteRule is an easy way to track if a rule is matched when writing
+ * new ones.  Make the rule of interest also conditional on
+ *
+ *	NoteRule("note to self: rule of interest matched")
+ *
+ * and that message will print when the rule matches.
+ */
 func NoteRule(s: string): boolean {
 	fmt.Println(s)
 	return true
@@ -1856,10 +1932,12 @@ export Read64
 func Read8(sym: Sym, off: int64): uint8 {
 	var lsym = sym.(*obj.LSym)
 	if (off >= int64(len(lsym.P)) || off < 0) {
-		// Invalid index into the global sym.
-		// This can happen in dead code, so we don't want to panic.
-		// Just return any value, it will eventually get ignored.
-		// See issue 29215.
+		/**
+		 * Invalid index into the global sym.
+		 * This can happen in dead code, so we don't want to panic.
+		 * Just return any value, it will eventually get ignored.
+		 * See issue 29215.
+		 */
 		return 0
 	}
 	return lsym.P[off]
@@ -1900,9 +1978,11 @@ func S390xRotateParamsToAux(r: s390x.RotateParams): Aux {
 
 export S390xRotateParamsToAux
 
-// SetPos sets the position of v to pos, then returns true.
-// Useful for setting the result of a rewrite's position to
-// something other than the default.
+/**
+ * SetPos sets the position of v to pos, then returns true.
+ * Useful for setting the result of a rewrite's position to
+ * something other than the default.
+ */
 func SetPos(v: *Value, pos: src.XPos): boolean {
 	v.Pos = pos
 	return true
@@ -2038,9 +2118,11 @@ func IsConstZero(v: *Value): boolean {
 
 export IsConstZero
 
-// getContiguousOnesBounds returns the bit positions (msb, lsb) of the contiguous
-// ones in n within its bit width, using standard hardware bit numbering (LSB = 0,
-// MSB = bitWidth - 1). Returns (-1, -1) if the ones are not contiguous.
+/**
+ * getContiguousOnesBounds returns the bit positions (msb, lsb) of the contiguous
+ * ones in n within its bit width, using standard hardware bit numbering (LSB = 0,
+ * MSB = bitWidth - 1). Returns (-1, -1) if the ones are not contiguous.
+ */
 func getContiguousOnesBounds[T: interface{ uint16 | uint32 | uint64 }](n: T): (msb: int, lsb: int) {
 	if (n == 0 || n == ^T(0)) {
 		return -1, -1
@@ -2054,18 +2136,22 @@ func getContiguousOnesBounds[T: interface{ uint16 | uint32 | uint64 }](n: T): (m
 	return msb, lsb
 }
 
-// getContiguousZerosBounds returns the bit positions (msb, lsb) of the contiguous
-// zeros in n within its bit width, using standard hardware bit numbering (LSB = 0,
-// MSB = bitWidth - 1). Returns (-1, -1) if the zeros are not contiguous.
+/**
+ * getContiguousZerosBounds returns the bit positions (msb, lsb) of the contiguous
+ * zeros in n within its bit width, using standard hardware bit numbering (LSB = 0,
+ * MSB = bitWidth - 1). Returns (-1, -1) if the zeros are not contiguous.
+ */
 func getContiguousZerosBounds[T: interface{ uint16 | uint32 | uint64 }](n: T): (msb: int, lsb: int) {
 	return getContiguousOnesBounds(^n)
 }
 
-// IsContiguousZeros reports whether all zero bits in n form a single
-// contiguous block within its bit width:
-//
-//	  valid: 00..11, 11..00, or 11..00..11
-//	rejects: 00..11..00 or multiple 0-blocks
+/**
+ * IsContiguousZeros reports whether all zero bits in n form a single
+ * contiguous block within its bit width:
+ *
+ *	  valid: 00..11, 11..00, or 11..00..11
+ *	rejects: 00..11..00 or multiple 0-blocks
+ */
 func IsContiguousZeros[T: interface{ uint16 | uint32 | uint64 }](n: T): boolean {
 	var msb, lsb = getContiguousZerosBounds(n)
 	return msb != -1 && lsb != -1
@@ -2073,11 +2159,13 @@ func IsContiguousZeros[T: interface{ uint16 | uint32 | uint64 }](n: T): boolean 
 
 export IsContiguousZeros
 
-// IsContiguousOnes reports whether all one bits in n form a single
-// contiguous block within its bit width:
-//
-//	  valid: 11..00, 00..11, or 00..11..00
-//	rejects: 11..00..11 or multiple 1-blocks
+/**
+ * IsContiguousOnes reports whether all one bits in n form a single
+ * contiguous block within its bit width:
+ *
+ *	  valid: 11..00, 00..11, or 00..11..00
+ *	rejects: 11..00..11 or multiple 1-blocks
+ */
 func IsContiguousOnes[T: interface{ uint16 | uint32 | uint64 }](n: T): boolean {
 	var msb, lsb = getContiguousOnesBounds(n)
 	return msb != -1 && lsb != -1
@@ -2085,9 +2173,11 @@ func IsContiguousOnes[T: interface{ uint16 | uint32 | uint64 }](n: T): boolean {
 
 export IsContiguousOnes
 
-// GetContiguousOnesLSB returns the least significant bit position of the
-// single contiguous one region in n. It panics if n does not contain a
-// unique contiguous one region.
+/**
+ * GetContiguousOnesLSB returns the least significant bit position of the
+ * single contiguous one region in n. It panics if n does not contain a
+ * unique contiguous one region.
+ */
 func GetContiguousOnesLSB[T: interface{ uint16 | uint32 | uint64 }](n: T): int64 {
 	var msb, lsb = getContiguousOnesBounds(n)
 	if (msb == -1 || lsb == -1) {
@@ -2098,10 +2188,12 @@ func GetContiguousOnesLSB[T: interface{ uint16 | uint32 | uint64 }](n: T): int64
 
 export GetContiguousOnesLSB
 
-// GetLoong64BSTRINSVAuxInt encodes the bit-field boundaries (msbd, lsbd) of the
-// contiguous zero region in a 64-bit mask n into the auxInt format required by
-// the LoongArch64 BSTRINSV instruction (msbd = auxInt>>6, lsbd = auxInt&0x3f).
-// It panics if n does not contain a unique contiguous zero region.
+/**
+ * GetLoong64BSTRINSVAuxInt encodes the bit-field boundaries (msbd, lsbd) of the
+ * contiguous zero region in a 64-bit mask n into the auxInt format required by
+ * the LoongArch64 BSTRINSV instruction (msbd = auxInt>>6, lsbd = auxInt&0x3f).
+ * It panics if n does not contain a unique contiguous zero region.
+ */
 func GetLoong64BSTRINSVAuxInt(n: uint64): int64 {
 	var msb, lsb = getContiguousZerosBounds(n)
 	if (msb == -1 || lsb == -1) {
@@ -2112,10 +2204,12 @@ func GetLoong64BSTRINSVAuxInt(n: uint64): int64 {
 
 export GetLoong64BSTRINSVAuxInt
 
-// GetLoong64BSTRPICKVAuxInt encodes the bit-field boundaries (msbd, lsbd) of the
-// contiguous one region in a 64-bit mask n into the auxInt format required by
-// the LoongArch64 BSTRPICKV operation (msbd = auxInt>>6, lsbd = auxInt&0x3f).
-// It panics if n does not contain a unique contiguous one region.
+/**
+ * GetLoong64BSTRPICKVAuxInt encodes the bit-field boundaries (msbd, lsbd) of the
+ * contiguous one region in a 64-bit mask n into the auxInt format required by
+ * the LoongArch64 BSTRPICKV operation (msbd = auxInt>>6, lsbd = auxInt&0x3f).
+ * It panics if n does not contain a unique contiguous one region.
+ */
 func GetLoong64BSTRPICKVAuxInt(n: uint64): int64 {
 	var msb, lsb = getContiguousOnesBounds(n)
 	if (msb == -1 || lsb == -1) {

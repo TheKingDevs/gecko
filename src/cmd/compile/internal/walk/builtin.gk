@@ -15,28 +15,30 @@ import token from "go/token"
 import abi from "internal/abi"
 import strings from "strings"
 
-// Rewrite append(src, x, y, z) so that any side effects in
-// x, y, z (including runtime panics) are evaluated in
-// initialization statements before the append.
-// For normal code generation, stop there and leave the
-// rest to ssagen.
-//
-// For race detector, expand append(src, a [, b]* ) to
-//
-//	init {
-//	  s := src
-//	  const argc = len(args) - 1
-//	  newLen := s.len + argc
-//	  if uint(newLen) <= uint(s.cap) {
-//	    s = s[:newLen]
-//	  } else {
-//	    s = growslice(s.ptr, newLen, s.cap, argc, elemType)
-//	  }
-//	  s[s.len - argc] = a
-//	  s[s.len - argc + 1] = b
-//	  ...
-//	}
-//	s
+/**
+ * Rewrite append(src, x, y, z) so that any side effects in
+ * x, y, z (including runtime panics) are evaluated in
+ * initialization statements before the append.
+ * For normal code generation, stop there and leave the
+ * rest to ssagen.
+ *
+ * For race detector, expand append(src, a [, b]* ) to
+ *
+ *	init {
+ *	  s := src
+ *	  const argc = len(args) - 1
+ *	  newLen := s.len + argc
+ *	  if uint(newLen) <= uint(s.cap) {
+ *	    s = s[:newLen]
+ *	  } else {
+ *	    s = growslice(s.ptr, newLen, s.cap, argc, elemType)
+ *	  }
+ *	  s[s.len - argc] = a
+ *	  s[s.len - argc + 1] = b
+ *	  ...
+ *	}
+ *	s
+ */
 func (w: *WalkState) walkAppend(n: *ir.CallExpr, init: *ir.Nodes, dst: ir.Node): ir.Node {
 	if (!ir.SameSafeExpr(dst, n.Args[0])) {
 		n.Args[0] = w.safeExpr(n.Args[0], init)
@@ -44,12 +46,14 @@ func (w: *WalkState) walkAppend(n: *ir.CallExpr, init: *ir.Nodes, dst: ir.Node):
 	}
 	w.walkExprListSafe(n.Args[1:], init)
 	var nsrc = n.Args[0]
-	// walkExprListSafe will leave OINDEX (s[n]) alone if both s
-	// and n are name or literal, but those may index the slice we're
-	// modifying here. Fix explicitly.
-	// Using cheapExpr also makes sure that the evaluation
-	// of all arguments (and especially any panics) happen
-	// before we begin to modify the slice in a visible way.
+	/**
+	 * walkExprListSafe will leave OINDEX (s[n]) alone if both s
+	 * and n are name or literal, but those may index the slice we're
+	 * modifying here. Fix explicitly.
+	 * Using cheapExpr also makes sure that the evaluation
+	 * of all arguments (and especially any panics) happen
+	 * before we begin to modify the slice in a visible way.
+	 */
 	var ls = n.Args[1:]
 	var i: int
 	var arg: ir.Node
@@ -144,16 +148,18 @@ func (w: *WalkState) walkClose(n: *ir.UnaryExpr, init: *ir.Nodes): ir.Node {
 	return w.mkcall1(chanfn("closechan", 1, n.X.Type()), null, init, n.X)
 }
 
-// Lower copy(a, b) to a memmove call or a runtime call.
-//
-//	init {
-//	  n := len(a)
-//	  if n > len(b) { n = len(b) }
-//	  if a.ptr != b.ptr { memmove(a.ptr, b.ptr, n*sizeof(elem(a))) }
-//	}
-//	n;
-//
-// Also works if b is a string.
+/**
+ * Lower copy(a, b) to a memmove call or a runtime call.
+ *
+ *	init {
+ *	  n := len(a)
+ *	  if n > len(b) { n = len(b) }
+ *	  if a.ptr != b.ptr { memmove(a.ptr, b.ptr, n*sizeof(elem(a))) }
+ *	}
+ *	n;
+ *
+ * Also works if b is a string.
+ */
 func (w: *WalkState) walkCopy(n: *ir.BinaryExpr, init: *ir.Nodes, runtimecall: boolean): ir.Node {
 	if (n.X.Type().Elem().HasPointers()) {
 		w.curfunc.SetWBPos(n.Pos())
@@ -165,9 +171,11 @@ func (w: *WalkState) walkCopy(n: *ir.BinaryExpr, init: *ir.Nodes, runtimecall: b
 		return w.mkcall1(fn, n.Type(), init, reflectdata.CopyElemRType(w.curfunc, base.Pos, n), ptrL, lenL, ptrR, lenR)
 	}
 	if (runtimecall) {
-		// rely on runtime to instrument:
-		//  copy(n.Left, n.Right)
-		// n.Right can be a slice or string.
+		/**
+		 * rely on runtime to instrument:
+		 *  copy(n.Left, n.Right)
+		 * n.Right can be a slice or string.
+		 */
 		n.X = w.cheapExpr(n.X, init)
 		var ptrL, lenL = w.backingArrayPtrLen(n.X)
 		n.Y = w.cheapExpr(n.Y, init)
@@ -269,9 +277,11 @@ func (w: *WalkState) walkMakeChan(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 	var size = n.Len
 	var fnname = "makechan64"
 	var argtype = types.Types[types.TINT64]
-	// Type checking guarantees that TIDEAL size is positive and fits in an int.
-	// The case of size overflow when converting TUINT or TUINTPTR to TINT
-	// will be handled by the negative range checks in makechan during runtime.
+	/**
+	 * Type checking guarantees that TIDEAL size is positive and fits in an int.
+	 * The case of size overflow when converting TUINT or TUINTPTR to TINT
+	 * will be handled by the negative range checks in makechan during runtime.
+	 */
 	if (size.Type().IsKind(types.TIDEAL) || size.Type().Size() <= types.Types[types.TUINT].Size()) {
 		fnname = "makechan"
 		argtype = types.Types[types.TINT]
@@ -287,26 +297,32 @@ func (w: *WalkState) walkMakeMap(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 	// var m *Map
 	var m: ir.Node
 	if (n.Esc() == ir.EscNone) {
-		// Allocate hmap on stack.
-		// var mv Map
-		// m = &mv
+		/**
+		 * Allocate hmap on stack.
+		 * var mv Map
+		 * m = &mv
+		 */
 		m = w.stackTempAddr(init, mapType)
-		// Allocate one group pointed to by m.dirPtr on stack if hint
-		// is not larger than MapGroupSlots. In case hint is
-		// larger, runtime.makemap will allocate on the heap.
-		// Maximum key and elem size is 128 bytes, larger objects
-		// are stored with an indirection. So max bucket size is 2048+eps.
+		/**
+		 * Allocate one group pointed to by m.dirPtr on stack if hint
+		 * is not larger than MapGroupSlots. In case hint is
+		 * larger, runtime.makemap will allocate on the heap.
+		 * Maximum key and elem size is 128 bytes, larger objects
+		 * are stored with an indirection. So max bucket size is 2048+eps.
+		 */
 		if (!ir.IsConst(hint, constant.Int) || constant.Compare(hint.Val(), token.LEQ, constant.MakeInt64(abi.MapGroupSlots))) {
-			// In case hint is larger than MapGroupSlots
-			// runtime.makemap will allocate on the heap, see
-			// #20184
-			//
-			// if hint <= abi.MapGroupSlots {
-			//     var gv group
-			//     g = &gv
-			//     g.ctrl = abi.MapCtrlEmpty
-			//     m.dirPtr = g
-			// }
+			/**
+			 * In case hint is larger than MapGroupSlots
+			 * runtime.makemap will allocate on the heap, see
+			 * #20184
+			 *
+			 * if hint <= abi.MapGroupSlots {
+			 *     var gv group
+			 *     g = &gv
+			 *     g.ctrl = abi.MapCtrlEmpty
+			 *     m.dirPtr = g
+			 * }
+			 */
 			var nif = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OLE, hint, ir.NewInt(base.Pos, abi.MapGroupSlots)), null, null)
 			nif.Likely = true
 			var groupType = reflectdata.MapGroupType(t)
@@ -328,17 +344,21 @@ func (w: *WalkState) walkMakeMap(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 		}
 	}
 	if (ir.IsConst(hint, constant.Int) && constant.Compare(hint.Val(), token.LEQ, constant.MakeInt64(abi.MapGroupSlots))) {
-		// Handling make(map[any]any) and
-		// make(map[any]any, hint) where hint <= abi.MapGroupSlots
-		// specially allows for faster map initialization and
-		// improves binary size by using calls with fewer arguments.
-		// For hint <= abi.MapGroupSlots no groups will be
-		// allocated by makemap. Therefore, no groups need to be
-		// allocated in this code path.
+		/**
+		 * Handling make(map[any]any) and
+		 * make(map[any]any, hint) where hint <= abi.MapGroupSlots
+		 * specially allows for faster map initialization and
+		 * improves binary size by using calls with fewer arguments.
+		 * For hint <= abi.MapGroupSlots no groups will be
+		 * allocated by makemap. Therefore, no groups need to be
+		 * allocated in this code path.
+		 */
 		if (n.Esc() == ir.EscNone) {
-			// Only need to initialize m.seed since
-			// m map has been allocated on the stack already.
-			// m.seed = uintptr(rand())
+			/**
+			 * Only need to initialize m.seed since
+			 * m map has been allocated on the stack already.
+			 * m.seed = uintptr(rand())
+			 */
 			var rand = w.mkcall("rand", types.Types[types.TUINT64], init)
 			var seedSym = mapType.Field(1).Sym // m.seed see reflectdata/map.gk
 			w.appendWalkStmt(init, ir.NewAssignStmt(base.Pos, ir.NewSelectorExpr(base.Pos, ir.ODOT, m, seedSym), typecheck.Conv(w.curfunc, rand, types.Types[types.TUINTPTR])))
@@ -352,18 +372,22 @@ func (w: *WalkState) walkMakeMap(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 	if (n.Esc() != ir.EscNone) {
 		m = typecheck.NodNil()
 	}
-	// Map initialization with a variable or large hint is
-	// more complicated. We therefore generate a call to
-	// runtime.makemap to initialize hmap and allocate the
-	// map buckets.
-	// When hint fits into int, use makemap instead of
-	// makemap64, which is faster and shorter on 32 bit platforms.
+	/**
+	 * Map initialization with a variable or large hint is
+	 * more complicated. We therefore generate a call to
+	 * runtime.makemap to initialize hmap and allocate the
+	 * map buckets.
+	 * When hint fits into int, use makemap instead of
+	 * makemap64, which is faster and shorter on 32 bit platforms.
+	 */
 	var fnname = "makemap64"
 	var argtype = types.Types[types.TINT64]
-	// Type checking guarantees that TIDEAL hint is positive and fits in an int.
-	// See checkmake call in TMAP case of OMAKE case in OpSwitch in typecheck1 function.
-	// The case of hint overflow when converting TUINT or TUINTPTR to TINT
-	// will be handled by the negative range checks in makemap during runtime.
+	/**
+	 * Type checking guarantees that TIDEAL hint is positive and fits in an int.
+	 * See checkmake call in TMAP case of OMAKE case in OpSwitch in typecheck1 function.
+	 * The case of hint overflow when converting TUINT or TUINTPTR to TINT
+	 * will be handled by the negative range checks in makemap during runtime.
+	 */
 	if (hint.Type().IsKind(types.TIDEAL) || hint.Type().Size() <= types.Types[types.TUINT].Size()) {
 		fnname = "makemap"
 		argtype = types.Types[types.TINT]
@@ -395,14 +419,16 @@ func (w: *WalkState) walkMakeSlice(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 		if (ir.IsSmallIntConst(cap)) {
 			// Constant backing array - allocate it and slice it.
 			var cap = typecheck.IndexConst(cap)
-			// Note that len might not be constant. If it isn't, check for panics.
-			// cap is constrained to [0,2^31) or [0,2^63) depending on whether
-			// we're in 32-bit or 64-bit systems. So it's safe to do:
-			//
-			// if uint64(len) > cap {
-			//     if len < 0 { panicmakeslicelen() }
-			//     panicmakeslicecap()
-			// }
+			/**
+			 * Note that len might not be constant. If it isn't, check for panics.
+			 * cap is constrained to [0,2^31) or [0,2^63) depending on whether
+			 * we're in 32-bit or 64-bit systems. So it's safe to do:
+			 *
+			 * if uint64(len) > cap {
+			 *     if len < 0 { panicmakeslicelen() }
+			 *     panicmakeslicecap()
+			 * }
+			 */
 			var nif = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OGT, typecheck.Conv(w.curfunc, len, types.Types[types.TUINT64]), ir.NewInt(base.Pos, cap)), null, null)
 			var niflen = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OLT, len, ir.NewInt(base.Pos, 0)), null, null)
 			niflen.Body = []ir.Node{w.mkcall("panicmakeslicelen", null, init)}
@@ -423,22 +449,26 @@ func (w: *WalkState) walkMakeSlice(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 	// The final result is assigned to this variable.
 	var slice = typecheck.TempAt(base.Pos, w.curfunc, n.Type()) // []E result (possibly named)
 	if (tryStack) {
-		// K := maxStackSize/sizeof(E)
-		// if cap <= K {
-		//     var arr [K]E
-		//     slice = arr[:len:cap]
-		// } else {
-		//     slice = makeslice(elemType, len, cap)
-		// }
+		/**
+		 * K := maxStackSize/sizeof(E)
+		 * if cap <= K {
+		 *     var arr [K]E
+		 *     slice = arr[:len:cap]
+		 * } else {
+		 *     slice = makeslice(elemType, len, cap)
+		 * }
+		 */
 		var maxStackSize = int64(base.Debug.VariableMakeThreshold)
 		var K = maxStackSize / t.Elem().Size() // rounds down
 		if (K > 0) {
 			// skip if elem size is too big.
 			var nif = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OLE, typecheck.Conv(w.curfunc, cap, types.Types[types.TUINT64]), ir.NewInt(base.Pos, K)), null, null)
-			// cap is in bounds after the K check, but len might not be.
-			// (Note that the slicing below would generate a panic for
-			// the same bad cases, but we want makeslice panics, not
-			// regular slicing panics.)
+			/**
+			 * cap is in bounds after the K check, but len might not be.
+			 * (Note that the slicing below would generate a panic for
+			 * the same bad cases, but we want makeslice panics, not
+			 * regular slicing panics.)
+			 */
 			var lenCap = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OGT, typecheck.Conv(w.curfunc, len, types.Types[types.TUINT64]), typecheck.Conv(w.curfunc, cap, types.Types[types.TUINT64])), null, null)
 			var lenZero = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OLT, len, ir.NewInt(base.Pos, 0)), null, null)
 			lenZero.Body.Append(w.mkcall("panicmakeslicelen", null, &lenZero.Body))
@@ -446,11 +476,13 @@ func (w: *WalkState) walkMakeSlice(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 			lenCap.Body.Append(w.mkcall("panicmakeslicecap", null, &lenCap.Body))
 			nif.Body.Append(lenCap)
 			var t = types.NewArray(t.Elem(), K) // [K]E
-			// Wrap in a struct containing a [0]uintptr field to force
-			// pointer alignment. Some user code expects higher alignment
-			// than what is guaranteed by the element type, because that's
-			// the behavior they observed of mallocgc, and then relied upon.
-			// See issue 73199.
+			/**
+			 * Wrap in a struct containing a [0]uintptr field to force
+			 * pointer alignment. Some user code expects higher alignment
+			 * than what is guaranteed by the element type, because that's
+			 * the behavior they observed of mallocgc, and then relied upon.
+			 * See issue 73199.
+			 */
 			var field = typecheck.Lookup("arr")
 			t = types.NewStruct([]*types.Field{
 				{Sym: types.BlankSym, Type: types.NewArray(types.Types[types.TUINTPTR], 0)},
@@ -467,14 +499,18 @@ func (w: *WalkState) walkMakeSlice(n: *ir.MakeExpr, init: *ir.Nodes): ir.Node {
 			init = &nif.Else
 		}
 	}
-	// Set up a call to makeslice.
-	// When len and cap can fit into int, use makeslice instead of
-	// makeslice64, which is faster and shorter on 32 bit platforms.
+	/**
+	 * Set up a call to makeslice.
+	 * When len and cap can fit into int, use makeslice instead of
+	 * makeslice64, which is faster and shorter on 32 bit platforms.
+	 */
 	var fnname = "makeslice64"
 	var argtype = types.Types[types.TINT64]
-	// Type checking guarantees that TIDEAL len/cap are positive and fit in an int.
-	// The case of len or cap overflow when converting TUINT or TUINTPTR to TINT
-	// will be handled by the negative range checks in makeslice during runtime.
+	/**
+	 * Type checking guarantees that TIDEAL len/cap are positive and fit in an int.
+	 * The case of len or cap overflow when converting TUINT or TUINTPTR to TINT
+	 * will be handled by the negative range checks in makeslice during runtime.
+	 */
 	if ((len.Type().IsKind(types.TIDEAL) || len.Type().Size() <= types.Types[types.TUINT].Size()) && (cap.Type().IsKind(types.TIDEAL) || cap.Type().Size() <= types.Types[types.TUINT].Size())) {
 		fnname = "makeslice"
 		argtype = types.Types[types.TINT]
@@ -502,11 +538,13 @@ func (w: *WalkState) walkMakeSliceCopy(n: *ir.MakeExpr, init: *ir.Nodes): ir.Nod
 	var copylen = ir.NewUnaryExpr(base.Pos, ir.OLEN, n.Cap)
 	var copyptr = ir.NewUnaryExpr(base.Pos, ir.OSPTR, n.Cap)
 	if (!t.Elem().HasPointers() && n.Bounded()) {
-		// When len(to)==len(from) and elements have no pointers:
-		// replace make+copy with runtime.mallocgc+runtime.memmove.
-		// We do not check for overflow of len(to)*elem.Width here
-		// since len(from) is an existing checked slice capacity
-		// with same elem.Width for the from slice.
+		/**
+		 * When len(to)==len(from) and elements have no pointers:
+		 * replace make+copy with runtime.mallocgc+runtime.memmove.
+		 * We do not check for overflow of len(to)*elem.Width here
+		 * since len(from) is an existing checked slice capacity
+		 * with same elem.Width for the from slice.
+		 */
 		var size = ir.NewBinaryExpr(base.Pos, ir.OMUL, typecheck.Conv(w.curfunc, length, types.Types[types.TUINTPTR]), typecheck.Conv(w.curfunc, ir.NewInt(base.Pos, t.Elem().Size()), types.Types[types.TUINTPTR]))
 		// instantiate mallocgc(size uintptr, typ *byte, needszero bool) unsafe.Pointer
 		var fn = typecheck.LookupRuntime("mallocgc")
@@ -731,11 +769,13 @@ func (w: *WalkState) walkUnsafeSlice(n: *ir.BinaryExpr, init: *ir.Nodes): ir.Nod
 	var sliceType = n.Type()
 	var lenType = types.Types[types.TINT64]
 	var unsafePtr = typecheck.Conv(w.curfunc, ptr, types.Types[types.TUNSAFEPTR])
-	// If checkptr enabled, call runtime.unsafeslicecheckptr to check ptr and len.
-	// for simplicity, unsafeslicecheckptr always uses int64.
-	// Type checking guarantees that TIDEAL len/cap are positive and fit in an int.
-	// The case of len or cap overflow when converting TUINT or TUINTPTR to TINT
-	// will be handled by the negative range checks in unsafeslice during runtime.
+	/**
+	 * If checkptr enabled, call runtime.unsafeslicecheckptr to check ptr and len.
+	 * for simplicity, unsafeslicecheckptr always uses int64.
+	 * Type checking guarantees that TIDEAL len/cap are positive and fit in an int.
+	 * The case of len or cap overflow when converting TUINT or TUINTPTR to TINT
+	 * will be handled by the negative range checks in unsafeslice during runtime.
+	 */
 	if (ir.ShouldCheckPtr(w.curfunc, 1)) {
 		var fnname = "unsafeslicecheckptr"
 		var fn = typecheck.LookupRuntime(fnname)
@@ -746,10 +786,12 @@ func (w: *WalkState) walkUnsafeSlice(n: *ir.BinaryExpr, init: *ir.Nodes): ir.Nod
 		if (len.Type().IsKind(types.TIDEAL) || len.Type().Size() <= types.Types[types.TUINT].Size()) {
 			lenType = types.Types[types.TINT]
 		} else {
-			// len64 := int64(len)
-			// if int64(int(len64)) != len64 {
-			//     panicunsafeslicelen()
-			// }
+			/**
+			 * len64 := int64(len)
+			 * if int64(int(len64)) != len64 {
+			 *     panicunsafeslicelen()
+			 * }
+			 */
 			var len64 = typecheck.Conv(w.curfunc, len, lenType)
 			var nif = ir.NewIfStmt(base.Pos, null, null, null)
 			nif.Cond = ir.NewBinaryExpr(base.Pos, ir.ONE, typecheck.Conv(w.curfunc, typecheck.Conv(w.curfunc, len64, types.Types[types.TINT]), lenType), len64)
@@ -762,9 +804,11 @@ func (w: *WalkState) walkUnsafeSlice(n: *ir.BinaryExpr, init: *ir.Nodes): ir.Nod
 		nif.Body.Append(w.mkcall("panicunsafeslicelen", null, &nif.Body))
 		w.appendWalkStmt(init, nif)
 		if (sliceType.Elem().Size() == 0) {
-			// if ptr == nil && len > 0  {
-			//      panicunsafesliceptrnil()
-			// }
+			/**
+			 * if ptr == nil && len > 0  {
+			 *      panicunsafesliceptrnil()
+			 * }
+			 */
 			var nifPtr = ir.NewIfStmt(base.Pos, null, null, null)
 			var isNil = ir.NewBinaryExpr(base.Pos, ir.OEQ, unsafePtr, typecheck.NodNil())
 			var gtZero = ir.NewBinaryExpr(base.Pos, ir.OGT, typecheck.Conv(w.curfunc, len, lenType), ir.NewInt(base.Pos, 0))
@@ -793,12 +837,14 @@ func (w: *WalkState) walkUnsafeSlice(n: *ir.BinaryExpr, init: *ir.Nodes): ir.Nod
 		var fn = ir.NewFunc(n.Pos(), n.Pos(), math_MulUintptr, decl)
 		var call = w.mkcall1(fn.Nname, fn.Type().ResultsTuple(), init, ir.NewInt(base.Pos, sliceType.Elem().Size()), typecheck.Conv(w.curfunc, typecheck.Conv(w.curfunc, len, lenType), types.Types[types.TUINTPTR]))
 		w.appendWalkStmt(init, ir.NewAssignListStmt(base.Pos, ir.OAS2, []ir.Node{mem, overflow}, []ir.Node{call}))
-		// if overflow || mem > -uintptr(ptr) {
-		//     if ptr == nil {
-		//         panicunsafesliceptrnil()
-		//     }
-		//     panicunsafeslicelen()
-		// }
+		/**
+		 * if overflow || mem > -uintptr(ptr) {
+		 *     if ptr == nil {
+		 *         panicunsafesliceptrnil()
+		 *     }
+		 *     panicunsafeslicelen()
+		 * }
+		 */
 		nif = ir.NewIfStmt(base.Pos, null, null, null)
 		var memCond = ir.NewBinaryExpr(base.Pos, ir.OGT, mem, ir.NewUnaryExpr(base.Pos, ir.ONEG, typecheck.Conv(w.curfunc, unsafePtr, types.Types[types.TUINTPTR])))
 		nif.Cond = ir.NewLogicalExpr(base.Pos, ir.OOROR, overflow, memCond)
@@ -822,9 +868,11 @@ func (w: *WalkState) walkUnsafeString(n: *ir.BinaryExpr, init: *ir.Nodes): ir.No
 	var len = w.safeExpr(n.Y, init)
 	var lenType = types.Types[types.TINT64]
 	var unsafePtr = typecheck.Conv(w.curfunc, ptr, types.Types[types.TUNSAFEPTR])
-	// If checkptr enabled, call runtime.unsafestringcheckptr to check ptr and len.
-	// for simplicity, unsafestringcheckptr always uses int64.
-	// Type checking guarantees that TIDEAL len are positive and fit in an int.
+	/**
+	 * If checkptr enabled, call runtime.unsafestringcheckptr to check ptr and len.
+	 * for simplicity, unsafestringcheckptr always uses int64.
+	 * Type checking guarantees that TIDEAL len are positive and fit in an int.
+	 */
 	if (ir.ShouldCheckPtr(w.curfunc, 1)) {
 		var fnname = "unsafestringcheckptr"
 		var fn = typecheck.LookupRuntime(fnname)
@@ -835,10 +883,12 @@ func (w: *WalkState) walkUnsafeString(n: *ir.BinaryExpr, init: *ir.Nodes): ir.No
 		if (len.Type().IsKind(types.TIDEAL) || len.Type().Size() <= types.Types[types.TUINT].Size()) {
 			lenType = types.Types[types.TINT]
 		} else {
-			// len64 := int64(len)
-			// if int64(int(len64)) != len64 {
-			//     panicunsafestringlen()
-			// }
+			/**
+			 * len64 := int64(len)
+			 * if int64(int(len64)) != len64 {
+			 *     panicunsafestringlen()
+			 * }
+			 */
 			var len64 = typecheck.Conv(w.curfunc, len, lenType)
 			var nif = ir.NewIfStmt(base.Pos, null, null, null)
 			nif.Cond = ir.NewBinaryExpr(base.Pos, ir.ONE, typecheck.Conv(w.curfunc, typecheck.Conv(w.curfunc, len64, types.Types[types.TINT]), lenType), len64)
@@ -850,12 +900,14 @@ func (w: *WalkState) walkUnsafeString(n: *ir.BinaryExpr, init: *ir.Nodes): ir.No
 		nif.Cond = ir.NewBinaryExpr(base.Pos, ir.OLT, typecheck.Conv(w.curfunc, len, lenType), ir.NewInt(base.Pos, 0))
 		nif.Body.Append(w.mkcall("panicunsafestringlen", null, &nif.Body))
 		w.appendWalkStmt(init, nif)
-		// if uintpr(len) > -uintptr(ptr) {
-		//    if ptr == nil {
-		//       panicunsafestringnilptr()
-		//    }
-		//    panicunsafeslicelen()
-		// }
+		/**
+		 * if uintpr(len) > -uintptr(ptr) {
+		 *    if ptr == nil {
+		 *       panicunsafestringnilptr()
+		 *    }
+		 *    panicunsafeslicelen()
+		 * }
+		 */
 		var nifLen = ir.NewIfStmt(base.Pos, null, null, null)
 		nifLen.Cond = ir.NewBinaryExpr(base.Pos, ir.OGT, typecheck.Conv(w.curfunc, len, types.Types[types.TUINTPTR]), ir.NewUnaryExpr(base.Pos, ir.ONEG, typecheck.Conv(w.curfunc, unsafePtr, types.Types[types.TUINTPTR])))
 		var nifPtr = ir.NewIfStmt(base.Pos, null, null, null)
@@ -905,9 +957,11 @@ func isByteCount(n: ir.Node): boolean {
 	return base.Flag.N == 0 && !base.Flag.Cfg.Instrumenting && n.Op() == ir.OLEN && (n.(*ir.UnaryExpr).X.Op() == ir.OBYTES2STR || n.(*ir.UnaryExpr).X.Op() == ir.OBYTES2STRTMP)
 }
 
-// isChanLenCap reports whether n is of the form len(c) or cap(c) for a channel c.
-// Note that this does not check for -n or instrumenting because this
-// is a correctness rewrite, not an optimization.
+/**
+ * isChanLenCap reports whether n is of the form len(c) or cap(c) for a channel c.
+ * Note that this does not check for -n or instrumenting because this
+ * is a correctness rewrite, not an optimization.
+ */
 func isChanLenCap(n: ir.Node): boolean {
 	return (n.Op() == ir.OLEN || n.Op() == ir.OCAP) && n.(*ir.UnaryExpr).X.Type().IsChan()
 }

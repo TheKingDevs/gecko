@@ -2,92 +2,98 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Register allocation.
-//
-// We use a version of a linear scan register allocator. We treat the
-// whole function as a single long basic block and run through
-// it using a greedy register allocator. Then all merge edges
-// (those targeting a block with len(Preds)>1) are processed to
-// shuffle data into the place that the target of the edge expects.
-//
-// The greedy allocator moves values into registers just before they
-// are used, spills registers only when necessary, and spills the
-// value whose next use is farthest in the future.
-//
-// The register allocator requires that a block is not scheduled until
-// at least one of its predecessors have been scheduled. The most recent
-// such predecessor provides the starting register state for a block.
-//
-// It also requires that there are no critical edges (critical =
-// comes from a block with >1 successor and goes to a block with >1
-// predecessor).  This makes it easy to add fixup code on merge edges -
-// the source of a merge edge has only one successor, so we can add
-// fixup code to the end of that block.
+/**
+ * Register allocation.
+ *
+ * We use a version of a linear scan register allocator. We treat the
+ * whole function as a single long basic block and run through
+ * it using a greedy register allocator. Then all merge edges
+ * (those targeting a block with len(Preds)>1) are processed to
+ * shuffle data into the place that the target of the edge expects.
+ *
+ * The greedy allocator moves values into registers just before they
+ * are used, spills registers only when necessary, and spills the
+ * value whose next use is farthest in the future.
+ *
+ * The register allocator requires that a block is not scheduled until
+ * at least one of its predecessors have been scheduled. The most recent
+ * such predecessor provides the starting register state for a block.
+ *
+ * It also requires that there are no critical edges (critical =
+ * comes from a block with >1 successor and goes to a block with >1
+ * predecessor).  This makes it easy to add fixup code on merge edges -
+ * the source of a merge edge has only one successor, so we can add
+ * fixup code to the end of that block.
+ */
 
-// Spilling
-//
-// During the normal course of the allocator, we might throw a still-live
-// value out of all registers. When that value is subsequently used, we must
-// load it from a slot on the stack. We must also issue an instruction to
-// initialize that stack location with a copy of v.
-//
-// pre-regalloc:
-//   (1) v = Op ...
-//   (2) x = Op ...
-//   (3) ... = Op v ...
-//
-// post-regalloc:
-//   (1) v = Op ...    : AX // computes v, store result in AX
-//       s = StoreReg v     // spill v to a stack slot
-//   (2) x = Op ...    : AX // some other op uses AX
-//       c = LoadReg s : CX // restore v from stack slot
-//   (3) ... = Op c ...     // use the restored value
-//
-// Allocation occurs normally until we reach (3) and we realize we have
-// a use of v and it isn't in any register. At that point, we allocate
-// a spill (a StoreReg) for v. We can't determine the correct place for
-// the spill at this point, so we allocate the spill as blockless initially.
-// The restore is then generated to load v back into a register so it can
-// be used. Subsequent uses of v will use the restored value c instead.
-//
-// What remains is the question of where to schedule the spill.
-// During allocation, we keep track of the dominator of all restores of v.
-// The spill of v must dominate that block. The spill must also be issued at
-// a point where v is still in a register.
-//
-// To find the right place, start at b, the block which dominates all restores.
-//  - If b is v.Block, then issue the spill right after v.
-//    It is known to be in a register at that point, and dominates any restores.
-//  - Otherwise, if v is in a register at the start of b,
-//    put the spill of v at the start of b.
-//  - Otherwise, set b = immediate dominator of b, and repeat.
-//
-// Phi values are special, as always. We define two kinds of phis, those
-// where the merge happens in a register (a "register" phi) and those where
-// the merge happens in a stack location (a "stack" phi).
-//
-// A register phi must have the phi and all of its inputs allocated to the
-// same register. Register phis are spilled similarly to regular ops.
-//
-// A stack phi must have the phi and all of its inputs allocated to the same
-// stack location. Stack phis start out life already spilled - each phi
-// input must be a store (using StoreReg) at the end of the corresponding
-// predecessor block.
-//     b1: y = ... : AX        b2: z = ... : BX
-//         y2 = StoreReg y         z2 = StoreReg z
-//         goto b3                 goto b3
-//     b3: x = phi(y2, z2)
-// The stack allocator knows that StoreReg args of stack-allocated phis
-// must be allocated to the same stack slot as the phi that uses them.
-// x is now a spilled value and a restore must appear before its first use.
+/**
+ * Spilling
+ *
+ * During the normal course of the allocator, we might throw a still-live
+ * value out of all registers. When that value is subsequently used, we must
+ * load it from a slot on the stack. We must also issue an instruction to
+ * initialize that stack location with a copy of v.
+ *
+ * pre-regalloc:
+ *   (1) v = Op ...
+ *   (2) x = Op ...
+ *   (3) ... = Op v ...
+ *
+ * post-regalloc:
+ *   (1) v = Op ...    : AX // computes v, store result in AX
+ *       s = StoreReg v     // spill v to a stack slot
+ *   (2) x = Op ...    : AX // some other op uses AX
+ *       c = LoadReg s : CX // restore v from stack slot
+ *   (3) ... = Op c ...     // use the restored value
+ *
+ * Allocation occurs normally until we reach (3) and we realize we have
+ * a use of v and it isn't in any register. At that point, we allocate
+ * a spill (a StoreReg) for v. We can't determine the correct place for
+ * the spill at this point, so we allocate the spill as blockless initially.
+ * The restore is then generated to load v back into a register so it can
+ * be used. Subsequent uses of v will use the restored value c instead.
+ *
+ * What remains is the question of where to schedule the spill.
+ * During allocation, we keep track of the dominator of all restores of v.
+ * The spill of v must dominate that block. The spill must also be issued at
+ * a point where v is still in a register.
+ *
+ * To find the right place, start at b, the block which dominates all restores.
+ *  - If b is v.Block, then issue the spill right after v.
+ *    It is known to be in a register at that point, and dominates any restores.
+ *  - Otherwise, if v is in a register at the start of b,
+ *    put the spill of v at the start of b.
+ *  - Otherwise, set b = immediate dominator of b, and repeat.
+ *
+ * Phi values are special, as always. We define two kinds of phis, those
+ * where the merge happens in a register (a "register" phi) and those where
+ * the merge happens in a stack location (a "stack" phi).
+ *
+ * A register phi must have the phi and all of its inputs allocated to the
+ * same register. Register phis are spilled similarly to regular ops.
+ *
+ * A stack phi must have the phi and all of its inputs allocated to the same
+ * stack location. Stack phis start out life already spilled - each phi
+ * input must be a store (using StoreReg) at the end of the corresponding
+ * predecessor block.
+ *     b1: y = ... : AX        b2: z = ... : BX
+ *         y2 = StoreReg y         z2 = StoreReg z
+ *         goto b3                 goto b3
+ *     b3: x = phi(y2, z2)
+ * The stack allocator knows that StoreReg args of stack-allocated phis
+ * must be allocated to the same stack slot as the phi that uses them.
+ * x is now a spilled value and a restore must appear before its first use.
+ */
 
 // TODO
 
-// Use an affinity graph to mark two values which should use the
-// same register. This affinity graph will be used to prefer certain
-// registers for allocation. This affinity helps eliminate moves that
-// are required for phi implementations and helps generate allocations
-// for 2-register architectures.
+/**
+ * Use an affinity graph to mark two values which should use the
+ * same register. This affinity graph will be used to prefer certain
+ * registers for allocation. This affinity helps eliminate moves that
+ * are required for phi implementations and helps generate allocations
+ * for 2-register architectures.
+ */
 package ssacompile
 
 import cmp from "cmp"
@@ -106,17 +112,21 @@ import types from "cmd/compile/internal/types"
 import src from "cmd/internal/src"
 import sys from "cmd/internal/sys"
 
-// Desired registers for inputs & outputs for each instruction in the block.
-// Migration note: local shape hoisted to package level; a shape
-// declaration inside a function body does not parse.
+/**
+ * Desired registers for inputs & outputs for each instruction in the block.
+ * Migration note: local shape hoisted to package level; a shape
+ * declaration inside a function body does not parse.
+ */
 interface Dentry {
 	out: [4]ssaop.Register // desired output registers
 	in_: [3][4]ssaop.Register // desired input registers (for inputs 0,1, and 2)
 }
 
-// Collect all values that have multiple definitions and every use of them.
-// Migration note: local shape hoisted to package level; a shape
-// declaration inside a function body does not parse.
+/**
+ * Collect all values that have multiple definitions and every use of them.
+ * Migration note: local shape hoisted to package level; a shape
+ * declaration inside a function body does not parse.
+ */
 interface HomedValue {
 	orig: *ssa.Value
 	loc: ssa.Location
@@ -182,9 +192,11 @@ func countRegs(r: ssaop.RegMask): int {
 	return bits.OnesCount64(r.V1) + bits.OnesCount64(r.V2)
 }
 
-// costlyRemat reports whether rematerializing v takes more than one
-// instruction.
-// TODO: logical immediates (bitcon) are also one instruction on arm64.
+/**
+ * costlyRemat reports whether rematerializing v takes more than one
+ * instruction.
+ * TODO: logical immediates (bitcon) are also one instruction on arm64.
+ */
 func costlyRemat(v: *ssa.Value): boolean {
 	if (v.Op != ssaop.OpARM64MOVDconst) {
 		return false
@@ -239,14 +251,18 @@ interface RegAllocState {
 	ZeroIntReg: ssaop.Register
 	allocatable: ssaop.RegMask
 
-	// live values at the end of each block.  live[b.ID] is a list of value IDs
-	// which are live at the end of b, together with a count of how many instructions
-	// forward to the next use.
+	/**
+	 * live values at the end of each block.  live[b.ID] is a list of value IDs
+	 * which are live at the end of b, together with a count of how many instructions
+	 * forward to the next use.
+	 */
 	live: [][]LiveInfo
-	// desired register assignments at the end of each block.
-	// Note that this is a static map computed before allocation occurs. Dynamic
-	// register desires (from partially completed allocations) will trump
-	// this information.
+	/**
+	 * desired register assignments at the end of each block.
+	 * Note that this is a static map computed before allocation occurs. Dynamic
+	 * register desires (from partially completed allocations) will trump
+	 * this information.
+	 */
 	desired: []DesiredState
 
 	// current state of each (preregalloc) Value
@@ -290,9 +306,11 @@ interface RegAllocState {
 	// saved state does not include the state of phi ops in the block.
 	startRegs: [][]StartReg
 
-	// startRegsMask is a mask of the registers in startRegs[curBlock.ID].
-	// Registers dropped from startRegsMask are later synchronoized back to
-	// startRegs by dropping from there as well.
+	/**
+	 * startRegsMask is a mask of the registers in startRegs[curBlock.ID].
+	 * Registers dropped from startRegsMask are later synchronoized back to
+	 * startRegs by dropping from there as well.
+	 */
 	startRegsMask: ssaop.RegMask
 
 	// spillLive[blockid] is the set of live spills at the end of each block
@@ -309,11 +327,13 @@ interface RegAllocState {
 	// whether to insert instructions that clobber dead registers at call sites
 	doClobber: boolean
 
-	// For each instruction index in a basic block, the index of the next call
-	// at or after that instruction index.
-	// If there is no next call, returns maxInt32.
-	// nextCall for a call instruction points to itself.
-	// (Indexes and results are pre-regalloc.)
+	/**
+	 * For each instruction index in a basic block, the index of the next call
+	 * at or after that instruction index.
+	 * If there is no next call, returns maxInt32.
+	 * nextCall for a call instruction points to itself.
+	 * (Indexes and results are pre-regalloc.)
+	 */
 	nextCall: []int32
 
 	// Index of the instruction we're currently working on.
@@ -412,9 +432,11 @@ func (s: *RegAllocState) assignReg(r: ssaop.Register, v: *ssa.Value, c: *ssa.Val
 	s.used = s.used.AddReg(r)
 }
 
-// allocReg chooses a register from the set of registers in mask.
-// If there is no unused register, a Value will be kicked out of
-// a register to make room.
+/**
+ * allocReg chooses a register from the set of registers in mask.
+ * If there is no unused register, a Value will be kicked out of
+ * a register to make room.
+ */
 func (s: *RegAllocState) allocReg(mask: ssaop.RegMask, v: *ssa.Value): ssaop.Register {
 	if (v.OnWasmStack) {
 		return noRegister
@@ -430,15 +452,17 @@ func (s: *RegAllocState) allocReg(mask: ssaop.RegMask, v: *ssa.Value): ssaop.Reg
 		s.usedSinceBlockStart = s.usedSinceBlockStart.AddReg(r)
 		return r
 	}
-	// Pick a value to spill. Spill the value with the
-	// farthest-in-the-future use.
-	// TODO: Prefer registers with already spilled Values?
-	// TODO: Modify preference using affinity graph.
-	// TODO: if a single value is in multiple registers, spill one of them
-	// before spilling a value in just a single register.
-	// Find a register to spill. We spill the register containing the value
-	// whose next use is as far in the future as possible.
-	// https://en.wikipedia.org/wiki/Page_replacement_algorithm#The_theoretically_optimal_page_replacement_algorithm
+	/**
+	 * Pick a value to spill. Spill the value with the
+	 * farthest-in-the-future use.
+	 * TODO: Prefer registers with already spilled Values?
+	 * TODO: Modify preference using affinity graph.
+	 * TODO: if a single value is in multiple registers, spill one of them
+	 * before spilling a value in just a single register.
+	 * Find a register to spill. We spill the register containing the value
+	 * whose next use is as far in the future as possible.
+	 * https://en.wikipedia.org/wiki/Page_replacement_algorithm#The_theoretically_optimal_page_replacement_algorithm
+	 */
 	var r: ssaop.Register
 	var maxuse = int32(-1)
 	var t = ssaop.Register(0)
@@ -459,9 +483,11 @@ func (s: *RegAllocState) allocReg(mask: ssaop.RegMask, v: *ssa.Value): ssaop.Reg
 		s.f.Fatalf("couldn't find register to spill")
 	}
 	if (s.f.Config.Ctxt.Arch.Arch.InFamily(sys.Wasm)) {
-		// TODO(neelance): In theory this should never happen, because all wasm registers are equal.
-		// So if there is still a free register, the allocation should have picked that one in the first place instead of
-		// trying to kick some other value out. In practice, this case does happen and it breaks the stack optimization.
+		/**
+		 * TODO(neelance): In theory this should never happen, because all wasm registers are equal.
+		 * So if there is still a free register, the allocation should have picked that one in the first place instead of
+		 * trying to kick some other value out. In practice, this case does happen and it breaks the stack optimization.
+		 */
 		s.freeReg(r)
 		return r
 	}
@@ -479,9 +505,11 @@ func (s: *RegAllocState) allocReg(mask: ssaop.RegMask, v: *ssa.Value): ssaop.Reg
 		s.setOrig(c, v2)
 		s.assignReg(r2, v2, c)
 	}
-	// If the evicted register isn't used between the start of the block
-	// and now then there is no reason to even request it on entry. We can
-	// drop from startRegs in that case.
+	/**
+	 * If the evicted register isn't used between the start of the block
+	 * and now then there is no reason to even request it on entry. We can
+	 * drop from startRegs in that case.
+	 */
 	if (!s.usedSinceBlockStart.HasReg(r)) {
 		if (s.startRegsMask.HasReg(r)) {
 			if (s.f.Pass.Debug > ssa.RegDebug) {
@@ -517,12 +545,14 @@ func (s: *RegAllocState) makeSpill(v: *ssa.Value, b: *ssa.Block): *ssa.Value {
 	return spill
 }
 
-// allocValToReg allocates v to a register selected from regMask and
-// returns the register copy of v. Any previous user is kicked out and spilled
-// (if necessary). Load code is added at the current pc. If nospill is set the
-// allocated register is marked nospill so the assignment cannot be
-// undone until the caller allows it by clearing nospill. Returns a
-// *Value which is either v or a copy of v allocated to the chosen register.
+/**
+ * allocValToReg allocates v to a register selected from regMask and
+ * returns the register copy of v. Any previous user is kicked out and spilled
+ * (if necessary). Load code is added at the current pc. If nospill is set the
+ * allocated register is marked nospill so the assignment cannot be
+ * undone until the caller allows it by clearing nospill. Returns a
+ * *Value which is either v or a copy of v allocated to the chosen register.
+ */
 func (s: *RegAllocState) allocValToReg(v: *ssa.Value, mask: ssaop.RegMask, nospill: boolean, pos: src.XPos): *ssa.Value {
 	if (s.f.Config.Ctxt.Arch.Arch.InFamily(sys.Wasm) && v.Rematerializeable()) {
 		var c = v.CopyIntoWithXPos(s.curBlock, pos)
@@ -540,9 +570,11 @@ func (s: *RegAllocState) allocValToReg(v: *ssa.Value, mask: ssaop.RegMask, nospi
 		mask = mask.Intersect(vi.Regs)
 		var r = s.pickReg(mask)
 		if (mask.HasReg(s.SPReg)) {
-			// Prefer the stack pointer if it is allowed.
-			// (Needed because the op might have an Aux symbol
-			// that needs SP as its base.)
+			/**
+			 * Prefer the stack pointer if it is allowed.
+			 * (Needed because the op might have an Aux symbol
+			 * that needs SP as its base.)
+			 */
 			r = s.SPReg
 		}
 		if (!s.allocatable.HasReg(r)) {
@@ -584,27 +616,31 @@ func (s: *RegAllocState) allocValToReg(v: *ssa.Value, mask: ssaop.RegMask, nospi
 	} else if (v.Rematerializeable()) {
 		// Rematerialize instead of loading from the spill location.
 		c = v.CopyIntoWithXPos(s.curBlock, pos)
-		// We need to consider its output mask and potentially issue a Copy
-		// if there are register mask conflicts.
-		// This currently happens for the SIMD package only between GP and FP
-		// register. Because Intel's vector extension can put integer value into
-		// FP, which is seen as a vector. Example instruction: VPSLL[BWDQ]
-		// Because GP and FP masks do not overlap, mask & outputMask == 0
-		// detects this situation thoroughly.
+		/**
+		 * We need to consider its output mask and potentially issue a Copy
+		 * if there are register mask conflicts.
+		 * This currently happens for the SIMD package only between GP and FP
+		 * register. Because Intel's vector extension can put integer value into
+		 * FP, which is seen as a vector. Example instruction: VPSLL[BWDQ]
+		 * Because GP and FP masks do not overlap, mask & outputMask == 0
+		 * detects this situation thoroughly.
+		 */
 		var sourceMask = s.regspec(c).Outputs[0].Regs
 		if (mask.Intersect(sourceMask).Empty() && !onWasmStack) {
 			s.setOrig(c, v)
 			s.assignReg(s.allocReg(sourceMask, v), v, c)
-			// v.Type for the new OpCopy is likely wrong and it might delay the problem
-			// until ssa to asm lowering, which might need the types to generate the right
-			// assembly for OpCopy. For Intel's GP to FP move, it happens to be that
-			// MOV instruction has such a variant so it happens to be right.
-			// But it's unclear for other architectures or situations, and the problem
-			// might be exposed when the assembler sees illegal instructions.
-			// Right now make we still pick v.Type, because at least its size should be correct
-			// for the rematerialization case the amd64 SIMD package exposed.
-			// TODO: We might need to figure out a way to find the correct type or make
-			// the asm lowering use reg info only for OpCopy.
+			/**
+			 * v.Type for the new OpCopy is likely wrong and it might delay the problem
+			 * until ssa to asm lowering, which might need the types to generate the right
+			 * assembly for OpCopy. For Intel's GP to FP move, it happens to be that
+			 * MOV instruction has such a variant so it happens to be right.
+			 * But it's unclear for other architectures or situations, and the problem
+			 * might be exposed when the assembler sees illegal instructions.
+			 * Right now make we still pick v.Type, because at least its size should be correct
+			 * for the rematerialization case the amd64 SIMD package exposed.
+			 * TODO: We might need to figure out a way to find the correct type or make
+			 * the asm lowering use reg info only for OpCopy.
+			 */
 			c = s.curBlock.NewValue1(pos, ssaop.OpCopy, v.Type, c)
 		}
 	} else {
@@ -616,9 +652,11 @@ func (s: *RegAllocState) allocValToReg(v: *ssa.Value, mask: ssaop.RegMask, nospi
 		c = s.curBlock.NewValue1(pos, ssaop.OpLoadReg, v.Type, spill)
 		var sourceMask = s.compatRegs(v.Type)
 		if (!sourceMask.HasReg(r) && !onWasmStack) {
-			// Assign a temporary register that can be copied to the desired destination;
-			// this at least works where it is currently a problem (x86).
-			// This happens processing e.g. ASAN/TSAN with SIMD *simdtype methods.
+			/**
+			 * Assign a temporary register that can be copied to the desired destination;
+			 * this at least works where it is currently a problem (x86).
+			 * This happens processing e.g. ASAN/TSAN with SIMD *simdtype methods.
+			 */
 			s.setOrig(c, v)
 			s.assignReg(s.allocReg(sourceMask, v), v, c)
 			c = s.curBlock.NewValue1(pos, ssaop.OpCopy, v.Type, c)
@@ -724,11 +762,13 @@ func (s: *RegAllocState) init(f: *ssa.Func) {
 		switch (s.f.Config.Arch) {
 		case "386": {
 		}
-		// nothing to do.
-		// Note that for Flag_shared (position independent code)
-		// we do need to be careful, but that carefulness is hidden
-		// in the rewrite rules so we always have a free register
-		// available for global load/stores. See _gen/386.rules (search for Flag_shared).
+		/**
+		 * nothing to do.
+		 * Note that for Flag_shared (position independent code)
+		 * we do need to be careful, but that carefulness is hidden
+		 * in the rewrite rules so we always have a free register
+		 * available for global load/stores. See _gen/386.rules (search for Flag_shared).
+		 */
 		case "amd64": {
 			s.allocatable = s.allocatable.RemoveReg(15) // R15
 		}
@@ -758,9 +798,11 @@ func (s: *RegAllocState) init(f: *ssa.Func) {
 		}
 		}
 	}
-	// Linear scan register allocation can be influenced by the order in which blocks appear.
-	// Decouple the register allocation order from the generated block order.
-	// This also creates an opportunity for experiments to find a better order.
+	/**
+	 * Linear scan register allocation can be influenced by the order in which blocks appear.
+	 * Decouple the register allocation order from the generated block order.
+	 * This also creates an opportunity for experiments to find a better order.
+	 */
 	s.visitOrder = layoutRegallocOrder(f)
 	// Compute block order. This array allows us to distinguish forward edges
 	// from backward edges and compute how far they go.
@@ -823,11 +865,13 @@ func (s: *RegAllocState) init(f: *ssa.Func) {
 				}
 				var arg: *ssa.Value
 				for (_, arg = range v.Args) {
-					// Value can live on the stack if:
-					// - it is only used once
-					// - it is used in the same basic block
-					// - it is not a "mem" value
-					// - it is a WebAssembly op
+					/**
+					 * Value can live on the stack if:
+					 * - it is only used once
+					 * - it is used in the same basic block
+					 * - it is not a "mem" value
+					 * - it is a WebAssembly op
+					 */
 					if (arg.Uses == 1 && arg.Block == v.Block && !arg.Type.IsMemory() && !ssaop.OpcodeTable[arg.Op].Generic) {
 						canLiveOnStack.Add(arg.ID)
 					}
@@ -835,9 +879,11 @@ func (s: *RegAllocState) init(f: *ssa.Func) {
 			}
 		}
 	}
-	// The clobberdeadreg experiment inserts code to clobber dead registers
-	// at call sites.
-	// Ignore huge functions to avoid doing too much work.
+	/**
+	 * The clobberdeadreg experiment inserts code to clobber dead registers
+	 * at call sites.
+	 * Ignore huge functions to avoid doing too much work.
+	 */
 	if (base.Flag.ClobberDeadReg && len(s.f.Blocks) <= 10000) {
 		// TODO: honor GOCLOBBERDEADHASH, or maybe GOSSAHASH.
 		s.doClobber = true
@@ -908,9 +954,11 @@ func (s: *RegAllocState) dropIfUnused(v: *ssa.Value) {
 	}
 }
 
-// liveAfterCurrentInstruction reports whether v is live after
-// the current instruction is completed.  v must be used by the
-// current instruction.
+/**
+ * liveAfterCurrentInstruction reports whether v is live after
+ * the current instruction is completed.  v must be used by the
+ * current instruction.
+ */
 func (s: *RegAllocState) liveAfterCurrentInstruction(v: *ssa.Value): boolean {
 	var u = s.values[v.ID].Uses
 	if (u == null) {
@@ -971,9 +1019,11 @@ func (s: *RegAllocState) compatRegs(t: *types.Type): ssaop.RegMask {
 func (s: *RegAllocState) regspec(v: *ssa.Value): ssaop.RegInfo {
 	var op = v.Op
 	if (op == ssaop.OpConvert) {
-		// OpConvert is a generic op, so it doesn't have a
-		// register set in the static table. It can use any
-		// allocatable integer register.
+		/**
+		 * OpConvert is a generic op, so it doesn't have a
+		 * register set in the static table. It can use any
+		 * allocatable integer register.
+		 */
 		var m = s.allocatable.Intersect(s.f.Config.GpRegMask)
 		return ssaop.RegInfo{Inputs: []ssaop.InputInfo{{Regs: m}}, Outputs: []ssaop.OutputInfo{{Regs: m}}}
 	}
@@ -1056,9 +1106,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 			var v = b.Values[i]
 			regValLiveSet.Remove(v.ID)
 			if (v.Op == ssaop.OpPhi) {
-				// Remove v from the live set, but don't add
-				// any inputs. This is the state the len(b.Preds)>1
-				// case below desires; it wants to process phis specially.
+				/**
+				 * Remove v from the live set, but don't add
+				 * any inputs. This is the state the len(b.Preds)>1
+				 * case below desires; it wants to process phis specially.
+				 */
 				s.nextCall[i] = nextCall
 				continue
 			}
@@ -1125,9 +1177,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 			if (nphi > 0) {
 				f.Fatalf("phis in single-predecessor block")
 			}
-			// Drop any values which are no longer live.
-			// This may happen because at the end of p, a value may be
-			// live but only used by some other successor of p.
+			/**
+			 * Drop any values which are no longer live.
+			 * This may happen because at the end of p, a value may be
+			 * live but only used by some other successor of p.
+			 */
 			var r = ssaop.Register(0)
 			for (r = ssaop.Register(0); r < s.numRegs; r++) {
 				var v = s.regs[r].v
@@ -1136,18 +1190,20 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				}
 			}
 		} else {
-			// This is the complicated case. We have more than one predecessor,
-			// which means we may have Phi ops.
-			// Start with the final register state of the predecessor with least spill values.
-			// This is based on the following points:
-			// 1, The less spill value indicates that the register pressure of this path is smaller,
-			//    so the values of this block are more likely to be allocated to registers.
-			// 2, Avoid the predecessor that contains the function call, because the predecessor that
-			//    contains the function call usually generates a lot of spills and lose the previous
-			//    allocation state.
-			// TODO: Improve this part. At least the size of endRegs of the predecessor also has
-			// an impact on the code size and compiler speed. But it is not easy to find a simple
-			// and efficient method that combines multiple factors.
+			/**
+			 * This is the complicated case. We have more than one predecessor,
+			 * which means we may have Phi ops.
+			 * Start with the final register state of the predecessor with least spill values.
+			 * This is based on the following points:
+			 * 1, The less spill value indicates that the register pressure of this path is smaller,
+			 *    so the values of this block are more likely to be allocated to registers.
+			 * 2, Avoid the predecessor that contains the function call, because the predecessor that
+			 *    contains the function call usually generates a lot of spills and lose the previous
+			 *    allocation state.
+			 * TODO: Improve this part. At least the size of endRegs of the predecessor also has
+			 * an impact on the code size and compiler speed. But it is not easy to find a simple
+			 * and efficient method that combines multiple factors.
+			 */
 			var idx = -1
 			var i: int
 			var p: ssa.Edge
@@ -1166,16 +1222,18 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				if (len(s.spillLive[pb.ID]) < len(s.spillLive[pSel.ID])) {
 					idx = i
 				} else if (len(s.spillLive[pb.ID]) == len(s.spillLive[pSel.ID])) {
-					// Use a bit of likely information. After critical pass, pb and pSel must
-					// be plain blocks, so check edge pb->pb.Preds instead of edge pb->b.
-					// TODO: improve the prediction of the likely predecessor. The following
-					// method is only suitable for the simplest cases. For complex cases,
-					// the prediction may be inaccurate, but this does not affect the
-					// correctness of the program.
-					// According to the layout algorithm, the predecessor with the
-					// smaller blockOrder is the true branch, and the test results show
-					// that it is better to choose the predecessor with a smaller
-					// blockOrder than no choice.
+					/**
+					 * Use a bit of likely information. After critical pass, pb and pSel must
+					 * be plain blocks, so check edge pb->pb.Preds instead of edge pb->b.
+					 * TODO: improve the prediction of the likely predecessor. The following
+					 * method is only suitable for the simplest cases. For complex cases,
+					 * the prediction may be inaccurate, but this does not affect the
+					 * correctness of the program.
+					 * According to the layout algorithm, the predecessor with the
+					 * smaller blockOrder is the true branch, and the test results show
+					 * that it is better to choose the predecessor with a smaller
+					 * blockOrder than no choice.
+					 */
 					if (pb.LikelyBranch() && !pSel.LikelyBranch() || s.blockOrder[pb.ID] < s.blockOrder[pSel.ID]) {
 						idx = i
 					}
@@ -1193,10 +1251,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					fmt.Printf("  %s: orig:%s cache:%s\n", &s.registers[x.r], x.v, x.c)
 				}
 			}
-			// Decide on registers for phi ops. Use the registers determined
-			// by the primary predecessor if we can.
-			// TODO: pick best of (already processed) predecessors?
-			// Majority vote? Deepest nesting level?
+			/**
+			 * Decide on registers for phi ops. Use the registers determined
+			 * by the primary predecessor if we can.
+			 * TODO: pick best of (already processed) predecessors?
+			 * Majority vote? Deepest nesting level?
+			 */
 			phiRegs = phiRegs[:0]
 			var phiUsed: ssaop.RegMask
 			var v: *ssa.Value
@@ -1230,14 +1290,16 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					continue
 				}
 				if (regValLiveSet.Contains(a.ID)) {
-					// Input value is still live (it is used by something other than Phi).
-					// Try to move it around before kicking out, if there is a free register.
-					// We generate a Copy in the predecessor block and record it. It will be
-					// deleted later if never used.
-					//
-					// Pick a free register. At this point some registers used in the predecessor
-					// block may have been deallocated. Those are the ones used for Phis. Exclude
-					// them (and they are not going to be helpful anyway).
+					/**
+					 * Input value is still live (it is used by something other than Phi).
+					 * Try to move it around before kicking out, if there is a free register.
+					 * We generate a Copy in the predecessor block and record it. It will be
+					 * deleted later if never used.
+					 *
+					 * Pick a free register. At this point some registers used in the predecessor
+					 * block may have been deallocated. Those are the ones used for Phis. Exclude
+					 * them (and they are not going to be helpful anyway).
+					 */
 					var m = s.compatRegs(a.Type).Minus(s.used).Minus(phiUsed)
 					if (!m.Empty() && !s.values[a.ID].Rematerializeable && countRegs(s.values[a.ID].Regs) == 1) {
 						var r2 = s.pickReg(m)
@@ -1321,18 +1383,20 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					s.freeReg(r)
 				}
 			}
-			// Look for loop headers of loops that contain unavoidable calls.
-			// That call will clobber all registers.
-			// Any value that's unused before the first such call is doomed.
-			// To avoid pointless backedge reloads, free such doomed values instead,
-			// and reload them lazily at their first use, after the call.
-			//
-			//	v := ...      // in a register
-			//	for ... {
-			//		...       // no use of v
-			//		f()       // clobbers registers
-			//		... = v   // reload v here, not on the backedge
-			//	}
+			/**
+			 * Look for loop headers of loops that contain unavoidable calls.
+			 * That call will clobber all registers.
+			 * Any value that's unused before the first such call is doomed.
+			 * To avoid pointless backedge reloads, free such doomed values instead,
+			 * and reload them lazily at their first use, after the call.
+			 *
+			 *	v := ...      // in a register
+			 *	for ... {
+			 *		...       // no use of v
+			 *		f()       // clobbers registers
+			 *		... = v   // reload v here, not on the backedge
+			 *	}
+			 */
 			var doomDist = int32(math.MaxInt32)
 			var l = s.loopnest.B2L[b.ID]
 			if (l != null && l.Header == b && l.ContainsUnavoidableCall) {
@@ -1343,10 +1407,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					doomDist = min(doomDist, s.nextCall[0])
 				}
 			}
-			// Save the starting state for use by merge edges.
-			// We append to a stack allocated variable that we'll
-			// later copy into s.startRegs in one fell swoop, to save
-			// on allocations.
+			/**
+			 * Save the starting state for use by merge edges.
+			 * We append to a stack allocated variable that we'll
+			 * later copy into s.startRegs in one fell swoop, to save
+			 * on allocations.
+			 */
 			var regList = make([]StartReg, 0, 32)
 			var r6 = ssaop.Register(0)
 			for (r6 = ssaop.Register(0); r6 < s.numRegs; r6++) {
@@ -1396,11 +1462,13 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 		if (s.desired != null) {
 			desired.copy(&s.desired[b.ID])
 		}
-		// Check actual assigned registers at the start of the next block(s).
-		// Dynamically assigned registers will trump the static
-		// desired registers computed during liveness analysis.
-		// Note that we do this phase after startRegs is set above, so that
-		// we get the right behavior for a block which branches to itself.
+		/**
+		 * Check actual assigned registers at the start of the next block(s).
+		 * Dynamically assigned registers will trump the static
+		 * desired registers computed during liveness analysis.
+		 * Note that we do this phase after startRegs is set above, so that
+		 * we get the right behavior for a block which branches to itself.
+		 */
 		var e: ssa.Edge
 		for (_, e = range b.Succs) {
 			var succ = e.B
@@ -1421,10 +1489,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				}
 				var rp, ok = s.f.GetHome(v.ID).(*ssabase.Register)
 				if (!ok) {
-					// If v is not assigned a register, pick a register assigned to one of v's inputs.
-					// Hopefully v will get assigned that register later.
-					// If the inputs have allocated register information, add it to desired,
-					// which may reduce spill or copy operations when the register is available.
+					/**
+					 * If v is not assigned a register, pick a register assigned to one of v's inputs.
+					 * Hopefully v will get assigned that register later.
+					 * If the inputs have allocated register information, add it to desired,
+					 * which may reduce spill or copy operations when the register is available.
+					 */
 					var a: *ssa.Value
 					for (_, a = range v.Args) {
 						rp, ok = s.f.GetHome(a.ID).(*ssabase.Register)
@@ -1546,9 +1616,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				continue
 			}
 			if (v8.Op == ssaop.OpArg) {
-				// Args are "pre-spilled" values. We don't allocate
-				// any register here. We just set up the spill pointer to
-				// point at itself and any later user will restore it to use it.
+				/**
+				 * Args are "pre-spilled" values. We don't allocate
+				 * any register here. We just set up the spill pointer to
+				 * point at itself and any later user will restore it to use it.
+				 */
 				s.values[v8.ID].Spill = v8
 				b.Values = append(b.Values, v8)
 				s.advanceUses(v8)
@@ -1560,23 +1632,29 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				var a = v8.Args[0]
 				var vi = &s.values[a.ID]
 				if (vi.Regs.Empty() && !vi.Rematerializeable) {
-					// Use the spill location.
-					// This forces later liveness analysis to make the
-					// value live at this point.
+					/**
+					 * Use the spill location.
+					 * This forces later liveness analysis to make the
+					 * value live at this point.
+					 */
 					v8.SetArg(0, s.makeSpill(a, b))
 				} else {
 					var _, ok = a.Aux.(*ir.Name)
 					if (ok && vi.Rematerializeable) {
-						// Rematerializeable value with a *ir.Name. This is the address of
-						// a stack object (e.g. an LEAQ). Keep the object live.
-						// Change it to VarLive, which is what plive expects for locals.
+						/**
+						 * Rematerializeable value with a *ir.Name. This is the address of
+						 * a stack object (e.g. an LEAQ). Keep the object live.
+						 * Change it to VarLive, which is what plive expects for locals.
+						 */
 						v8.Op = ssaop.OpVarLive
 						v8.SetArgs1(v8.Args[1])
 						v8.Aux = a.Aux
 					} else {
-						// In-register and rematerializeable values are already live.
-						// These are typically rematerializeable constants like nil,
-						// or values of a variable that were modified since the last call.
+						/**
+						 * In-register and rematerializeable values are already live.
+						 * These are typically rematerializeable constants like nil,
+						 * or values of a variable that were modified since the last call.
+						 */
 						v8.Op = ssaop.OpCopy
 						v8.SetArgs1(v8.Args[1])
 					}
@@ -1595,9 +1673,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				continue
 			}
 			if (s.values[v8.ID].Rematerializeable) {
-				// Value is rematerializeable, don't issue it here.
-				// It will get issued just before each use (see
-				// allocValueToReg).
+				/**
+				 * Value is rematerializeable, don't issue it here.
+				 * It will get issued just before each use (see
+				 * allocValueToReg).
+				 */
 				var a: *ssa.Value
 				for (_, a = range v8.Args) {
 					a.Uses--
@@ -1627,9 +1707,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					fmt.Println()
 				}
 			}
-			// Move arguments to registers.
-			// First, if an arg must be in a specific register and it is already
-			// in place, keep it.
+			/**
+			 * Move arguments to registers.
+			 * First, if an arg must be in a specific register and it is already
+			 * in place, keep it.
+			 */
 			args = append(args[:0], make([]*ssa.Value, len(v8.Args))...)
 			var i: int
 			var a: *ssa.Value
@@ -1645,12 +1727,14 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					args[i7.Idx] = s.allocValToReg(v8.Args[i7.Idx], mask, true, v8.Pos)
 				}
 			}
-			// Then, if an arg must be in a specific register and that
-			// register is free, allocate that one. Otherwise when processing
-			// another input we may kick a value into the free register, which
-			// then will be kicked out again.
-			// This is a common case for passing-in-register arguments for
-			// function calls.
+			/**
+			 * Then, if an arg must be in a specific register and that
+			 * register is free, allocate that one. Otherwise when processing
+			 * another input we may kick a value into the free register, which
+			 * then will be kicked out again.
+			 * This is a common case for passing-in-register arguments for
+			 * function calls.
+			 */
 			for () {
 				var freed = false
 				var i: ssaop.InputInfo
@@ -1661,9 +1745,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					var mask = i.Regs
 					if (countRegs(mask) == 1 && !mask.Minus(s.used).Empty()) {
 						args[i.Idx] = s.allocValToReg(v8.Args[i.Idx], mask, true, v8.Pos)
-						// If the input is in other registers that will be clobbered by v,
-						// or the input is dead, free the registers. This may make room
-						// for other inputs.
+						/**
+						 * If the input is in other registers that will be clobbered by v,
+						 * or the input is dead, free the registers. This may make room
+						 * for other inputs.
+						 */
 						var oldregs = s.values[v8.Args[i.Idx].ID].Regs
 						if (oldregs.Minus(regspec.Clobbers).Empty() || !s.liveAfterCurrentInstruction(v8.Args[i.Idx])) {
 							s.freeRegs(oldregs.Minus(mask).Minus(s.nospill))
@@ -1704,20 +1790,26 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 					}
 				}
 				if (mask.Intersect(s.values[v8.Args[i8.Idx].ID].Regs).HasReg(s.SPReg)) {
-					// Prefer SP register. This ensures that local variables
-					// use SP as their base register (instead of a copy of the
-					// stack pointer living in another register). See issue 74836.
+					/**
+					 * Prefer SP register. This ensures that local variables
+					 * use SP as their base register (instead of a copy of the
+					 * stack pointer living in another register). See issue 74836.
+					 */
 					mask = ssa.RegMaskAt(s.SPReg)
 				}
 				args[i8.Idx] = s.allocValToReg(v8.Args[i8.Idx], mask, true, v8.Pos)
 			}
-			// If the output clobbers the input register, make sure we have
-			// at least two copies of the input register so we don't
-			// have to reload the value from the spill location.
+			/**
+			 * If the output clobbers the input register, make sure we have
+			 * at least two copies of the input register so we don't
+			 * have to reload the value from the spill location.
+			 */
 			if (ssaop.OpcodeTable[v8.Op].ResultInArg0) {
-				// Migration note: goto ok has no native spelling; the
-				// guards form an else-if chain and a done flag guards
-				// each following phase instead.
+				/**
+				 * Migration note: goto ok has no native spelling; the
+				 * guards form an else-if chain and a done flag guards
+				 * each following phase instead.
+				 */
 				var m: ssaop.RegMask
 				var done = false
 				if (!s.liveAfterCurrentInstruction(v8.Args[0])) {
@@ -1733,15 +1825,19 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				} else if (ssaop.OpcodeTable[v8.Op].Commutative && countRegs(s.values[v8.Args[1].ID].Regs) >= 2) {
 					args[0], args[1] = args[1], args[0]
 				} else {
-					// We can't overwrite arg0 (or arg1, if commutative).  So we
-					// need to make a copy of an input so we have a register we can modify.
-					// Possible new registers to copy into.
+					/**
+					 * We can't overwrite arg0 (or arg1, if commutative).  So we
+					 * need to make a copy of an input so we have a register we can modify.
+					 * Possible new registers to copy into.
+					 */
 					m = s.compatRegs(v8.Args[0].Type).Minus(s.used)
 					if (m.Empty()) {
-						// No free registers.  In this case we'll just clobber
-						// an input and future uses of that input must use a restore.
-						// TODO(khr): We should really do this like allocReg does it,
-						// spilling the value with the most distant next use.
+						/**
+						 * No free registers.  In this case we'll just clobber
+						 * an input and future uses of that input must use a restore.
+						 * TODO(khr): We should really do this like allocReg does it,
+						 * spilling the value with the most distant next use.
+						 */
 						done = true
 					}
 					// Try to move an input to the desired output, if allowed.
@@ -1794,9 +1890,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 						}
 						// Save input 0 to a new register so we can clobber it.
 						var c = s.allocValToReg(v8.Args[0], m, true, v8.Pos)
-						// Normally we use the register of the old copy of input 0 as the target.
-						// However, if input 0 is already in its desired register then we use
-						// the register of the new copy instead.
+						/**
+						 * Normally we use the register of the old copy of input 0 as the target.
+						 * However, if input 0 is already in its desired register then we use
+						 * the register of the new copy instead.
+						 */
 						if (regspec.Outputs[0].Regs.HasReg(ssaop.Register(s.f.GetHome(c.ID).(*ssabase.Register).Num))) {
 							var rp, ok = s.f.GetHome(args[0].ID).(*ssabase.Register)
 							if (ok) {
@@ -1833,21 +1931,25 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				// Possible new registers to copy into.
 				var m = s.compatRegs(v8.Args[i9].Type).Minus(s.used)
 				if (m.Empty()) {
-					// No free registers.  In this case we'll just clobber the
-					// input and future uses of that input must use a restore.
-					// TODO(khr): We should really do this like allocReg does it,
-					// spilling the value with the most distant next use.
+					/**
+					 * No free registers.  In this case we'll just clobber the
+					 * input and future uses of that input must use a restore.
+					 * TODO(khr): We should really do this like allocReg does it,
+					 * spilling the value with the most distant next use.
+					 */
 					continue
 				}
 				// Copy input to a different register that won't be clobbered.
 				s.allocValToReg(v8.Args[i9], m, true, v8.Pos)
 			}
-			// Pick a temporary register if needed.
-			// It should be distinct from all the input registers, so we
-			// allocate it after all the input registers, but before
-			// the input registers are freed via advanceUses below.
-			// (Not all instructions need that distinct part, but it is conservative.)
-			// We also ensure it is not any of the single-choice output registers.
+			/**
+			 * Pick a temporary register if needed.
+			 * It should be distinct from all the input registers, so we
+			 * allocate it after all the input registers, but before
+			 * the input registers are freed via advanceUses below.
+			 * (Not all instructions need that distinct part, but it is conservative.)
+			 * We also ensure it is not any of the single-choice output registers.
+			 */
 			if (ssaop.OpcodeTable[v8.Op].NeedIntTemp) {
 				var m = s.allocatable.Intersect(s.f.Config.GpRegMask)
 				var out: ssaop.OutputInfo
@@ -1869,10 +1971,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 			if (regspec.ClobbersArg1 && !(regspec.ClobbersArg0 && s.f.GetHome(args[0].ID) == s.f.GetHome(args[1].ID))) {
 				s.freeReg(ssaop.Register(s.f.GetHome(args[1].ID).(*ssabase.Register).Num))
 			}
-			// Now that all args are in regs, we're ready to issue the value itself.
-			// Before we pick a register for the output value, allow input registers
-			// to be deallocated. We do this here so that the output can use the
-			// same register as a dying input.
+			/**
+			 * Now that all args are in regs, we're ready to issue the value itself.
+			 * Before we pick a register for the output value, allow input registers
+			 * to be deallocated. We do this here so that the output can use the
+			 * same register as a dying input.
+			 */
 			if (!ssaop.OpcodeTable[v8.Op].ResultNotInArgs) {
 				s.tmpused = s.nospill
 				s.nospill = ssaop.RegMask{}
@@ -2038,9 +2142,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 			if (s.f.Pass.Debug > ssa.RegDebug) {
 				fmt.Printf("  processing control %s\n", v9.LongString())
 			}
-			// We assume that a control input can be passed in any
-			// type-compatible register. If this turns out not to be true,
-			// we'll need to introduce a regspec for a block's control value.
+			/**
+			 * We assume that a control input can be passed in any
+			 * type-compatible register. If this turns out not to be true,
+			 * we'll need to introduce a regspec for a block's control value.
+			 */
 			b.ReplaceControl(i11, s.allocValToReg(v9, s.compatRegs(v9.Type), false, b.Pos))
 		}
 		// Reduce the uses of the control values once registers have been loaded.
@@ -2060,11 +2166,13 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 			u.Next = s.freeUseRecords
 			s.freeUseRecords = u
 		}
-		// If we are approaching a merge point and we are the primary
-		// predecessor of it, find live values that we use soon after
-		// the merge point and promote them to registers now.
-		// Migration note: goto badloop has no native spelling; the
-		// two guards below nest the merge promotion instead.
+		/**
+		 * If we are approaching a merge point and we are the primary
+		 * predecessor of it, find live values that we use soon after
+		 * the merge point and promote them to registers now.
+		 * Migration note: goto badloop has no native spelling; the
+		 * two guards below nest the merge promotion instead.
+		 */
 		if (len(b.Succs) == 1) {
 			if (s.f.Config.HasGReg && s.regs[s.GReg].v != null) {
 				s.freeReg(s.GReg) // Spill value in G register before any merge.
@@ -2084,9 +2192,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 							phiArgs.Add(v.Args[b.Succs[0].I].ID)
 						}
 					}
-					// Get mask of all registers that might be used soon in the destination.
-					// We don't want to kick values out of these registers, but we will
-					// kick out an unlikely-to-be-used value for a likely-to-be-used one.
+					/**
+					 * Get mask of all registers that might be used soon in the destination.
+					 * We don't want to kick values out of these registers, but we will
+					 * kick out an unlikely-to-be-used value for a likely-to-be-used one.
+					 */
 					var likelyUsedRegs: ssaop.RegMask
 					var live: LiveInfo
 					for (_, live = range s.live[b.ID]) {
@@ -2094,9 +2204,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 							likelyUsedRegs = likelyUsedRegs.Union(s.values[live.ID].Regs)
 						}
 					}
-					// Promote values we're going to use soon in the destination to registers.
-					// Note that this iterates nearest-use first, as we sorted
-					// live lists by distance in computeLive.
+					/**
+					 * Promote values we're going to use soon in the destination to registers.
+					 * Note that this iterates nearest-use first, as we sorted
+					 * live lists by distance in computeLive.
+					 */
 					var live2: LiveInfo
 					for (_, live2 = range s.live[b.ID]) {
 						if (live2.dist >= unlikelyDistance) {
@@ -2107,10 +2219,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 						var vi = &s.values[vid]
 						var v = s.orig[vid]
 						if (phiArgs.Contains(vid)) {
-							// A phi argument needs its value in a regular register,
-							// as returned by compatRegs. Being in a fixed register
-							// (e.g. the zero register) or being easily
-							// rematerializeable isn't enough.
+							/**
+							 * A phi argument needs its value in a regular register,
+							 * as returned by compatRegs. Being in a fixed register
+							 * (e.g. the zero register) or being easily
+							 * rematerializeable isn't enough.
+							 */
 							if (!vi.Regs.Intersect(s.compatRegs(v.Type)).Empty()) {
 								continue
 							}
@@ -2119,14 +2233,16 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 								continue
 							}
 							if (vi.Rematerializeable && !costlyRemat(v)) {
-								// Most rematerializations are a single instruction,
-								// and spilling another value to make room is not
-								// worth it. Nor do we want to materialize the zero
-								// register into a different register when it is just
-								// the argument to a store. Multi-instruction
-								// constants are worth building once outside the loop
-								// if a register is free (m below excludes registers
-								// holding likely-used values).
+								/**
+								 * Most rematerializations are a single instruction,
+								 * and spilling another value to make room is not
+								 * worth it. Nor do we want to materialize the zero
+								 * register into a different register when it is just
+								 * the argument to a store. Multi-instruction
+								 * constants are worth building once outside the loop
+								 * if a register is free (m below excludes registers
+								 * holding likely-used values).
+								 */
 								continue
 							}
 						}
@@ -2140,9 +2256,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 							// To many likely-used values to give them all a register.
 							continue
 						}
-						// Used desired register if available.
-						// Migration note: break outerloop has no native spelling;
-						// a foundDesired flag breaks out of both loops instead.
+						/**
+						 * Used desired register if available.
+						 * Migration note: break outerloop has no native spelling;
+						 * a foundDesired flag breaks out of both loops instead.
+						 */
 						var foundDesired = false
 						var e: DesiredStateEntry
 						for (_, e = range desired.entries) {
@@ -2210,10 +2328,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				}
 			}
 		}
-		// If a value is live at the end of the block and
-		// isn't in a register, generate a use for the spill location.
-		// We need to remember this information so that
-		// the liveness analysis in stackalloc is correct.
+		/**
+		 * If a value is live at the end of the block and
+		 * isn't in a register, generate a use for the spill location.
+		 * We need to remember this information so that
+		 * the liveness analysis in stackalloc is correct.
+		 */
 		if (s.live != null) {
 			var e: LiveInfo
 			for (_, e = range s.live[b.ID]) {
@@ -2232,9 +2352,11 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				var spill = s.makeSpill(s.orig[e.ID], b)
 				s.spillLive[b.ID] = append(s.spillLive[b.ID], spill.ID)
 			}
-			// Clear any final uses.
-			// All that is left should be the pseudo-uses added for values which
-			// are live at the end of b.
+			/**
+			 * Clear any final uses.
+			 * All that is left should be the pseudo-uses added for values which
+			 * are live at the end of b.
+			 */
 			var e2: LiveInfo
 			for (_, e2 = range s.live[b.ID]) {
 				var u = s.values[e2.ID].Uses
@@ -2249,12 +2371,14 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 				s.freeUseRecords = u
 			}
 		}
-		// allocReg may have dropped registers from startRegsMask that
-		// aren't actually needed in startRegs. Synchronize back to
-		// startRegs.
-		//
-		// This must be done before placing spills, which will look at
-		// startRegs to decide if a block is a valid block for a spill.
+		/**
+		 * allocReg may have dropped registers from startRegsMask that
+		 * aren't actually needed in startRegs. Synchronize back to
+		 * startRegs.
+		 *
+		 * This must be done before placing spills, which will look at
+		 * startRegs to decide if a block is a valid block for a spill.
+		 */
 		var c = countRegs(s.startRegsMask)
 		if (c != len(s.startRegs[b.ID])) {
 			var regs = make([]StartReg, 0, c)
@@ -2275,10 +2399,12 @@ func (s: *RegAllocState) regalloc(f: *ssa.Func) {
 	var stacklive = stackalloc(s.f, s.spillLive)
 	// Fix up all merge edges.
 	s.shuffle(stacklive)
-	// Erase any copies or restores that we never used. Also, an unused value
-	// might be the only use of a different value, so continue erasing until
-	// we reach a fixed point.
-	// TODO: just use deadcode pass?
+	/**
+	 * Erase any copies or restores that we never used. Also, an unused value
+	 * might be the only use of a different value, so continue erasing until
+	 * we reach a fixed point.
+	 * TODO: just use deadcode pass?
+	 */
 	for () {
 		var progress = false
 		var b: *ssa.Block
@@ -2337,10 +2463,12 @@ func (s: *RegAllocState) placeSpills() {
 			continue
 		}
 		var v = s.orig[i]
-		// Walk down the dominator tree looking for a good place to
-		// put the spill of v.  At the start "best" is the best place
-		// we have found so far.
-		// TODO: find a way to make this O(1) without arbitrary cutoffs.
+		/**
+		 * Walk down the dominator tree looking for a good place to
+		 * put the spill of v.  At the start "best" is the best place
+		 * we have found so far.
+		 * TODO: find a way to make this O(1) without arbitrary cutoffs.
+		 */
 		if (v == null) {
 			panic(fmt.Errorf("nil v, s.orig[%d], vi = %v, spill = %s", i, vi, spill.LongString()))
 		}
@@ -2499,37 +2627,39 @@ func (s: *RegAllocState) shuffle(stacklive: [][]ssa.ID) {
 // reestablishSSA reestablishes strict SSA form after we shuffle the
 // values to end up in the right registers.
 func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
-	// shuffle() fixes up the merge nodes, but it may introduce non-strict
-	// SSA.
-	// For example, if we have:
-	//
-	//             b1: x = ... : AX
-	//                 x2 = StoreReg x
-	//                 ... AX gets reused for something else ...
-	//                 if ... goto b3 else b4
-	//
-	//   b3: x3 = LoadReg x2 : BX       b4: x4 = LoadReg x2 : CX
-	//       ... use x3 ...                 ... use x4 ...
-	//
-	//             b2: ... use x3 ...
-	//
-	// If b3 is the primary predecessor of b2, then we use x3 in b2 and
-	// shuffle adds a x4:CX->BX copy at the end of b4.
-	// But the definition of x3 doesn't dominate b2.
-	//
-	// This function reestablishes strict SSA by collecting cached values that
-	// have the same location and represent the same pre-regalloc value.
-	// If multiple cached values exist for a value, we search from the uses
-	// up the dom tree until we find the dominating cached value, inserting phis
-	// when we hit a block in the dominance frontier.
-	//
-	// This roughly follows the traditional SSA construction algorithm, except
-	// we start from renaming, and then insert phi nodes as needed.
-	//
-	// In SSA literature, values with multiple definitions are termed variables,
-	// but here, the multiple definitions are all the same <value,register>
-	// pair, the only difference between them is which program point they are
-	// loaded from. We've opted for homedValue here to reduce confusion.
+	/**
+	 * shuffle() fixes up the merge nodes, but it may introduce non-strict
+	 * SSA.
+	 * For example, if we have:
+	 *
+	 *             b1: x = ... : AX
+	 *                 x2 = StoreReg x
+	 *                 ... AX gets reused for something else ...
+	 *                 if ... goto b3 else b4
+	 *
+	 *   b3: x3 = LoadReg x2 : BX       b4: x4 = LoadReg x2 : CX
+	 *       ... use x3 ...                 ... use x4 ...
+	 *
+	 *             b2: ... use x3 ...
+	 *
+	 * If b3 is the primary predecessor of b2, then we use x3 in b2 and
+	 * shuffle adds a x4:CX->BX copy at the end of b4.
+	 * But the definition of x3 doesn't dominate b2.
+	 *
+	 * This function reestablishes strict SSA by collecting cached values that
+	 * have the same location and represent the same pre-regalloc value.
+	 * If multiple cached values exist for a value, we search from the uses
+	 * up the dom tree until we find the dominating cached value, inserting phis
+	 * when we hit a block in the dominance frontier.
+	 *
+	 * This roughly follows the traditional SSA construction algorithm, except
+	 * we start from renaming, and then insert phi nodes as needed.
+	 *
+	 * In SSA literature, values with multiple definitions are termed variables,
+	 * but here, the multiple definitions are all the same <value,register>
+	 * pair, the only difference between them is which program point they are
+	 * loaded from. We've opted for homedValue here to reduce confusion.
+	 */
 	var f = e.s.f
 	if (f.Pass.Debug > ssa.RegDebug) {
 		fmt.Printf("pre-reestablish %s\n", f.Name)
@@ -2558,15 +2688,17 @@ func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
 	// getHomed looks up which homedValue is applicable for an argument, found
 	// in either a value or in a blocks control.
 	var getHomed = func(b: *ssa.Block, v: *ssa.Value, arg: *ssa.Value): *HomedValue {
-		// During the linear scan and shuffle, we always update any
-		// arguments according to our current view of the register
-		// state. This means that if we are referring to a value from
-		// within our own block, we know that it is valid.
-		//
-		// The one exception to this is phi nodes.
-		// Phis can refer to other phi nodes and themselves
-		// but we need to search the predecessors dominator
-		// tree ancestors to find the right value
+		/**
+		 * During the linear scan and shuffle, we always update any
+		 * arguments according to our current view of the register
+		 * state. This means that if we are referring to a value from
+		 * within our own block, we know that it is valid.
+		 *
+		 * The one exception to this is phi nodes.
+		 * Phis can refer to other phi nodes and themselves
+		 * but we need to search the predecessors dominator
+		 * tree ancestors to find the right value
+		 */
 		if ( b == arg.Block && (v == null || v.Op != ssaop.OpPhi)) {
 			return null
 		}
@@ -2605,15 +2737,19 @@ func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
 			homed.uses = append(homed.uses, UseSpec{b, i})
 		}
 	}
-	// downwardDef is the downward exposed value for a given block.
-	// Because we do this operation one homed value at a time,
-	// there is only ever one per block
+	/**
+	 * downwardDef is the downward exposed value for a given block.
+	 * Because we do this operation one homed value at a time,
+	 * there is only ever one per block
+	 */
 	var downwardDef = f.Cache.AllocSparseMapValue(f.NumBlocks())
 	defer f.Cache.FreeSparseMapValue(downwardDef)
-	// topDef is the definition that is available within a block.
-	// Because the previous passes make sure that intra-block
-	// references are valid, this will only contain a value
-	// if we break this assumption by inserting a phi value.
+	/**
+	 * topDef is the definition that is available within a block.
+	 * Because the previous passes make sure that intra-block
+	 * references are valid, this will only contain a value
+	 * if we break this assumption by inserting a phi value.
+	 */
 	var topDef = f.Cache.AllocSparseMapValue(f.NumBlocks())
 	defer f.Cache.FreeSparseMapValue(topDef)
 	var varDF = f.NewSparseSet(f.NumBlocks())
@@ -2621,10 +2757,12 @@ func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
 	var sdom = f.Sdom()
 	var homed: *HomedValue
 	for (_, homed = range homedVals) {
-		// so far, we've collected all downward exposed definitions and matched
-		// them with any uses. We might find that they are actually dead (no uses), or
-		// that only one downward exposed definition exists. In that case, we
-		// can skip renaming.
+		/**
+		 * so far, we've collected all downward exposed definitions and matched
+		 * them with any uses. We might find that they are actually dead (no uses), or
+		 * that only one downward exposed definition exists. In that case, we
+		 * can skip renaming.
+		 */
 		if ((len(homed.defs) == 1 && !homed.forceRename) || len(homed.uses) == 0) {
 			continue
 		}
@@ -2702,10 +2840,12 @@ func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
 						fmt.Printf("inserting phi v%d in b%d for %v use\n", phi.ID, search.ID, use)
 					}
 					var args = make([]*ssa.Value, len(search.Preds))
-					// These args will be set into their actual referents
-					// when we process the phi. For now, we just need
-					// them to point somewhere to make the v.Use update not
-					// segfault.
+					/**
+					 * These args will be set into their actual referents
+					 * when we process the phi. For now, we just need
+					 * them to point somewhere to make the v.Use update not
+					 * segfault.
+					 */
 					var i: int
 					for (i = range args) {
 						args[i] = phi
@@ -2734,9 +2874,11 @@ func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
 			use.replace(ddef)
 		}
 	}
-	// Put phis back at the start of the block.
-	// Instead of keeping track of which phis we inserted,
-	// just check if the last value of a block is a phi.
+	/**
+	 * Put phis back at the start of the block.
+	 * Instead of keeping track of which phis we inserted,
+	 * just check if the last value of a block is a phi.
+	 */
 	var b4: *ssa.Block
 	for (_, b4 = range f.Blocks) {
 		if (len(b4.Values) == 0) {
@@ -2758,11 +2900,13 @@ func (e: *EdgeState) reestablishSSA(exposedDownwards: []ContentRecord) {
 	}
 }
 
-// commonMergeBlock returns the singular dominance frontier block for simple
-// cases. This avoids running the full dominance frontier algorithm over the CFG
-// when re-establishing SSA form. These simple cases are quite common at write
-// barriers and when paired with large map initialization, can bloat the runtime
-// of re-establish (see https://github.com/TheKingDevs/gecko/issue/81663 )
+/**
+ * commonMergeBlock returns the singular dominance frontier block for simple
+ * cases. This avoids running the full dominance frontier algorithm over the CFG
+ * when re-establishing SSA form. These simple cases are quite common at write
+ * barriers and when paired with large map initialization, can bloat the runtime
+ * of re-establish (see https://github.com/TheKingDevs/gecko/issue/81663 )
+ */
 func commonMergeBlock(sdom: ssa.SparseTree, uses: []UseSpec, defs: []*ssa.Value): *ssa.Block {
 	if (len(uses) != 1) {
 		return null
@@ -2790,11 +2934,13 @@ func commonMergeBlock(sdom: ssa.SparseTree, uses: []UseSpec, defs: []*ssa.Value)
 	return null
 }
 
-// useSpec represents a use of a value. We represent it this way so that the
-// other parts of the reestablish algorithm doesn't have to care about whether
-// it is inside a block control or a value.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported useSpec type, as before the migration.
+/**
+ * useSpec represents a use of a value. We represent it this way so that the
+ * other parts of the reestablish algorithm doesn't have to care about whether
+ * it is inside a block control or a value.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported useSpec type, as before the migration.
+ */
 interface UseSpec {
 	x: any // Either *Block or *Value
 	index: int // Either index into (*Block).Controls or (*Value).Args
@@ -2925,11 +3071,13 @@ interface EdgeState {
 	destinations: []DstRecord
 	extra: []DstRecord
 
-	// exposedDownward is the set of values which are live beyond their basic
-	// block. During shuffle, we collect these to reestablish strict SSA form
-	// later. Shuffling can cause a value that was exposed downward from a block
-	// to die in that block instead. When this happens, we set the "final" field
-	// in the contentRecord to false.
+	/**
+	 * exposedDownward is the set of values which are live beyond their basic
+	 * block. During shuffle, we collect these to reestablish strict SSA form
+	 * later. Shuffling can cause a value that was exposed downward from a block
+	 * to die in that block instead. When this happens, we set the "final" field
+	 * in the contentRecord to false.
+	 */
 	exposedDownward: map[*ssa.Value]ContentRecord
 
 	usedRegs: ssaop.RegMask // registers currently holding something
@@ -2980,14 +3128,16 @@ func (e: *EdgeState) setup(idx: int, srcReg: []EndReg, dstReg: []StartReg, stack
 		var v = e.s.orig[spillID]
 		var spill = e.s.values[v.ID].Spill
 		if (!e.s.sdom.IsAncestorEq(spill.Block, e.p)) {
-			// Spills were placed that only dominate the uses found
-			// during the first regalloc pass. The edge fixup code
-			// can't use a spill location if the spill doesn't dominate
-			// the edge.
-			// We are guaranteed that if the spill doesn't dominate this edge,
-			// then the value is available in a register (because we called
-			// makeSpill for every value not in a register at the start
-			// of an edge).
+			/**
+			 * Spills were placed that only dominate the uses found
+			 * during the first regalloc pass. The edge fixup code
+			 * can't use a spill location if the spill doesn't dominate
+			 * the edge.
+			 * We are guaranteed that if the spill doesn't dominate this edge,
+			 * then the value is available in a register (because we called
+			 * makeSpill for every value not in a register at the start
+			 * of an edge).
+			 */
 			continue
 		}
 		e.set(e.s.f.GetHome(spillID), v.ID, spill, false, src.NoXPos) // don't care the position of the source
@@ -3049,26 +3199,28 @@ func (e: *EdgeState) process() {
 			e.extra = e.extra[:0]
 			continue
 		}
-		// We made no progress. That means that any
-		// remaining unsatisfied moves are in simple cycles.
-		// For example, A -> B -> C -> D -> A.
-		//   A ----> B
-		//   ^       |
-		//   |       |
-		//   |       v
-		//   D <---- C
-		// To break the cycle, we pick an unused register, say R,
-		// and put a copy of B there.
-		//   A ----> B
-		//   ^       |
-		//   |       |
-		//   |       v
-		//   D <---- C <---- R=copyofB
-		// When we resume the outer loop, the A->B move can now proceed,
-		// and eventually the whole cycle completes.
-		// Copy any cycle location to a temp register. This duplicates
-		// one of the cycle entries, allowing the just duplicated value
-		// to be overwritten and the cycle to proceed.
+		/**
+		 * We made no progress. That means that any
+		 * remaining unsatisfied moves are in simple cycles.
+		 * For example, A -> B -> C -> D -> A.
+		 *   A ----> B
+		 *   ^       |
+		 *   |       |
+		 *   |       v
+		 *   D <---- C
+		 * To break the cycle, we pick an unused register, say R,
+		 * and put a copy of B there.
+		 *   A ----> B
+		 *   ^       |
+		 *   |       |
+		 *   |       v
+		 *   D <---- C <---- R=copyofB
+		 * When we resume the outer loop, the A->B move can now proceed,
+		 * and eventually the whole cycle completes.
+		 * Copy any cycle location to a temp register. This duplicates
+		 * one of the cycle entries, allowing the just duplicated value
+		 * to be overwritten and the cycle to proceed.
+		 */
 		var d2 = dsts[0]
 		var loc = d2.loc
 		var vid = e.contents[loc].vid
@@ -3151,16 +3303,18 @@ func (e: *EdgeState) processDest(loc: ssa.Location, vid: ssa.ID, splice: **ssa.V
 		}
 	}
 	var _, dstReg = loc.(*ssabase.Register)
-	// Pre-clobber destination. This avoids the
-	// following situation:
-	//   - v is currently held in R0 and stacktmp0.
-	//   - We want to copy stacktmp1 to stacktmp0.
-	//   - We choose R0 as the temporary register.
-	// During the copy, both R0 and stacktmp0 are
-	// clobbered, losing both copies of v. Oops!
-	// Erasing the destination early means R0 will not
-	// be chosen as the temp register, as it will then
-	// be the last copy of v.
+	/**
+	 * Pre-clobber destination. This avoids the
+	 * following situation:
+	 *   - v is currently held in R0 and stacktmp0.
+	 *   - We want to copy stacktmp1 to stacktmp0.
+	 *   - We choose R0 as the temporary register.
+	 * During the copy, both R0 and stacktmp0 are
+	 * clobbered, losing both copies of v. Oops!
+	 * Erasing the destination early means R0 will not
+	 * be chosen as the temp register, as it will then
+	 * be the last copy of v.
+	 */
 	e.erase(loc)
 	var x: *ssa.Value
 	if (c == null || e.s.values[vid].Rematerializeable) {
@@ -3168,10 +3322,12 @@ func (e: *EdgeState) processDest(loc: ssa.Location, vid: ssa.ID, splice: **ssa.V
 			e.s.f.Fatalf("can't find source for %s->%s: %s\n", e.p, e.b, v.LongString())
 		}
 		if (dstReg) {
-			// We want to rematerialize v into a register that is incompatible with v's op's register mask.
-			// Instead of setting the wrong register for the rematerialized v, we should find the right register
-			// for it and emit an additional copy to move to the desired register.
-			// For #70451.
+			/**
+			 * We want to rematerialize v into a register that is incompatible with v's op's register mask.
+			 * Instead of setting the wrong register for the rematerialized v, we should find the right register
+			 * for it and emit an additional copy to move to the desired register.
+			 * For #70451.
+			 */
 			if (!e.s.regspec(v).Outputs[0].Regs.HasReg(ssaop.Register(loc.(*ssabase.Register).Num))) {
 				var _, srcReg = src.(*ssabase.Register)
 				if (srcReg) {
@@ -3198,9 +3354,11 @@ func (e: *EdgeState) processDest(loc: ssa.Location, vid: ssa.ID, splice: **ssa.V
 			e.erase(r)
 			x = v.CopyIntoWithXPos(e.p, pos)
 			e.set(r, vid, x, false, pos)
-			// Make sure we spill with the size of the slot, not the
-			// size of x (which might be wider due to our dropping
-			// of narrowing conversions).
+			/**
+			 * Make sure we spill with the size of the slot, not the
+			 * size of x (which might be wider due to our dropping
+			 * of narrowing conversions).
+			 */
 			x = e.p.NewValue1(pos, ssaop.OpStoreReg, loc.(ssa.LocalSlot).Type, x)
 		}
 	} else {
@@ -3292,13 +3450,17 @@ func (e: *EdgeState) erase(loc: ssa.Location) {
 	}
 	var vid = cr.vid
 	if (cr.final) {
-		// Add a destination to move this value back into place.
-		// Make sure it gets added to the tail of the destination queue
-		// so we make progress on other moves first.
+		/**
+		 * Add a destination to move this value back into place.
+		 * Make sure it gets added to the tail of the destination queue
+		 * so we make progress on other moves first.
+		 */
 		e.extra = append(e.extra, DstRecord{loc, cr.vid, null, cr.pos})
-		// if a cached value is defined within a block
-		// and it then goes dead before exiting it, it is no
-		// longer downward exposed. Mark this fact.
+		/**
+		 * if a cached value is defined within a block
+		 * and it then goes dead before exiting it, it is no
+		 * longer downward exposed. Mark this fact.
+		 */
 		if (cr.c.Block == e.p) {
 			var ed = cr
 			ed.final = false
@@ -3341,11 +3503,13 @@ func (e: *EdgeState) erase(loc: ssa.Location) {
 func (e: *EdgeState) findRegFor(typ: *types.Type): ssa.Location {
 	// Which registers are possibilities.
 	var m = e.s.compatRegs(typ)
-	// Pick a register. In priority order:
-	// 1) an unused register
-	// 2) a non-unique register not holding a final value
-	// 3) a non-unique register
-	// 4) a register holding a rematerializeable value
+	/**
+	 * Pick a register. In priority order:
+	 * 1) an unused register
+	 * 2) a non-unique register not holding a final value
+	 * 3) a non-unique register
+	 * 4) a register holding a rematerializeable value
+	 */
 	var x = m.Minus(e.usedRegs)
 	if (!x.Empty()) {
 		return &e.s.registers[e.s.pickReg(x)]
@@ -3381,9 +3545,11 @@ func (e: *EdgeState) findRegFor(typ: *types.Type): ssa.Location {
 						fmt.Printf("  SPILL %s->%s %s\n", r, t, x.LongString())
 					}
 				}
-				// r will now be overwritten by the caller. At some point
-				// later, the newly saved value will be moved back to its
-				// final destination in processDest.
+				/**
+				 * r will now be overwritten by the caller. At some point
+				 * later, the newly saved value will be moved back to its
+				 * final destination in processDest.
+				 */
 				return r
 			}
 		}
@@ -3409,9 +3575,11 @@ interface LiveInfo {
 	pos: src.XPos // source position of next use
 }
 
-// computeLive computes a map from block ID to a list of value IDs live at the end
-// of that block. Together with the value ID is a count of how many instructions
-// to the next use of that value. The resulting map is stored in s.live.
+/**
+ * computeLive computes a map from block ID to a list of value IDs live at the end
+ * of that block. Together with the value ID is a count of how many instructions
+ * to the next use of that value. The resulting map is stored in s.live.
+ */
 func (s: *RegAllocState) computeLive() {
 	var f = s.f
 	// single block functions do not have variables that are live across
@@ -3429,20 +3597,22 @@ func (s: *RegAllocState) computeLive() {
 	var t = f.NewSparseMapPos(f.NumValues())
 	defer f.RetSparseMapPos(t)
 	s.loopnest.ComputeUnavoidableCalls()
-	// Liveness analysis.
-	// This is an adapted version of the algorithm described in chapter 2.4.2
-	// of Fabrice Rastello's On Sparse Intermediate Representations.
-	//   https://web.archive.org/web/20240417212122if_/https://inria.hal.science/hal-00761555/file/habilitation.pdf#section.50
-	//
-	// For our implementation, we fall back to a traditional iterative algorithm when we encounter
-	// Irreducible CFGs. They are very uncommon in Go code because they need to be constructed with
-	// gotos and our current loopnest definition does not compute all the information that
-	// we'd need to compute the loop ancestors for that step of the algorithm.
-	//
-	// Additionally, instead of only considering non-loop successors in the initial DFS phase,
-	// we compute the liveout as the union of all successors. This larger liveout set is a subset
-	// of the final liveout for the block and adding this information in the DFS phase means that
-	// we get slightly more accurate distance information.
+	/**
+	 * Liveness analysis.
+	 * This is an adapted version of the algorithm described in chapter 2.4.2
+	 * of Fabrice Rastello's On Sparse Intermediate Representations.
+	 *   https://web.archive.org/web/20240417212122if_/https://inria.hal.science/hal-00761555/file/habilitation.pdf#section.50
+	 *
+	 * For our implementation, we fall back to a traditional iterative algorithm when we encounter
+	 * Irreducible CFGs. They are very uncommon in Go code because they need to be constructed with
+	 * gotos and our current loopnest definition does not compute all the information that
+	 * we'd need to compute the loop ancestors for that step of the algorithm.
+	 *
+	 * Additionally, instead of only considering non-loop successors in the initial DFS phase,
+	 * we compute the liveout as the union of all successors. This larger liveout set is a subset
+	 * of the final liveout for the block and adding this information in the DFS phase means that
+	 * we get slightly more accurate distance information.
+	 */
 	var loopLiveIn: map[*ssa.Loop][]LiveInfo
 	var numCalls: []int32
 	if (len(s.loopnest.Loops) > 0 && !s.loopnest.HasIrreducible) {
@@ -3516,9 +3686,11 @@ func (s: *RegAllocState) computeLive() {
 							rematIDs = append(rematIDs, vid)
 						}
 					}
-					// We don't spill rematerializeable values, and assuming they
-					// are live across a call would only force shuffle to add some
-					// (dead) constant rematerialization. Remove them.
+					/**
+					 * We don't spill rematerializeable values, and assuming they
+					 * are live across a call would only force shuffle to add some
+					 * (dead) constant rematerialization. Remove them.
+					 */
 					var r: ssa.ID
 					for (_, r = range rematIDs) {
 						live.Remove(r)
@@ -3593,10 +3765,12 @@ func (s: *RegAllocState) computeLive() {
 		s.computeDesired()
 		return
 	}
-	// Walk the loopnest from outer to inner, adding
-	// all live-in values from their parent. Instead of
-	// a recursive algorithm, iterate in depth order.
-	// TODO(dmo): can we permute the loopnest? can we avoid this copy?
+	/**
+	 * Walk the loopnest from outer to inner, adding
+	 * all live-in values from their parent. Instead of
+	 * a recursive algorithm, iterate in depth order.
+	 * TODO(dmo): can we permute the loopnest? can we avoid this copy?
+	 */
 	var loops = slices.Clone(s.loopnest.Loops)
 	slices.SortFunc(loops, func(a: *ssa.Loop, b: *ssa.Loop): int {
 		return cmp.Compare(a.Depth, b.Depth)
@@ -3626,13 +3800,17 @@ func (s: *RegAllocState) computeLive() {
 			loopLiveIn[loop] = updateLive(loopset, livein)
 		}
 	}
-	// unknownDistance is a sentinel value for when we know a variable
-	// is live at any given block, but we do not yet know how far until it's next
-	// use. The distance will be computed later.
+	/**
+	 * unknownDistance is a sentinel value for when we know a variable
+	 * is live at any given block, but we do not yet know how far until it's next
+	 * use. The distance will be computed later.
+	 */
 	const unknownDistance = -1
-	// add live-in values of the loop headers to their children.
-	// This includes the loop headers themselves, since they can have values
-	// that die in the middle of the block and aren't live-out
+	/**
+	 * add live-in values of the loop headers to their children.
+	 * This includes the loop headers themselves, since they can have values
+	 * that die in the middle of the block and aren't live-out
+	 */
 	var b: *ssa.Block
 	for (_, b = range po) {
 		var loop = s.loopnest.B2L[b.ID]
@@ -3660,10 +3838,12 @@ func (s: *RegAllocState) computeLive() {
 	if (f.Pass.Debug > ssa.RegDebug) {
 		s.debugPrintLive("after live loop prop", f, s.live, s.desired)
 	}
-	// Filling in liveness from loops leaves some blocks with no distance information
-	// Run over them and fill in the information from their successors.
-	// To stabilize faster, we quit when no block has missing values and we only
-	// look at blocks that still have missing values in subsequent iterations
+	/**
+	 * Filling in liveness from loops leaves some blocks with no distance information
+	 * Run over them and fill in the information from their successors.
+	 * To stabilize faster, we quit when no block has missing values and we only
+	 * look at blocks that still have missing values in subsequent iterations
+	 */
 	var unfinishedBlocks = f.Cache.AllocBlockSlice(len(po))
 	defer f.Cache.FreeBlockSlice(unfinishedBlocks)
 	copy(unfinishedBlocks, po)
@@ -3736,9 +3916,11 @@ func (s: *RegAllocState) computeLive() {
 	}
 }
 
-// computeDesired computes the desired register information at the end of each block.
-// It is essentially a liveness analysis on machine registers instead of SSA values
-// The desired register information is stored in s.desired.
+/**
+ * computeDesired computes the desired register information at the end of each block.
+ * It is essentially a liveness analysis on machine registers instead of SSA values
+ * The desired register information is stored in s.desired.
+ */
 func (s: *RegAllocState) computeDesired() {
 	// TODO: Can we speed this up using the liveness information we have already
 	// from computeLive?
@@ -3788,11 +3970,13 @@ func (s: *RegAllocState) computeDesired() {
 				}
 				// Set desired register of input 0 if this is a 2-operand instruction.
 				if (ssaop.OpcodeTable[v.Op].ResultInArg0 || v.Op == ssaop.OpAMD64ADDQconst || v.Op == ssaop.OpAMD64ADDLconst || v.Op == ssaop.OpSelect0) {
-					// ADDQconst is added here because we want to treat it as resultInArg0 for
-					// the purposes of desired registers, even though it is not an absolute requirement.
-					// This is because we'd rather implement it as ADDQ instead of LEAQ.
-					// Same for ADDLconst
-					// Select0 is added here to propagate the desired register to the tuple-generating instruction.
+					/**
+					 * ADDQconst is added here because we want to treat it as resultInArg0 for
+					 * the purposes of desired registers, even though it is not an absolute requirement.
+					 * This is because we'd rather implement it as ADDQ instead of LEAQ.
+					 * Same for ADDLconst
+					 * Select0 is added here to propagate the desired register to the tuple-generating instruction.
+					 */
 					if (ssaop.OpcodeTable[v.Op].Commutative) {
 						desired.addList(v.Args[1].ID, prefs)
 					}
@@ -3852,9 +4036,11 @@ func updateLive(t: *ssa.SparseMapPos, live: []LiveInfo): []LiveInfo {
 	return live
 }
 
-// branchDistance calculates the distance between a block and a
-// successor in pseudo-instructions. This is used to indicate
-// likeliness
+/**
+ * branchDistance calculates the distance between a block and a
+ * successor in pseudo-instructions. This is used to indicate
+ * likeliness
+ */
 func branchDistance(b: *ssa.Block, s: *ssa.Block): int32 {
 	if (len(b.Succs) == 2) {
 		if (b.Succs[0].B == s && b.Likely == ssa.BranchLikely ||
@@ -3915,17 +4101,21 @@ func (s: *RegAllocState) debugPrintLiveBlock(b: *ssa.Block, live: []LiveInfo, de
 	fmt.Println()
 }
 
-// A desiredState represents desired register assignments.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported desiredState type, as before the migration.
+/**
+ * A desiredState represents desired register assignments.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported desiredState type, as before the migration.
+ */
 interface DesiredState {
 	// Desired assignments will be small, so we just use a list
 	// of valueID+registers entries.
 	entries: []DesiredStateEntry
-	// Registers that other values want to be in.  This value will
-	// contain at least the union of the regs fields of entries, but
-	// may contain additional entries for values that were once in
-	// this data structure but are no longer.
+	/**
+	 * Registers that other values want to be in.  This value will
+	 * contain at least the union of the regs fields of entries, but
+	 * may contain additional entries for values that were once in
+	 * this data structure but are no longer.
+	 */
 	avoid: ssaop.RegMask
 }
 
@@ -3934,11 +4124,13 @@ interface DesiredState {
 interface DesiredStateEntry {
 	// (pre-regalloc) value
 	ID: ssa.ID
-	// Registers it would like to be in, in priority order.
-	// Unused slots are filled with noRegister.
-	// For opcodes that return tuples, we track desired registers only
-	// for the first element of the tuple (see desiredSecondReg for
-	// tracking the desired register for second part of a tuple).
+	/**
+	 * Registers it would like to be in, in priority order.
+	 * Unused slots are filled with noRegister.
+	 * For opcodes that return tuples, we track desired registers only
+	 * for the first element of the tuple (see desiredSecondReg for
+	 * tracking the desired register for second part of a tuple).
+	 */
 	regs: [4]ssaop.Register
 }
 

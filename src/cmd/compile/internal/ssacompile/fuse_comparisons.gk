@@ -7,56 +7,64 @@ import ssa from "cmd/compile/internal/ssa"
 import block from "cmd/compile/internal/ssa/block"
 import ssaop from "cmd/compile/internal/ssa/ssaop"
 
-// fuseIntInRange transforms integer range checks to remove the short-circuit operator. For example,
-// it would convert `if 1 <= x && x < 5 { ... }` into `if (1 <= x) & (x < 5) { ... }`. Rewrite rules
-// can then optimize these into unsigned range checks, `if unsigned(x-1) < 4 { ... }` in this case.
+/**
+ * fuseIntInRange transforms integer range checks to remove the short-circuit operator. For example,
+ * it would convert `if 1 <= x && x < 5 { ... }` into `if (1 <= x) & (x < 5) { ... }`. Rewrite rules
+ * can then optimize these into unsigned range checks, `if unsigned(x-1) < 4 { ... }` in this case.
+ */
 func fuseIntInRange(b: *ssa.Block): boolean {
 	return fuseComparisons(b, canOptIntInRange)
 }
 
-// fuseNanCheck replaces the short-circuit operators between NaN checks and comparisons with
-// constants. For example, it would transform `if x != x || x > 1.0 { ... }` into
-// `if (x != x) | (x > 1.0) { ... }`. Rewrite rules can then merge the NaN check with the comparison,
-// in this case generating `if !(x <= 1.0) { ... }`.
+/**
+ * fuseNanCheck replaces the short-circuit operators between NaN checks and comparisons with
+ * constants. For example, it would transform `if x != x || x > 1.0 { ... }` into
+ * `if (x != x) | (x > 1.0) { ... }`. Rewrite rules can then merge the NaN check with the comparison,
+ * in this case generating `if !(x <= 1.0) { ... }`.
+ */
 func fuseNanCheck(b: *ssa.Block): boolean {
 	return fuseComparisons(b, canOptNanCheck)
 }
 
-// fuseSingleBitDifference replaces the short-circuit operators between equality checks with
-// constants that only differ by a single bit. For example, it would convert
-// `if x == 4 || x == 6 { ... }` into `if (x == 4) | (x == 6) { ... }`. Rewrite rules can
-// then optimize these using a bitwise operation, in this case generating `if x|2 == 6 { ... }`.
+/**
+ * fuseSingleBitDifference replaces the short-circuit operators between equality checks with
+ * constants that only differ by a single bit. For example, it would convert
+ * `if x == 4 || x == 6 { ... }` into `if (x == 4) | (x == 6) { ... }`. Rewrite rules can
+ * then optimize these using a bitwise operation, in this case generating `if x|2 == 6 { ... }`.
+ */
 func fuseSingleBitDifference(b: *ssa.Block): boolean {
 	return fuseComparisons(b, canOptSingleBitDifference)
 }
 
-// fuseComparisons looks for control graphs that match this pattern:
-//
-//	p - predecessor
-//	|\
-//	| b - block
-//	|/ \
-//	s0 s1 - successors
-//
-// This pattern is typical for if statements such as `if x || y { ... }` and `if x && y { ... }`.
-//
-// If canOptControls returns true when passed the control values for p and b then fuseComparisons
-// will try to convert p into a plain block with only one successor (b) and modify b's control
-// value to include p's control value (effectively causing b to be speculatively executed).
-//
-// This transformation results in a control graph that will now look like this:
-//
-//	p
-//	 \
-//	  b
-//	 / \
-//	s0 s1
-//
-// Later passes will then fuse p and b.
-//
-// In other words `if x || y { ... }` will become `if x | y { ... }` and `if x && y { ... }` will
-// become `if x & y { ... }`. This is a useful transformation because we can then use rewrite
-// rules to optimize `x | y` and `x & y`.
+/**
+ * fuseComparisons looks for control graphs that match this pattern:
+ *
+ *	p - predecessor
+ *	|\
+ *	| b - block
+ *	|/ \
+ *	s0 s1 - successors
+ *
+ * This pattern is typical for if statements such as `if x || y { ... }` and `if x && y { ... }`.
+ *
+ * If canOptControls returns true when passed the control values for p and b then fuseComparisons
+ * will try to convert p into a plain block with only one successor (b) and modify b's control
+ * value to include p's control value (effectively causing b to be speculatively executed).
+ *
+ * This transformation results in a control graph that will now look like this:
+ *
+ *	p
+ *	 \
+ *	  b
+ *	 / \
+ *	s0 s1
+ *
+ * Later passes will then fuse p and b.
+ *
+ * In other words `if x || y { ... }` will become `if x | y { ... }` and `if x && y { ... }` will
+ * become `if x & y { ... }`. This is a useful transformation because we can then use rewrite
+ * rules to optimize `x | y` and `x & y`.
+ */
 func fuseComparisons(b: *ssa.Block, canOptControls: func(a: *ssa.Value, b: *ssa.Value, op: ssaop.Op): boolean): boolean {
 	if (len(b.Preds) != 1) {
 		return false
@@ -86,18 +94,22 @@ func fuseComparisons(b: *ssa.Block, canOptControls: func(a: *ssa.Value, b: *ssa.
 		if (!canOptControls(bc, pc, op)) {
 			return false
 		}
-		// TODO(mundaym): should we also check the cost of executing b?
-		// Currently we might speculatively execute b even if b contains
-		// a lot of instructions. We could just check that len(b.Values)
-		// is lower than a fixed amount. Bear in mind however that the
-		// other optimization passes might yet reduce the cost of b
-		// significantly so we shouldn't be overly conservative.
+		/**
+		 * TODO(mundaym): should we also check the cost of executing b?
+		 * Currently we might speculatively execute b even if b contains
+		 * a lot of instructions. We could just check that len(b.Values)
+		 * is lower than a fixed amount. Bear in mind however that the
+		 * other optimization passes might yet reduce the cost of b
+		 * significantly so we shouldn't be overly conservative.
+		 */
 		if (!canSpeculativelyExecute(b)) {
 			return false
 		}
-		// if the destination block has any phis that are differentiated between
-		// the edge being removed and the other edge, removing it will change
-		// the behavior of the program
+		/**
+		 * if the destination block has any phis that are differentiated between
+		 * the edge being removed and the other edge, removing it will change
+		 * the behavior of the program
+		 */
 		if (hasDifferentiatedPhi(p.Succs[i], b.Succs[i])) {
 			continue
 		}
@@ -164,9 +176,11 @@ func isSignedInequality(v: *ssa.Value): boolean {
 	return false
 }
 
-// isUnsignedInequality reports whether op represents the inequality < or ≤
-// in the unsigned domain, including "x != 0", which is equivalent to the
-// unsigned "0 < x".
+/**
+ * isUnsignedInequality reports whether op represents the inequality < or ≤
+ * in the unsigned domain, including "x != 0", which is equivalent to the
+ * unsigned "0 < x".
+ */
 func isUnsignedInequality(v: *ssa.Value): boolean {
 	switch (v.Op) {
 	case ssaop.OpLess64U, ssaop.OpLess32U, ssaop.OpLess16U, ssaop.OpLess8U,
@@ -183,10 +197,12 @@ func isUnsignedInequality(v: *ssa.Value): boolean {
 }
 
 func canOptIntInRange(x: *ssa.Value, y: *ssa.Value, op: ssaop.Op): boolean {
-	// We need both inequalities to be either in the signed or unsigned domain.
-	// TODO(mundaym): it would also be good to merge when we have an Eq op that
-	// could be transformed into a Less/Leq. For example in the unsigned
-	// domain 'x == 0 || 3 < x' is equivalent to 'x <= 0 || 3 < x'
+	/**
+	 * We need both inequalities to be either in the signed or unsigned domain.
+	 * TODO(mundaym): it would also be good to merge when we have an Eq op that
+	 * could be transformed into a Less/Leq. For example in the unsigned
+	 * domain 'x == 0 || 3 < x' is equivalent to 'x <= 0 || 3 < x'
+	 */
 	var inequalityChecks = [...]func(a: *ssa.Value): boolean{
 		isSignedInequality,
 		isUnsignedInequality,
@@ -212,15 +228,17 @@ func canOptIntInRange(x: *ssa.Value, y: *ssa.Value, op: ssaop.Op): boolean {
 	return false
 }
 
-// canOptNanCheck reports whether one of arguments is a NaN check and the other
-// is a comparison with a constant that can be combined together.
-//
-// Examples (c must be a constant):
-//
-//	v != v || v <  c => !(c <= v)
-//	v != v || v <= c => !(c <  v)
-//	v != v || c <  v => !(v <= c)
-//	v != v || c <= v => !(v <  c)
+/**
+ * canOptNanCheck reports whether one of arguments is a NaN check and the other
+ * is a comparison with a constant that can be combined together.
+ *
+ * Examples (c must be a constant):
+ *
+ *	v != v || v <  c => !(c <= v)
+ *	v != v || v <= c => !(c <  v)
+ *	v != v || c <  v => !(v <= c)
+ *	v != v || c <= v => !(v <  c)
+ */
 func canOptNanCheck(x: *ssa.Value, y: *ssa.Value, op: ssaop.Op): boolean {
 	if (op != ssaop.OpOrB) {
 		return false
@@ -275,12 +293,14 @@ func canOptNanCheck(x: *ssa.Value, y: *ssa.Value, op: ssaop.Op): boolean {
 	return false
 }
 
-// canOptSingleBitDifference returns true if x op y matches either:
-//
-//	v == c || v == d
-//	v != c && v != d
-//
-// Where c and d are constant values that differ by a single bit.
+/**
+ * canOptSingleBitDifference returns true if x op y matches either:
+ *
+ *	v == c || v == d
+ *	v != c && v != d
+ *
+ * Where c and d are constant values that differ by a single bit.
+ */
 func canOptSingleBitDifference(x: *ssa.Value, y: *ssa.Value, op: ssaop.Op): boolean {
 	if (x.Op != y.Op) {
 		return false

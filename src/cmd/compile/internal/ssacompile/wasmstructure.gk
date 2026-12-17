@@ -8,38 +8,42 @@ import slices from "slices"
 import ssa from "cmd/compile/internal/ssa"
 import block from "cmd/compile/internal/ssa/block"
 
-// wasmStructure is the last SSA pass for GOARCH=wasm with
-// GOWASM=stackswitch. It translates the function's control-flow graph into
-// Wasm structured control flow (block, loop, if, else, end, br, and br_if),
-// so that the code generator can emit it in place of the dispatch loop
-// (entryPointLoop, PC_B, and br_table) that cmd/internal/obj/wasm otherwise
-// builds from the jumps between blocks.
-//
-// It implements Norman Ramsey, "Beyond Relooper: Recursive Translation of
-// Unstructured Control Flow to Structured Control Flow" (ICFP 2022). It
-// walks the dominator tree, and it neither duplicates code nor adds
-// variables:
-//   - a block with a back edge into it (a loop header) is wrapped in a loop;
-//   - a block with two or more forward edges into it (a merge node) is placed
-//     after a Wasm block that encloses its immediate dominator's code, nested
-//     by reverse postorder number;
-//   - every other block is placed inline, at the branch from its only
-//     forward predecessor, which is its immediate dominator.
-//
-// The translation needs a reducible graph. Irreducible graphs (which only
-// goto can produce), unreachable blocks, and unsupported block kinds fall
-// back to the dispatch loop.
-//
-// Dropping the dispatch loop requires that functions be entered only at
-// the start, which GOWASM=stackswitch guarantees. The pass is optional, so
-// -N and -d=ssa/wasm_structure/off skip it and keep the dispatch loop.
+/**
+ * wasmStructure is the last SSA pass for GOARCH=wasm with
+ * GOWASM=stackswitch. It translates the function's control-flow graph into
+ * Wasm structured control flow (block, loop, if, else, end, br, and br_if),
+ * so that the code generator can emit it in place of the dispatch loop
+ * (entryPointLoop, PC_B, and br_table) that cmd/internal/obj/wasm otherwise
+ * builds from the jumps between blocks.
+ *
+ * It implements Norman Ramsey, "Beyond Relooper: Recursive Translation of
+ * Unstructured Control Flow to Structured Control Flow" (ICFP 2022). It
+ * walks the dominator tree, and it neither duplicates code nor adds
+ * variables:
+ *   - a block with a back edge into it (a loop header) is wrapped in a loop;
+ *   - a block with two or more forward edges into it (a merge node) is placed
+ *     after a Wasm block that encloses its immediate dominator's code, nested
+ *     by reverse postorder number;
+ *   - every other block is placed inline, at the branch from its only
+ *     forward predecessor, which is its immediate dominator.
+ *
+ * The translation needs a reducible graph. Irreducible graphs (which only
+ * goto can produce), unreachable blocks, and unsupported block kinds fall
+ * back to the dispatch loop.
+ *
+ * Dropping the dispatch loop requires that functions be entered only at
+ * the start, which GOWASM=stackswitch guarantees. The pass is optional, so
+ * -N and -d=ssa/wasm_structure/off skip it and keep the dispatch loop.
+ */
 func wasmStructure(f: *ssa.Func) {
 	if (f.Config.Arch != "wasm" || !buildcfg.GOWASM.StackSwitch) {
 		return
 	}
-	// TODO(#81963): once every function can be structured, make the pass
-	// Required, so that -N runs it too, and drop the dispatch loop from
-	// cmd/internal/obj/wasm under GOWASM=stackswitch.
+	/**
+	 * TODO(#81963): once every function can be structured, make the pass
+	 * Required, so that -N runs it too, and drop the dispatch loop from
+	 * cmd/internal/obj/wasm under GOWASM=stackswitch.
+	 */
 	var ws, order = structureWasm(f)
 	if (ws != null) {
 		f.Blocks = order
@@ -84,10 +88,12 @@ func structureWasm(f: *ssa.Func): (result: *ssa.WasmStructure, result2: []*ssa.B
 	for (i, b2 = range po) {
 		s.rpo[b2.ID] = int32(len(po) - 1 - i)
 	}
-	// Classify edges. A branch is backward if its target's reverse
-	// postorder number is not greater than its source's (a self-edge is
-	// backward). The graph is reducible if every backward branch goes to a
-	// block that dominates its source.
+	/**
+	 * Classify edges. A branch is backward if its target's reverse
+	 * postorder number is not greater than its source's (a self-edge is
+	 * backward). The graph is reducible if every backward branch goes to a
+	 * block that dominates its source.
+	 */
 	var idom = f.Idom()
 	var sdom = f.Sdom()
 	var forwardIn = f.Cache.AllocInt32Slice(n)
@@ -105,9 +111,11 @@ func structureWasm(f: *ssa.Func): (result: *ssa.WasmStructure, result2: []*ssa.B
 			}
 			if (s.rpo[t.ID] <= s.rpo[b3.ID]) {
 				if (!sdom.IsAncestorEq(t, b3)) {
-					// TODO(#81963): structure irreducible graphs too
-					// (for example by splitting nodes), so that no
-					// function needs the dispatch loop.
+					/**
+					 * TODO(#81963): structure irreducible graphs too
+					 * (for example by splitting nodes), so that no
+					 * function needs the dispatch loop.
+					 */
 					return null, null // irreducible
 				}
 				s.header[t.ID] = true
@@ -116,11 +124,13 @@ func structureWasm(f: *ssa.Func): (result: *ssa.WasmStructure, result2: []*ssa.B
 			}
 		}
 	}
-	// A block entered only by never edges, together with the blocks it
-	// dominates, is code that no branch reaches: it runs only as the
-	// unwind handler's copy. If no block in that subtree branches out of
-	// it, emit it after the rest of the function instead of under a
-	// never-taken if or after a merge block.
+	/**
+	 * A block entered only by never edges, together with the blocks it
+	 * dominates, is code that no branch reaches: it runs only as the
+	 * unwind handler's copy. If no block in that subtree branches out of
+	 * it, emit it after the rest of the function instead of under a
+	 * never-taken if or after a merge block.
+	 */
 	var detached: []*ssa.Block
 	var b4: *ssa.Block
 	for (_, b4 = range po) {
@@ -155,16 +165,18 @@ func structureWasm(f: *ssa.Func): (result: *ssa.WasmStructure, result2: []*ssa.B
 	return s.split(f)
 }
 
-// never reports whether b's i'th edge is never taken by a branch. A
-// BlockDefer's edge to the code that runs after a recovered panic (Succs[1])
-// is one. On Wasm, deferproc's result is not tested (the code generator
-// ignores Succs[1]), and under GOWASM=stackswitch a recovered panic unwinds
-// to the recovering frame's unwind handler, which runs a copy of the
-// function's exit sequence from its first deferreturn call (see
-// runtime.wasmPrepareUnwind and appendUnwindHandler in
-// cmd/internal/obj/wasm). The edge's target must still be emitted for that
-// copy. (All BlockDefer blocks in a function share one recovery block,
-// f.DeferReturn.)
+/**
+ * never reports whether b's i'th edge is never taken by a branch. A
+ * BlockDefer's edge to the code that runs after a recovered panic (Succs[1])
+ * is one. On Wasm, deferproc's result is not tested (the code generator
+ * ignores Succs[1]), and under GOWASM=stackswitch a recovered panic unwinds
+ * to the recovering frame's unwind handler, which runs a copy of the
+ * function's exit sequence from its first deferreturn call (see
+ * runtime.wasmPrepareUnwind and appendUnwindHandler in
+ * cmd/internal/obj/wasm). The edge's target must still be emitted for that
+ * copy. (All BlockDefer blocks in a function share one recovery block,
+ * f.DeferReturn.)
+ */
 func never(b: *ssa.Block, i: int): boolean {
 	return b.Kind == block.BlockDefer && i == 1
 }
@@ -199,10 +211,12 @@ interface WasmStructurer {
 	detached: []boolean         // emitted after everything else, by block ID
 	children: [][]*ssa.Block // non-detached dominator tree children, by block ID, in reverse postorder
 
-	// ctx holds the syntactic forms enclosing the code being emitted,
-	// innermost last: the label of a loop (its header) or of a block (the
-	// merge node that follows it), or nil for an if. pos[b.ID] is the index
-	// of b's label in ctx, or -1.
+	/**
+	 * ctx holds the syntactic forms enclosing the code being emitted,
+	 * innermost last: the label of a loop (its header) or of a block (the
+	 * merge node that follows it), or nil for an if. pos[b.ID] is the index
+	 * of b's label in ctx, or -1.
+	 */
 	ctx: []*ssa.Block
 	pos: []int32
 
@@ -238,10 +252,12 @@ func (s: *WasmStructurer) doTree(x: *ssa.Block) {
 	s.nodeWithin(x, merges)
 }
 
-// nodeWithin emits the code of x and its children in the dominator tree,
-// inside a block for each merge node in ys, which are children of x in
-// reverse postorder. The code of each merge node follows its block, so the
-// one with the highest number comes last, and its block encloses the others.
+/**
+ * nodeWithin emits the code of x and its children in the dominator tree,
+ * inside a block for each merge node in ys, which are children of x in
+ * reverse postorder. The code of each merge node follows its block, so the
+ * one with the highest number comes last, and its block encloses the others.
+ */
 func (s: *WasmStructurer) nodeWithin(x: *ssa.Block, ys: []*ssa.Block) {
 	var n = len(ys)
 	if (n > 0) {
@@ -305,9 +321,11 @@ func (s: *WasmStructurer) doIf(x: *ssa.Block, t: *ssa.Block, e: *ssa.Block, neve
 	}
 }
 
-// isBr reports whether the branch from x to t is a br: a backward branch,
-// to an enclosing loop, or a forward branch to a merge node, out of a block.
-// Otherwise t's code goes inline.
+/**
+ * isBr reports whether the branch from x to t is a br: a backward branch,
+ * to an enclosing loop, or a forward branch to a merge node, out of a block.
+ * Otherwise t's code goes inline.
+ */
 func (s: *WasmStructurer) isBr(x: *ssa.Block, t: *ssa.Block): boolean {
 	return s.rpo[t.ID] <= s.rpo[x.ID] || s.merge[t.ID]
 }
@@ -352,17 +370,19 @@ func (s: *WasmStructurer) emit(in: ssa.WasmInsn) {
 	s.out = append(s.out, WasmItem{in_: in})
 }
 
-// dropFallthroughBrs removes each br out of a block that is equivalent to
-// falling through: a br whose fallthrough path passes only elses and ends
-// up to the end of its target. (Falling into an else from the then arm goes
-// to the end of the if.) Ends of loops stop the search, conservatively.
-//
-// After matching forms in a forward pass, it makes a backward pass to
-// compute reach[i]: the opening index of the outermost block or if whose
-// end falling through from out[i] reaches, or len(out) if none. Because
-// those ends belong to a run of enclosing forms, innermost first, a br at i
-// is dropped when its target is in that run, that is, when
-// reach[i+1] <= target[i].
+/**
+ * dropFallthroughBrs removes each br out of a block that is equivalent to
+ * falling through: a br whose fallthrough path passes only elses and ends
+ * up to the end of its target. (Falling into an else from the then arm goes
+ * to the end of the if.) Ends of loops stop the search, conservatively.
+ *
+ * After matching forms in a forward pass, it makes a backward pass to
+ * compute reach[i]: the opening index of the outermost block or if whose
+ * end falling through from out[i] reaches, or len(out) if none. Because
+ * those ends belong to a run of enclosing forms, innermost first, a br at i
+ * is dropped when its target is in that run, that is, when
+ * reach[i+1] <= target[i].
+ */
 func (s: *WasmStructurer) dropFallthroughBrs(f: *ssa.Func) {
 	var out = s.out
 	var n = len(out)

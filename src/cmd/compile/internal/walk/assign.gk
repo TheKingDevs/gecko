@@ -104,9 +104,11 @@ func (w: *WalkState) walkAssign(init: *ir.Nodes, n: ir.Node): ir.Node {
 		as.Y = r
 		if (r.Op() == ir.OAPPEND) {
 			var r = r.(*ir.CallExpr)
-			// Left in place for back end.
-			// Do not add a new write barrier.
-			// Set up address of type for back end.
+			/**
+			 * Left in place for back end.
+			 * Do not add a new write barrier.
+			 * Set up address of type for back end.
+			 */
 			r.Fun = reflectdata.AppendElemRType(w.curfunc, base.Pos, r)
 			return as
 		}
@@ -176,11 +178,13 @@ func (w: *WalkState) walkAssignMapRead(init: *ir.Nodes, n: *ir.AssignListStmt): 
 	var fast = mapfast(t)
 	var key = mapKeyArg(w.curfunc, fast, r, r.Index, false)
 
-	// from:
-	//   a,b = m[i]
-	// to:
-	//   var,b = mapaccess2*(t, m, i)
-	//   a = *var
+	/**
+	 * from:
+	 *   a,b = m[i]
+	 * to:
+	 *   var,b = mapaccess2*(t, m, i)
+	 *   a = *var
+	 */
 	var a = n.Lhs[0]
 
 	var call: *ir.CallExpr
@@ -194,9 +198,11 @@ func (w: *WalkState) walkAssignMapRead(init: *ir.Nodes, n: *ir.AssignListStmt): 
 		call = w.mkcall1(fn, fn.Type().ResultsTuple(), init, reflectdata.IndexMapRType(w.curfunc, base.Pos, r), r.X, key, z)
 	}
 
-	// mapaccess2* returns a typed bool, but due to spec changes,
-	// the boolean result of i.(T) is now untyped so we make it the
-	// same type as the variable on the lhs.
+	/**
+	 * mapaccess2* returns a typed bool, but due to spec changes,
+	 * the boolean result of i.(T) is now untyped so we make it the
+	 * same type as the variable on the lhs.
+	 */
 	var ok = n.Lhs[1]
 	if (!ir.IsBlank(ok) && ok.Type().IsBoolean()) {
 		call.Type().Field(1).Type = ok.Type()
@@ -261,10 +267,12 @@ func (w: *WalkState) walkReturn(n: *ir.ReturnStmt): ir.Node {
 	return n
 }
 
-// check assign type list to
-// an expression list. called in
-//
-//	expr-list = func()
+/**
+ * check assign type list to
+ * an expression list. called in
+ *
+ *	expr-list = func()
+ */
 func ascompatet(nl: ir.Nodes, nr: *types.Type): []ir.Node {
 	if (len(nl) != nr.NumFields()) {
 		base.Fatalf("ascompatet: assignment count mismatch: %d = %d", len(nl), nr.NumFields())
@@ -296,10 +304,12 @@ func ascompatet(nl: ir.Nodes, nr: *types.Type): []ir.Node {
 	return nn
 }
 
-// check assign expression list to
-// an expression list. called in
-//
-//	expr-list = expr-list
+/**
+ * check assign expression list to
+ * an expression list. called in
+ *
+ *	expr-list = expr-list
+ */
 func (w: *WalkState) ascompatee(op: ir.Op, nl: []ir.Node, nr: []ir.Node): []ir.Node {
 	// cannot happen: should have been rejected during type checking
 	if (len(nl) != len(nr)) {
@@ -327,9 +337,11 @@ func (w: *WalkState) ascompatee(op: ir.Op, nl: []ir.Node, nr: []ir.Node): []ir.N
 		})
 	}
 
-	// If a needed expression may be affected by an
-	// earlier assignment, make an early copy of that
-	// expression and use the copy instead.
+	/**
+	 * If a needed expression may be affected by an
+	 * earlier assignment, make an early copy of that
+	 * expression and use the copy instead.
+	 */
 	var early: ir.Nodes
 	var save = func(np: *ir.Node) {
 		var n = *np
@@ -353,16 +365,20 @@ func (w: *WalkState) ascompatee(op: ir.Op, nl: []ir.Node, nr: []ir.Node): []ir.N
 		// Save subexpressions needed on left side.
 		// Drill through non-dereferences.
 		for () {
-			// If an expression has init statements, they must be evaluated
-			// before any of its saved sub-operands (#45706).
-			// TODO(mdempsky): Disallow init statements on lvalues.
+			/**
+			 * If an expression has init statements, they must be evaluated
+			 * before any of its saved sub-operands (#45706).
+			 * TODO(mdempsky): Disallow init statements on lvalues.
+			 */
 			var init = ir.TakeInit(l)
 			w.walkStmtList(init)
 			early.Append(init...)
 
-			// Migration note: type switch has no native Gecko spelling;
-			// rewritten as type assertions in the same order, with the
-			// asserted variable declared per case.
+			/**
+			 * Migration note: type switch has no native Gecko spelling;
+			 * rewritten as type assertions in the same order, with the
+			 * asserted variable declared per case.
+			 */
 			var llIndex: *ir.IndexExpr
 			var llParen: *ir.ParenExpr
 			var llSelector: *ir.SelectorExpr
@@ -424,9 +440,11 @@ func (w: *WalkState) ascompatee(op: ir.Op, nl: []ir.Node, nr: []ir.Node): []ir.N
 		}
 
 		if (name.Class == ir.PPARAMOUT && w.curfunc.HasDefer()) {
-			// Assignments to a result parameter in a function with defers
-			// becomes visible early if evaluation of any later expression
-			// panics (#43835).
+			/**
+			 * Assignments to a result parameter in a function with defers
+			 * becomes visible early if evaluation of any later expression
+			 * panics (#43835).
+			 */
 			deferResultWrite = true
 			continue
 		}
@@ -496,22 +514,24 @@ func readsMemory(n: ir.Node): boolean {
 	return true
 }
 
-// expand append(l1, l2...) to
-//
-//	init {
-//	  s := l1
-//	  newLen := s.len + l2.len
-//	  // Compare as uint so growslice can panic on overflow.
-//	  if uint(newLen) <= uint(s.cap) {
-//	    s = s[:newLen]
-//	  } else {
-//	    s = growslice(s.ptr, s.len, s.cap, l2.len, T)
-//	  }
-//	  memmove(&s[s.len-l2.len], &l2[0], l2.len*sizeof(T))
-//	}
-//	s
-//
-// l2 is allowed to be a string.
+/**
+ * expand append(l1, l2...) to
+ *
+ *	init {
+ *	  s := l1
+ *	  newLen := s.len + l2.len
+ *	  // Compare as uint so growslice can panic on overflow.
+ *	  if uint(newLen) <= uint(s.cap) {
+ *	    s = s[:newLen]
+ *	  } else {
+ *	    s = growslice(s.ptr, s.len, s.cap, l2.len, T)
+ *	  }
+ *	  memmove(&s[s.len-l2.len], &l2[0], l2.len*sizeof(T))
+ *	}
+ *	s
+ *
+ * l2 is allowed to be a string.
+ */
 func (w: *WalkState) appendSlice(n: *ir.CallExpr, init: *ir.Nodes): ir.Node {
 	w.walkAppendArgs(n, init)
 
@@ -558,12 +578,14 @@ func (w: *WalkState) appendSlice(n: *ir.CallExpr, init: *ir.Nodes): ir.Node {
 
 	nodes.Append(nif)
 
-	// Index to start copying into s.
-	//   idx = newLen - len(l2)
-	// We use this expression instead of oldLen because it avoids
-	// a spill/restore of oldLen.
-	// Note: this doesn't work optimally currently because
-	// the compiler optimizer undoes this arithmetic.
+	/**
+	 * Index to start copying into s.
+	 *   idx = newLen - len(l2)
+	 * We use this expression instead of oldLen because it avoids
+	 * a spill/restore of oldLen.
+	 * Note: this doesn't work optimally currently because
+	 * the compiler optimizer undoes this arithmetic.
+	 */
 	var idx = ir.NewBinaryExpr(base.Pos, ir.OSUB, newLen, ir.NewUnaryExpr(base.Pos, ir.OLEN, l2))
 
 	var ncopy: ir.Node
@@ -581,9 +603,11 @@ func (w: *WalkState) appendSlice(n: *ir.CallExpr, init: *ir.Nodes): ir.Node {
 		var ptr2, len2 = w.backingArrayPtrLen(l2)
 		ncopy = w.mkcall1(fn, types.Types[types.TINT], &nodes, reflectdata.AppendElemRType(w.curfunc, base.Pos, n), ptr1, len1, ptr2, len2)
 	} else if (base.Flag.Cfg.Instrumenting && !base.Flag.CompilingRuntime) {
-		// rely on runtime to instrument:
-		//  copy(s[idx:], l2)
-		// l2 can be a slice or string.
+		/**
+		 * rely on runtime to instrument:
+		 *  copy(s[idx:], l2)
+		 * l2 can be a slice or string.
+		 */
 		var slice = ir.NewSliceExpr(base.Pos, ir.OSLICE, s, idx, null, null)
 		slice.SetType(s.Type())
 		slice.SetBounded(true)
@@ -654,41 +678,45 @@ func isAppendOfMake(n: ir.Node): boolean {
 	return true
 }
 
-// extendSlice rewrites append(l1, make([]T, l2)...) to
-//
-//	init {
-//	  if l2 >= 0 { // Empty if block here for more meaningful node.SetLikely(true)
-//	  } else {
-//	    panicmakeslicelen()
-//	  }
-//	  s := l1
-//	  if l2 != 0 {
-//	    n := len(s) + l2
-//	    // Compare n and s as uint so growslice can panic on overflow of len(s) + l2.
-//	    // cap is a positive int and n can become negative when len(s) + l2
-//	    // overflows int. Interpreting n when negative as uint makes it larger
-//	    // than cap(s). growslice will check the int n arg and panic if n is
-//	    // negative. This prevents the overflow from being undetected.
-//	    if uint(n) <= uint(cap(s)) {
-//	      s = s[:n]
-//	    } else {
-//	      s = growslice(T, s.ptr, n, s.cap, l2, T)
-//	    }
-//	    // clear the new portion of the underlying array.
-//	    hp := &s[len(s)-l2]
-//	    hn := l2 * sizeof(T)
-//	    memclr(hp, hn)
-//	  }
-//	}
-//	s
-//
-//	if T has pointers, the final memclr can go inside the "then" branch, as
-//	growslice will have done the clearing for us.
+/**
+ * extendSlice rewrites append(l1, make([]T, l2)...) to
+ *
+ *	init {
+ *	  if l2 >= 0 { // Empty if block here for more meaningful node.SetLikely(true)
+ *	  } else {
+ *	    panicmakeslicelen()
+ *	  }
+ *	  s := l1
+ *	  if l2 != 0 {
+ *	    n := len(s) + l2
+ *	    // Compare n and s as uint so growslice can panic on overflow of len(s) + l2.
+ *	    // cap is a positive int and n can become negative when len(s) + l2
+ *	    // overflows int. Interpreting n when negative as uint makes it larger
+ *	    // than cap(s). growslice will check the int n arg and panic if n is
+ *	    // negative. This prevents the overflow from being undetected.
+ *	    if uint(n) <= uint(cap(s)) {
+ *	      s = s[:n]
+ *	    } else {
+ *	      s = growslice(T, s.ptr, n, s.cap, l2, T)
+ *	    }
+ *	    // clear the new portion of the underlying array.
+ *	    hp := &s[len(s)-l2]
+ *	    hn := l2 * sizeof(T)
+ *	    memclr(hp, hn)
+ *	  }
+ *	}
+ *	s
+ *
+ *	if T has pointers, the final memclr can go inside the "then" branch, as
+ *	growslice will have done the clearing for us.
+ */
 
 func (w: *WalkState) extendSlice(n: *ir.CallExpr, init: *ir.Nodes): ir.Node {
-	// isAppendOfMake made sure all possible positive values of l2 fit into a uint.
-	// The case of l2 overflow when converting from e.g. uint to int is handled by an explicit
-	// check of l2 < 0 at runtime which is generated below.
+	/**
+	 * isAppendOfMake made sure all possible positive values of l2 fit into a uint.
+	 * The case of l2 overflow when converting from e.g. uint to int is handled by an explicit
+	 * check of l2 < 0 at runtime which is generated below.
+	 */
 	var l2 = typecheck.Conv(w.curfunc, n.Args[1].(*ir.MakeExpr).Len, types.Types[types.TINT])
 	l2 = typecheck.Expr(w.curfunc, l2)
 	n.Args[1] = l2 // walkAppendArgs expects l2 in n.List.Second().
@@ -712,9 +740,11 @@ func (w: *WalkState) extendSlice(n: *ir.CallExpr, init: *ir.Nodes): ir.Node {
 	var s = typecheck.TempAt(base.Pos, w.curfunc, l1.Type())
 	nodes = append(nodes, ir.NewAssignStmt(base.Pos, s, l1))
 
-	// if l2 != 0 {
-	// Avoid work if we're not appending anything. But more importantly,
-	// avoid allowing hp to be a past-the-end pointer when clearing. See issue 67255.
+	/**
+	 * if l2 != 0 {
+	 * Avoid work if we're not appending anything. But more importantly,
+	 * avoid allowing hp to be a past-the-end pointer when clearing. See issue 67255.
+	 */
 	var nifnz = ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.ONE, l2, ir.NewInt(base.Pos, 0)), null, null)
 	nifnz.Likely = true
 	nodes = append(nodes, nifnz)

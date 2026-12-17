@@ -3,31 +3,33 @@
 // license that can be found in the LICENSE file.
 package ssacompile
 
-// This file contains the decomposeAddr pass.
-// decomposeAddr decomposes aggregate variables
-// (structs and arrays) into separate scalar variables. This allows the subsequent
-// mem2reg pass to promote these scalars to ssa values, improving
-// performance by reducing memory traffic. This is assuming the regalloc
-// can make good decisions under the increased pressure of more ssa values.
-//
-// This pass is also known as SROA (scalar replacement of aggregates) in other compilers.
-//
-// Overview:
-// 1. Candidate identification: find local variables that don't qualify for mem2reg and
-//    are not special. Special variables are NonMergeable or OpenDeferSlot.
-// 2. Partitioning: determine if the aggregate's fields are accessed in a way that
-//    permits decomposition (e.g., aligned with leaf field boundaries).
-// 3. Breakdown of block operations: replace OpZero and OpMove on aggregates with
-//    field-by-field scalar operations.
-// 4. Rewriting: create new individual local variables for each leaf field and
-//    rewrite all loads, stores, and VarDefs to use the new variables.
-//
-// Stability constraints:
-// - OpVarDef is only emitted for new scalars if they:
-//		- have pointers: the GC needs to know the live ranges of these variables.
-//		- are merge candidates: mergelocals need to know the live ranges of these variables.
-// - Aggregates that are too large are skipped to prevent compiler hangs or excessive
-//   memory usage.
+/**
+ * This file contains the decomposeAddr pass.
+ * decomposeAddr decomposes aggregate variables
+ * (structs and arrays) into separate scalar variables. This allows the subsequent
+ * mem2reg pass to promote these scalars to ssa values, improving
+ * performance by reducing memory traffic. This is assuming the regalloc
+ * can make good decisions under the increased pressure of more ssa values.
+ *
+ * This pass is also known as SROA (scalar replacement of aggregates) in other compilers.
+ *
+ * Overview:
+ * 1. Candidate identification: find local variables that don't qualify for mem2reg and
+ *    are not special. Special variables are NonMergeable or OpenDeferSlot.
+ * 2. Partitioning: determine if the aggregate's fields are accessed in a way that
+ *    permits decomposition (e.g., aligned with leaf field boundaries).
+ * 3. Breakdown of block operations: replace OpZero and OpMove on aggregates with
+ *    field-by-field scalar operations.
+ * 4. Rewriting: create new individual local variables for each leaf field and
+ *    rewrite all loads, stores, and VarDefs to use the new variables.
+ *
+ * Stability constraints:
+ * - OpVarDef is only emitted for new scalars if they:
+ *		- have pointers: the GC needs to know the live ranges of these variables.
+ *		- are merge candidates: mergelocals need to know the live ranges of these variables.
+ * - Aggregates that are too large are skipped to prevent compiler hangs or excessive
+ *   memory usage.
+ */
 import ir from "cmd/compile/internal/ir"
 import ssa from "cmd/compile/internal/ssa"
 import ssaop from "cmd/compile/internal/ssa/ssaop"
@@ -70,16 +72,18 @@ interface DecomposeCandidate {
 
 var decomposeAddrDummyValue = &ssa.Value{}
 
-// zeroValueForType returns a zero-valued SSA constant for the given type.
-// Returns nil for unsupported types.
-//
-// f may be nil, in which case no constant is materialized: the function
-// returns the non-nil decomposeAddrDummyValue for supported types (and nil,
-// as usual, for unsupported ones). This mode is used during candidate
-// selection to ask "could we build a zero value for this type?" without
-// mutating the function; the dummy value itself must never be used as an
-// SSA value.
-// Migration note: local type hoisted to package level.
+/**
+ * zeroValueForType returns a zero-valued SSA constant for the given type.
+ * Returns nil for unsupported types.
+ *
+ * f may be nil, in which case no constant is materialized: the function
+ * returns the non-nil decomposeAddrDummyValue for supported types (and nil,
+ * as usual, for unsupported ones). This mode is used during candidate
+ * selection to ask "could we build a zero value for this type?" without
+ * mutating the function; the dummy value itself must never be used as an
+ * SSA value.
+ * Migration note: local type hoisted to package level.
+ */
 type partitionStatus (int)
 
 func zeroValueForType(f: *ssa.Func, t: *types.Type): *ssa.Value {
@@ -153,52 +157,62 @@ func zeroValueForType(f: *ssa.Func, t: *types.Type): *ssa.Value {
 		return f.ConstSIMD(t)
 	}
 	default: {
-		// Unsupported types.
-		// TODO: sometimes composite types like [1]uint64
-		// can also get passed down here, maybe make this function aware of them as well?
+		/**
+		 * Unsupported types.
+		 * TODO: sometimes composite types like [1]uint64
+		 * can also get passed down here, maybe make this function aware of them as well?
+		 */
 		return null
 	}
 	}
 }
 
-// decomposeAddr decomposes aggregate variables
-// (structs and arrays) accessed via OffPtr
-// into separate scalar variables, allowing mem2reg to promote them.
+/**
+ * decomposeAddr decomposes aggregate variables
+ * (structs and arrays) accessed via OffPtr
+ * into separate scalar variables, allowing mem2reg to promote them.
+ */
 func decomposeAddr(f: *ssa.Func) {
-	// Get demographics up front: for a function with no candidate
-	// LocalAddr (the common case) this allocates nothing and the pass
-	// exits before setting up any of its machinery below.
+	/**
+	 * Get demographics up front: for a function with no candidate
+	 * LocalAddr (the common case) this allocates nothing and the pass
+	 * exits before setting up any of its machinery below.
+	 */
 	var demographics, localAddrs, uses = variableDemographics(f)
 	if (uses == null) {
 		return
 	}
 	defer func() { uses.UseInfo.free(f) }()
 	var st = f.NewStats("decomposeAddr")
-	// maxPartitions limits the number of fields an aggregate can be decomposed into.
-	// This prevents OOM and hangs on extremely large arrays or deeply nested structs.
-	// Tunable for experiments via -d=ssa/decompose_addr/@maxpartitions=<n>.
+	/**
+	 * maxPartitions limits the number of fields an aggregate can be decomposed into.
+	 * This prevents OOM and hangs on extremely large arrays or deeply nested structs.
+	 * Tunable for experiments via -d=ssa/decompose_addr/@maxpartitions=<n>.
+	 */
 	var maxPartitions = f.Pass.Val("maxpartitions", 64)
-	// maxActivePartitions limits the number of *active* fields an aggregate
-	// can be decomposed into. While maxPartitions bounds how many leaf fields
-	// an aggregate may have at all (limiting the work this pass does per
-	// variable), maxActivePartitions bounds how many of those leaves are
-	// actually read (limiting the register pressure the promotion creates):
-	// a leaf is "active" if some Load reads it, and only active leaves become
-	// live SSA values after the follow-up mem2reg promotion. For example, for
-	//
-	//	var a [8]int
-	//	a[1] = x
-	//	a[2] = y
-	//	use(a[1])
-	//
-	// the aggregate has 8 leaves (all within maxPartitions), but only a[1] is
-	// active. Leaves that are only stored to die immediately after promotion,
-	// so they add no register pressure.
-	// This is a parameter that controls the trade-off of less memory accesses
-	// and higher register pressure for mem2reg.
-	// If we set this number too high, the register allocation might behave suboptimally
-	// and the performance might even regress.
-	// Tunable for experiments via -d=ssa/decompose_addr/@maxactivepartitions=<n>.
+	/**
+	 * maxActivePartitions limits the number of *active* fields an aggregate
+	 * can be decomposed into. While maxPartitions bounds how many leaf fields
+	 * an aggregate may have at all (limiting the work this pass does per
+	 * variable), maxActivePartitions bounds how many of those leaves are
+	 * actually read (limiting the register pressure the promotion creates):
+	 * a leaf is "active" if some Load reads it, and only active leaves become
+	 * live SSA values after the follow-up mem2reg promotion. For example, for
+	 *
+	 *	var a [8]int
+	 *	a[1] = x
+	 *	a[2] = y
+	 *	use(a[1])
+	 *
+	 * the aggregate has 8 leaves (all within maxPartitions), but only a[1] is
+	 * active. Leaves that are only stored to die immediately after promotion,
+	 * so they add no register pressure.
+	 * This is a parameter that controls the trade-off of less memory accesses
+	 * and higher register pressure for mem2reg.
+	 * If we set this number too high, the register allocation might behave suboptimally
+	 * and the performance might even regress.
+	 * Tunable for experiments via -d=ssa/decompose_addr/@maxactivepartitions=<n>.
+	 */
 	var maxActivePartitions = f.Pass.Val("maxactivepartitions", 4)
 	const (
 		partSuccess: partitionStatus = iota
@@ -243,10 +257,12 @@ func decomposeAddr(f: *ssa.Func) {
 				}
 			}
 		} else if ( t.IsString()) {
-			// Strings split into a pointer and a length word, mirroring
-			// (*Func).SplitString. By the time this pass runs, decompose
-			// builtin has already rewritten string-typed accesses into
-			// word-level ones, so accesses line up with these leaves.
+			/**
+			 * Strings split into a pointer and a length word, mirroring
+			 * (*Func).SplitString. By the time this pass runs, decompose
+			 * builtin has already rewritten string-typed accesses into
+			 * word-level ones, so accesses line up with these leaves.
+			 */
 			var ptrType = f.Config.Types.BytePtr
 			var lenType = types.Types[types.TINT]
 			var s = checkField(ptrType, base)
@@ -274,9 +290,11 @@ func decomposeAddr(f: *ssa.Func) {
 				return null, s4
 			}
 		} else if ( t.IsInterface()) {
-			// Mirrors (*Func).SplitInterface: the itab/type word is a
-			// uintptr (see the comment in typebits.Set), the data word is
-			// a scannable pointer.
+			/**
+			 * Mirrors (*Func).SplitInterface: the itab/type word is a
+			 * uintptr (see the comment in typebits.Set), the data word is
+			 * a scannable pointer.
+			 */
 			var itabType = types.Types[types.TUINTPTR]
 			var dataType = f.Config.Types.BytePtr
 			var s = checkField(itabType, base)
@@ -304,16 +322,20 @@ func decomposeAddr(f: *ssa.Func) {
 		} else {
 			// Leaf field
 			if ( !t.IsSIMD() && t.Size() > f.Config.RegSize) {
-				// This leaf field is too large to be stored in one register.
-				// This can still trigger for e.g. 8-byte scalars on 32-bit
-				// platforms; wide builtin composites (strings, slices,
-				// interfaces, complexes) are split into words above.
+				/**
+				 * This leaf field is too large to be stored in one register.
+				 * This can still trigger for e.g. 8-byte scalars on 32-bit
+				 * platforms; wide builtin composites (strings, slices,
+				 * interfaces, complexes) are split into words above.
+				 */
 				return null, partLarge
 			}
 			if ( t.Size() == 0) {
-				// The only zero-sized types are (arrays of) empty structs
-				// and zero-length arrays, which are both handled by the
-				// composite cases above, so a zero-sized leaf is impossible.
+				/**
+				 * The only zero-sized types are (arrays of) empty structs
+				 * and zero-length arrays, which are both handled by the
+				 * composite cases above, so a zero-sized leaf is impossible.
+				 */
 				f.Fatalf("zero-sized leaf field of type %v in decomposeAddr", t)
 			}
 			return []LeafField{{base, t}}, partSuccess
@@ -364,17 +386,21 @@ func decomposeAddr(f: *ssa.Func) {
 		var splittable = (t.IsStruct() && !t.IsSIMD()) || t.IsArray() ||
 		t.IsString() || t.IsSlice() || t.IsInterface() || t.IsComplex()
 		if (!splittable) {
-			// Bare multi-word builtin composites (strings, slices,
-			// interfaces, complexes) split into word leaves just like
-			// aggregate fields of those types do; everything else that
-			// is not a struct or array stays with mem2reg alone.
+			/**
+			 * Bare multi-word builtin composites (strings, slices,
+			 * interfaces, complexes) split into word leaves just like
+			 * aggregate fields of those types do; everything else that
+			 * is not a struct or array stays with mem2reg alone.
+			 */
 			st.Record("non composite", 1)
 			continue
 		}
 		if (n2.NonMergeable() || n2.OpenDeferSlot()) {
-			// Non mergeable variables and open defer slot are special,
-			// the compiler and the runtime expects them to be in the memory.
-			// Keep them in memory.
+			/**
+			 * Non mergeable variables and open defer slot are special,
+			 * the compiler and the runtime expects them to be in the memory.
+			 * Keep them in memory.
+			 */
 			st.Record("non mergeable or open defer slot", 1)
 			continue
 		}
@@ -446,9 +472,11 @@ func decomposeAddr(f: *ssa.Func) {
 		}
 	}
 	if (entryMem == null || entrySP == null) {
-		// A function only reaches this point with a candidate variable, whose loads,
-		// stores and LocalAddrs all take a memory operand, and every memory chain
-		// roots at InitMem through the entry block.
+		/**
+		 * A function only reaches this point with a candidate variable, whose loads,
+		 * stores and LocalAddrs all take a memory operand, and every memory chain
+		 * roots at InitMem through the entry block.
+		 */
 		f.Fatalf("entry mem or sp is not found but there are local variables")
 	}
 	// isDerivedFrom checks if v is an address that's some offset from n.
@@ -522,9 +550,11 @@ func decomposeAddr(f: *ssa.Func) {
 		}
 		return LeafField{}, false
 	}
-	// movedLeaves returns the leaves of c fully covered by the byte range
-	// [off, off+size), with offsets relative to off, in increasing offset
-	// order. ok is false if the range partially covers some leaf of c.
+	/**
+	 * movedLeaves returns the leaves of c fully covered by the byte range
+	 * [off, off+size), with offsets relative to off, in increasing offset
+	 * order. ok is false if the range partially covers some leaf of c.
+	 */
 	var movedLeaves = func(c: *DecomposeCandidate, off: int64, size: int64): (leaves: []LeafField, ok: boolean) {
 		var end = off + size
 		var lf: LeafField
@@ -540,21 +570,25 @@ func decomposeAddr(f: *ssa.Func) {
 		}
 		return leaves, true
 	}
-	// 2. Check partition access alignment, and
-	// 3. Breakdown OpZero and OpMove if check pass.
-	// We convert aggregate-level zeros and moves into field-level stores and loads/stores.
-	// This exposes the underlying scalar access patterns to the promotion logic.
-	// We need to keep track of them to not process them twice, i.e. a Move could be traversed
-	// twice from source and destination.
+	/**
+	 * 2. Check partition access alignment, and
+	 * 3. Breakdown OpZero and OpMove if check pass.
+	 * We convert aggregate-level zeros and moves into field-level stores and loads/stores.
+	 * This exposes the underlying scalar access patterns to the promotion logic.
+	 * We need to keep track of them to not process them twice, i.e. a Move could be traversed
+	 * twice from source and destination.
+	 */
 	var brokenDown = make(map[*ssa.Value]boolean)
-	// Note: the values created while breaking down a Zero/Move are not added
-	// to the uses map, so when a later candidate reaches the same (already
-	// brokenDown) Zero/Move it does not see the replacement scalar accesses
-	// either. That is fine for correctness: the replacements are constructed
-	// leaf-aligned for both operands, and the recomputation of the uses map
-	// after this loop lets the final promotion pick them up.
-	// usedLeaf records the leaves that scalar Loads read, it's use to abort decomposition when it's
-	// larger than maxActivePartitions.
+	/**
+	 * Note: the values created while breaking down a Zero/Move are not added
+	 * to the uses map, so when a later candidate reaches the same (already
+	 * brokenDown) Zero/Move it does not see the replacement scalar accesses
+	 * either. That is fine for correctness: the replacements are constructed
+	 * leaf-aligned for both operands, and the recomputation of the uses map
+	 * after this loop lets the final promotion pick them up.
+	 * usedLeaf records the leaves that scalar Loads read, it's use to abort decomposition when it's
+	 * larger than maxActivePartitions.
+	 */
 	var changed = false
 	var mutations: []func()
 	// Migration note: continue NamesLoop has no native spelling; a
@@ -565,17 +599,21 @@ func decomposeAddr(f: *ssa.Func) {
 		var skipName = false
 		var c, ok = candidates[n3]
 		if (!ok || c.unDecomposable) {
-			// Already ruled out (possibly by an earlier candidate that
-			// shares a Move with n): nothing to break down for it, and
-			// it must not rule out further partners on its own account.
+			/**
+			 * Already ruled out (possibly by an earlier candidate that
+			 * shares a Move with n): nothing to break down for it, and
+			 * it must not rule out further partners on its own account.
+			 */
 			continue
 		}
 		mutations = mutations[:0]
-		// Partners of n's Moves whose leaves would be straddled by n's
-		// breakdown. They are ruled out together with the mutations, so
-		// that if n gives up later in this iteration its partners are
-		// left alone; one of them may then break the Move down by its
-		// own leaves instead.
+		/**
+		 * Partners of n's Moves whose leaves would be straddled by n's
+		 * breakdown. They are ruled out together with the mutations, so
+		 * that if n gives up later in this iteration its partners are
+		 * left alone; one of them may then break the Move down by its
+		 * own leaves instead.
+		 */
 		var partnerDisq: []*DecomposeCandidate
 		// This is to keep track of the values that are ready to be processed in a
 		// batched way, it will be commited to brokenDown entirely or not at all.
@@ -586,11 +624,13 @@ func decomposeAddr(f: *ssa.Func) {
 			derived = append(derived, v)
 			var use: *ssa.Value
 			for (_, use = range uses.of(v) ) {
-				// OffPtr and Copy can both be used to derive a new address
-				// from a name. The uses table predates this loop, so a
-				// Zero or Move that an earlier candidate already broke down
-				// still shows up here, reset to a Copy of memory; only a
-				// pointer-shaped Copy is an address.
+				/**
+				 * OffPtr and Copy can both be used to derive a new address
+				 * from a name. The uses table predates this loop, so a
+				 * Zero or Move that an earlier candidate already broke down
+				 * still shows up here, reset to a Copy of memory; only a
+				 * pointer-shaped Copy is an address.
+				 */
 				if ( use.Op == ssaop.OpOffPtr || (use.Op == ssaop.OpCopy && use.Type.IsPtrShaped())) {
 					collectDerived(use)
 				}
@@ -648,9 +688,11 @@ func decomposeAddr(f: *ssa.Func) {
 						skipName = true
 						break
 					}
-					// Check if all fields within the zero are fully covered.
-					// Partial zeros (where a leaf field is only partly zeroed)
-					// are not currently supported.
+					/**
+					 * Check if all fields within the zero are fully covered.
+					 * Partial zeros (where a leaf field is only partly zeroed)
+					 * are not currently supported.
+					 */
 					var lf: LeafField
 					for (_, lf = range c.leaves) {
 						var lend = lf.off + lf.typ.Size()
@@ -691,12 +733,14 @@ func decomposeAddr(f: *ssa.Func) {
 					if (!isDst && !isSrc) {
 						f.Fatalf("non of move's operands is derived from local address: %v", use)
 					}
-					// If the Move's other operand is derived from a candidate (either another
-					// candidate, or n itself in a self-move), breaking this Move down by
-					// n's leaves creates accesses on that operand at n-shaped offsets.
-					// That is fine when the covered leaf shapes agree (the common same-type copy),
-					// but via an unsafe.Pointer cast the two sides can be shaped differently,
-					// and the emitted accesses would straddle the partner's or n's own leaves.
+					/**
+					 * If the Move's other operand is derived from a candidate (either another
+					 * candidate, or n itself in a self-move), breaking this Move down by
+					 * n's leaves creates accesses on that operand at n-shaped offsets.
+					 * That is fine when the covered leaf shapes agree (the common same-type copy),
+					 * but via an unsafe.Pointer cast the two sides can be shaped differently,
+					 * and the emitted accesses would straddle the partner's or n's own leaves.
+					 */
 					var nSide = use.Args[0]
 					var oSide = use.Args[1]
 					if (!isDst) {
@@ -708,13 +752,15 @@ func decomposeAddr(f: *ssa.Func) {
 						var on = base.Aux.(*ir.Name)
 						var oc, ok = candidates[on]
 						if (ok && !oc.unDecomposable) {
-							// The breakdown is only correct for both sides if the
-							// Move covers exactly the same set of leaves (same
-							// relative offsets and sizes) on both of them, and
-							// straddles no leaf on either side. Otherwise, e.g. if
-							// one side has padding where the other has a leaf, a
-							// breakdown by one side's leaves skips some leaves of
-							// the other side.
+							/**
+							 * The breakdown is only correct for both sides if the
+							 * Move covers exactly the same set of leaves (same
+							 * relative offsets and sizes) on both of them, and
+							 * straddles no leaf on either side. Otherwise, e.g. if
+							 * one side has padding where the other has a leaf, a
+							 * breakdown by one side's leaves skips some leaves of
+							 * the other side.
+							 */
 							var nLeaves, nOk = movedLeaves(c, findOffset(nSide), use.AuxInt)
 							var oLeaves, oOk = movedLeaves(oc, findOffset(oSide), use.AuxInt)
 							var compatible = nOk && oOk && len(nLeaves) == len(oLeaves)
@@ -743,9 +789,11 @@ func decomposeAddr(f: *ssa.Func) {
 						moved = append(moved, findOffset(use.Args[1]))
 					}
 					if (len(moved) == 2) {
-						// Overlapping moves are still possible at this point,
-						// if below the threshold specified in IsInlinableMemmove.
-						// Bailout them here too.
+						/**
+						 * Overlapping moves are still possible at this point,
+						 * if below the threshold specified in IsInlinableMemmove.
+						 * Bailout them here too.
+						 */
 						if (moved[1] < moved[0]+use.AuxInt && moved[0] < moved[1]+use.AuxInt) {
 							st.Record("overlapping move", 1)
 							c.unDecomposable = true
@@ -784,16 +832,18 @@ func decomposeAddr(f: *ssa.Func) {
 					if (skipName) {
 						break
 					}
-					// The breakdown below emits a Load of every leaf the
-					// Move covers, but each of those Loads is consumed at
-					// once by the paired Store into the destination: after
-					// promotion the value is a register briefly on its
-					// way to memory, not a live leaf. So a Move does not
-					// mark leaves active; only scalar Loads do (see the
-					// OpLoad case). Counting them would rule out every
-					// whole-aggregate copy of a variable with more leaves
-					// than maxActivePartitions, which is most of the
-					// candidates in practice.
+					/**
+					 * The breakdown below emits a Load of every leaf the
+					 * Move covers, but each of those Loads is consumed at
+					 * once by the paired Store into the destination: after
+					 * promotion the value is a register briefly on its
+					 * way to memory, not a live leaf. So a Move does not
+					 * mark leaves active; only scalar Loads do (see the
+					 * OpLoad case). Counting them would rule out every
+					 * whole-aggregate copy of a variable with more leaves
+					 * than maxActivePartitions, which is most of the
+					 * candidates in practice.
+					 */
 					var memIn = use.MemoryArg()
 					var curM = memIn
 					var lf: LeafField
@@ -853,11 +903,13 @@ func decomposeAddr(f: *ssa.Func) {
 		}
 	}
 	if (changed) {
-		// The Zero/Move breakdown above introduced new values (OffPtrs off
-		// the candidates' LocalAddrs, and scalar Loads/Stores through them)
-		// that are not in the demographics/uses computed at the top of this
-		// pass. Recompute them so that the final promotion below sees, and
-		// rewrites, those new accesses too.
+		/**
+		 * The Zero/Move breakdown above introduced new values (OffPtrs off
+		 * the candidates' LocalAddrs, and scalar Loads/Stores through them)
+		 * that are not in the demographics/uses computed at the top of this
+		 * pass. Recompute them so that the final promotion below sees, and
+		 * rewrites, those new accesses too.
+		 */
 		uses.UseInfo.free(f)
 		demographics, localAddrs, uses = variableDemographics(f)
 		if (uses == null) {
@@ -866,9 +918,11 @@ func decomposeAddr(f: *ssa.Func) {
 			return
 		}
 	}
-	// 4. Final Promotion.
-	// For each valid candidate, create new individual variables for each field
-	// and update all usages.
+	/**
+	 * 4. Final Promotion.
+	 * For each valid candidate, create new individual variables for each field
+	 * and update all usages.
+	 */
 	var n4: *ir.Name
 	for (_, n4 = range namesOrdered) {
 		var c, ok = candidates[n4]
@@ -954,9 +1008,11 @@ func decomposeAddr(f: *ssa.Func) {
 		var off2: int64
 		for (_, off2 = range partOffsets) {
 			var p = partitions[off2]
-			// TODO: Ideally the names should be the name you would use in Gecko for that part,
-			// to the extent that we can do that. Like myVariable.window.menu[3].text, or something.
-			// Just using offsets to distinguish is fine for now.
+			/**
+			 * TODO: Ideally the names should be the name you would use in Gecko for that part,
+			 * to the extent that we can do that. Like myVariable.window.menu[3].text, or something.
+			 * Just using offsets to distinguish is fine for now.
+			 */
 			var newSymName: string
 			if (nameIdx >= 0) {
 				newSymName = fmt.Sprintf("%s#%d.part.%d", n4.Sym().Name, nameIdx, p.offset)
@@ -980,9 +1036,11 @@ func decomposeAddr(f: *ssa.Func) {
 			var p = partitions[a2.off]
 			a2.a.SetArg(0, p.newAddr)
 		}
-		// Rewrite VarDef annotations to def the new names.
-		// Note: We only emit VarDef if the new variable contains pointers
-		// or is large enough to be a merge candidate, satisfying SSA checker.
+		/**
+		 * Rewrite VarDef annotations to def the new names.
+		 * Note: We only emit VarDef if the new variable contains pointers
+		 * or is large enough to be a merge candidate, satisfying SSA checker.
+		 */
 		var dg2, okDg = demographics[n4]
 		if (!okDg) {
 			f.Fatalf("decomposeAddr candidate variable unseen: %v", dg2)
