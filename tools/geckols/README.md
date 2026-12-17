@@ -9,7 +9,8 @@ the source of truth for correctness.
 
 ## Replit setup
 
-The repository root already contains the needed `.replit` configuration:
+Create a `.replit` file at the repository root with this configuration
+(it is not tracked in the repository):
 
 ```toml
 onBoot = "test -x bin/geckols || (mkdir -p bin && go build -o bin/geckols tools/geckols/main.go)"
