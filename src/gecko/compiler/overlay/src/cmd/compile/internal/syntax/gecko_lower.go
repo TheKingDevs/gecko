@@ -184,7 +184,8 @@ func (p *parser) geckoInterfaceDecl() *TypeDecl {
 			continue
 		}
 		typ := p.type_()
-		p.addField(styp, name.Pos(), name, typ, nil)
+		tag := p.oliteral()
+		p.addField(styp, name.Pos(), name, typ, tag)
 		if p.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma) {
 			p.syntaxError("expected , or newline after interface field")
 			p.advance(_Semi, _Rbrace)
@@ -1284,11 +1285,32 @@ func geckoTernary(pos Pos, cond, thenExpr, elseExpr Expr) Expr {
  * compiler never needs a generated Go file on disk.
  */
 func geckoEnsureRuntimeHelpers(p *parser, f *File) {
+	/**
+	 * Helpers are injected per file, so their names carry a per-file
+	 * suffix: two files of one package using print/ternary/null-safety
+	 * would otherwise redeclare the same helpers.
+	 */
+	hash := uint32(2166136261)
+	for _, c := range []byte(p.file.Filename()) {
+		hash ^= uint32(c)
+		hash *= 16777619
+	}
+	suffix := "_" + strconv.FormatUint(uint64(hash), 16)
+	rewrites := make(map[string]string)
+	for _, helper := range []string{
+		"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin",
+		"_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg",
+		"_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs",
+		"_geckoPrint", "_geckoPrintln",
+	} {
+		rewrites[helper] = helper + suffix
+	}
 	for _, decl := range f.DeclList {
-		if fd, ok := decl.(*FuncDecl); ok && fd.Name != nil && fd.Name.Value == "_geckoIsNil" {
+		if fd, ok := decl.(*FuncDecl); ok && fd.Name != nil && fd.Name.Value == rewrites["_geckoIsNil"] {
 			return
 		}
 	}
+	Walk(f, &geckoNameRewriter{names: rewrites})
 	/**
 	 * The helpers are parsed as part of the user file so their positions have
 	 * a real file base. //go:noinline keeps them out of unified export data,
@@ -1444,6 +1466,7 @@ func _geckoPrintln(args ...any) (int, error) {
 			imp.Path.Value = `"strings"`
 		}
 	}
+	Walk(hf, &geckoNameRewriter{names: rewrites})
 	f.DeclList = append(f.DeclList, hf.DeclList...)
 }
 
@@ -2465,6 +2488,24 @@ func geckoSingleArrayLiteral(pos, rbrack Pos, first Expr, expected Expr) Expr {
 		typ = slice
 	}
 	lit := geckoCompositeLit(pos, typ, []Expr{first}, 0, rbrack)
+	if pointer {
+		return geckoUnaryNode(pos, And, lit)
+	}
+	return lit
+}
+
+// geckoEmptyArrayLiteral handles "[]" in a value position: the empty slice
+// literal, typed by the expected type when the declaration supplies one.
+func geckoEmptyArrayLiteral(pos, rbrack Pos, expected Expr) Expr {
+	typ, pointer := geckoDerefExpected(expected)
+	if typ == nil {
+		slice := new(SliceType)
+		slice.pos = pos
+		slice.expr.node.pos = pos
+		slice.Elem = NewName(pos, "any")
+		typ = slice
+	}
+	lit := geckoCompositeLit(pos, typ, []Expr{}, 0, rbrack)
 	if pointer {
 		return geckoUnaryNode(pos, And, lit)
 	}

@@ -1385,8 +1385,16 @@ func (p *parser) operand(keep_parens bool) Expr {
 			return p.arrayType(pos, nil)
 		}
 		if p.tok == _Rbrack {
+			rbrack := p.pos()
 			p.next()
-			return p.sliceType(pos)
+			switch p.tok {
+			case _Name, _Lbrack, _Map, _Struct, _Interface, _Chan, _Operator, _Star, _Func, _Lparen:
+				// "[]T" slice type (or composite literal/conversion).
+				return p.sliceType(pos)
+			}
+			// "[]" alone in a value position is the empty slice literal;
+			// its element type comes from the expected type when known.
+			return geckoEmptyArrayLiteral(pos, rbrack, p.geckoExpected)
 		}
 		if p.tok == _Literal && p.kind == IntLit {
 			length := p.oliteral()
