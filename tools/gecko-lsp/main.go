@@ -1,9 +1,11 @@
-// Command gecko-lsp is a minimal Language Server for Gecko sources.
-//
-// It gives any editor or client that speaks LSP real Gecko highlighting:
-// the client asks for semantic tokens and this server classifies Gecko
-// keywords, types, declarations, strings, numbers and comments. It does
-// not type-check code; use `gecko fmt` and `gecko build` for that.
+/**
+ * Command gecko-lsp is a minimal Language Server for Gecko sources.
+ *
+ * It gives any editor or client that speaks LSP real Gecko highlighting:
+ * the client asks for semantic tokens and this server classifies Gecko
+ * keywords, types, declarations, strings, numbers and comments. It does
+ * not type-check code; use `gecko fmt` and `gecko build` for that.
+ */
 package main
 
 import (

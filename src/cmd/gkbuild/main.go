@@ -1,6 +1,8 @@
-// Command gkbuild lowers the compiler's own Gecko sources with the frozen
-// frontend seed. It is bootstrap plumbing only: the sources it translates keep
-// the original Go logic and differ only in Gecko syntax.
+/**
+ * Command gkbuild lowers the compiler's own Gecko sources with the frozen
+ * frontend seed. It is bootstrap plumbing only: the sources it translates keep
+ * the original Go logic and differ only in Gecko syntax.
+ */
 package main
 
 import (
@@ -66,9 +68,11 @@ func main() {
 		}
 		out = lowerNativeBuiltins(unit.path, out)
 		destination := strings.TrimSuffix(unit.path, ".gk") + ".go"
-		// Never write through a pre-planted symlink: the destination is a
-		// generated file in a scratch tree, so an existing symlink there is
-		// either stale or hostile.
+		/**
+		 * Never write through a pre-planted symlink: the destination is a
+		 * generated file in a scratch tree, so an existing symlink there is
+		 * either stale or hostile.
+		 */
 		if info, err := os.Lstat(destination); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			fail(fmt.Errorf("refusing to write through symlink: %s", destination))
 		}
@@ -127,9 +131,11 @@ func nativeBuiltinName(word string) string {
 	return "_gecko" + strings.ToUpper(word[:1]) + word[1:]
 }
 
-// lowerNativeBuiltins applies the same print/println/quote bridge used by the
-// runtime translator to sources emitted by the frozen frontend seed. This lets
-// the compiler itself use native stderr output without a new keyword.
+/**
+ * lowerNativeBuiltins applies the same print/println/quote bridge used by the
+ * runtime translator to sources emitted by the frozen frontend seed. This lets
+ * the compiler itself use native stderr output without a new keyword.
+ */
 func lowerNativeBuiltins(path string, src []byte) []byte {
 	suffix := builtinSuffix(path)
 	var out strings.Builder
