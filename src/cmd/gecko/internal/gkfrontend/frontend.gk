@@ -2770,7 +2770,7 @@ func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gk
 	if (err = gkValidatePrintErrorIdiom(src, file, tokens); err != null) {
 		return null, err
 	}
-	if (err = gkValidateNullDeref(src, file, tokens); err != null) {
+	if (err = gkValidateNullSafety(src, file, tokens); err != null) {
 		return null, err
 	}
 	if (err = gkValidateLiteralSyntax(src, file, tokens); err != null) {
@@ -2865,112 +2865,4625 @@ func gkValidatePrintErrorIdiom(src: []byte, file: string, tokens: []GkToken): er
 }
 
 /**
- * gkValidateNullDeref rejects a member access or index on a local that is
- * provably null at that point: declared in the same block with an explicit
- * type and a literal null initializer (or an optional type and no
- * initializer, whose zero value is null), never reassigned since, and
- * reached in straight-line code at the declaration depth. That access
- * could only crash with a nil dereference, so a native diagnostic naming
- * the safe-navigation spelling replaces the runtime SIGSEGV.
+ * Null safety is a flow analysis over the token stream, run by Parse on
+ * user sources before compilation. A value that may be null must not be
+ * dereferenced by a field or method access, an index, a call or a '*'
+ * dereference: the access is a compile error that teaches the safe
+ * spelling ('?.', a null check, or the '!' assertion). The analysis
+ * tracks locals and parameters whose type is declared optional
+ * (User?), locals inferred from a same-file function or method that
+ * returns an optional or returns null (including a *Point result),
+ * optional fields and globals, and always-null declarations. A check
+ * narrows a local: the then branch of 'x != null', the else branch of
+ * 'x == null', the code after an early return, throw, break or
+ * continue past 'x == null', the right side of '&&' and '||', and the
+ * branches of a ternary all see the narrowed state. Reassignment
+ * replaces the state, so assigning a maybe-null value after a check
+ * makes the next access an error again, and assigning a non-null
+ * value makes it safe without a check.
  *
- * The check is deliberately narrow. Optional values are nullable pointers
- * today, and direct access on a guarded or non-null optional is valid
- * Gecko that must keep compiling: anything the token stream cannot prove
- * (a call result, a parameter, a field, an access inside a nested block
- * or closure, a reassignment, an address taken) is left to the compiler
- * and the runtime, exactly as before. A file using goto opts out whole,
- * because a label can re-enter a block this linear scan treats as dead.
+ * Fields and globals never narrow like locals, because another call
+ * can change them between the check and the access: 'this.leader.name'
+ * and 'current.name' are errors even after 'if (this.leader != null)';
+ * the fix is '?.' or copying the value to a local and checking that.
+ * A closure is the same boundary: narrowing outside a closure does
+ * not carry into it, because the closure may run after the local is
+ * reassigned, so a captured optional starts maybe-null inside the
+ * closure and must be checked there. A closure that assigns a
+ * captured local, or taking a local's address, invalidates its
+ * narrowing once the enclosing call or statement completes.
+ *
+ * The scope is deliberately the file being parsed, which is user
+ * code: the migrated standard library is compiled by the bundled
+ * driver and never passes through this frontend during a user build,
+ * so its Go-style pointer idioms are not retroactively rejected.
+ * Within the file, a plain *Point parameter or an unknown call result
+ * is trusted non-null (only a declared optional, a known null
+ * return, or an explicit null check makes it tracked), and a
+ * multi-result call is only tracked where a result is declared
+ * optional, because the (value, error) idiom already guards the
+ * value with the error check. Cross-file and imported results are
+ * unknown unless the receiving variable is declared optional.
  */
-func gkValidateNullDeref(src: []byte, file: string, tokens: []GkToken): error {
-	// nullDepth[name] is the brace depth of the null declaration plus
-	// one; zero (or absent) means the name is not provably null.
-	var nullDepth: map[string]int = map[string]int{}
-	var depth: int = 0
-	var deadDepth: int = -1
+type gkNullState int
+
+const (
+	gkNullUnknown: gkNullState = iota
+	gkNullNonNull
+	gkNullMaybe
+	gkNullAlways
+)
+
+interface GkNullVar {
+	state: gkNullState
+	optional: bool
+	primitive: bool
+	zeroNullType: bool
+	elemOptional: bool
+	callResults: []gkNullState
+	funcLevel: int
+}
+
+interface GkNullScope {
+	parent: *GkNullScope
+	vars: map[string]*GkNullVar
+	facts: map[*GkNullVar]gkNullState
+}
+
+interface GkNullRange {
+	from: int
+	to: int
+}
+
+interface GkNullParam {
+	name: string
+	optional: bool
+	primitive: bool
+	zeroNull: bool
+	elemOptional: bool
+	callResults: []gkNullState
+	property: bool
+}
+
+interface GkNullFunc {
+	name: string
+	results: []gkNullState
+	optional: []bool
+	primitive: []bool
+	params: []GkNullParam
+	named: []GkNullParam
+	receiver: string
+	defaults: []GkNullRange
+	bodyFrom: int
+	bodyTo: int
+	hasBody: bool
+}
+
+interface GkNullType {
+	optional: bool
+	elemOptional: bool
+	primitive: bool
+	zeroNull: bool
+	isMap: bool
+	isSlice: bool
+	isChan: bool
+	callResults: []gkNullState
+}
+
+interface GkNullInfo {
+	state: gkNullState
+	elemOptional: bool
+	callResults: []gkNullState
+	results: []gkNullState
+	captured: []*GkNullVar
+	safeCall: bool
+	text: string
+	kind: string
+	v: *GkNullVar
+}
+
+interface GkNullExit {
+	snap: map[*GkNullVar]gkNullState
+	facts: map[*GkNullVar]gkNullState
+}
+
+interface GkNullFlow {
+	falls: bool
+	breaks: []*GkNullExit
+	continues: []*GkNullExit
+}
+
+interface GkNullWork {
+	from: int
+	to: int
+	fn: *GkNullFunc
+	names: []string
+}
+
+interface GkNullFrame {
+	vars: []*GkNullVar
+	isCall: bool
+}
+
+/**
+ * GkNullShared is the mutable analysis state shared with the
+ * sub-checkers that scan template interpolations, whose tokens live
+ * in a different slice but whose scopes and pending invalidations are
+ * the enclosing expression's.
+ */
+interface GkNullShared {
+	pending: []*GkNullFrame
+	assigned: [][]*GkNullVar
+	invalidated: []*GkNullVar
+	funcLevel: int
+	quiet: int
+}
+
+interface GkNullCheck {
+	src: []byte
+	file: string
+	tokens: []GkToken
+	shared: *GkNullShared
+	funcs: map[string]*GkNullFunc
+	funcAmbiguous: map[string]bool
+	methods: map[string]*GkNullFunc
+	methodAmbiguous: map[string]bool
+	fields: map[string]bool
+	fieldCallResults: map[string][]gkNullState
+	fieldAmbiguous: map[string]bool
+	globals: map[string]bool
+	globalCallResults: map[string][]gkNullState
+	aliases: map[string]*GkNullType
+	packages: map[string]bool
+	bodies: []*GkNullFunc
+	work: []*GkNullWork
+	globalInits: []*GkNullWork
+	hasGoto: bool
+}
+
+/**
+ * gkValidateNullSafety runs the null-safety flow analysis described
+ * above. It returns the first unsafe access as a native diagnostic,
+ * or null when every tracked access is guarded, asserted or provably
+ * non-null.
+ */
+func gkValidateNullSafety(src: []byte, file: string, tokens: []GkToken): error {
+	var sig: []GkToken = []GkToken{}
 	var i: int
 	for (i = 0; i < len(tokens); i++) {
-		var tok: GkToken = tokens[i]
-		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+		if (tokens[i].kind == gkTokenComment || tokens[i].kind == gkTokenEOF) {
 			continue
 		}
-		if (gkIsPunctToken(tok, "{")) {
-			depth++
-			continue
+		sig = append(sig, tokens[i])
+	}
+	var c: *GkNullCheck = &GkNullCheck{
+		src: src, file: file, tokens: sig,
+		shared: &GkNullShared{},
+		funcs: map[string]*GkNullFunc{},
+		funcAmbiguous: map[string]bool{},
+		methods: map[string]*GkNullFunc{},
+		methodAmbiguous: map[string]bool{},
+		fields: map[string]bool{},
+		fieldCallResults: map[string][]gkNullState{},
+		fieldAmbiguous: map[string]bool{},
+		globals: map[string]bool{},
+		globalCallResults: map[string][]gkNullState{},
+		aliases: map[string]*GkNullType{},
+		packages: map[string]bool{},
+	}
+	for (i = 0; i < len(sig); i++) {
+		if (gkIsIdentToken(sig[i], "goto")) {
+			c.hasGoto = true
 		}
-		if (gkIsPunctToken(tok, "}")) {
-			depth--
-			if (deadDepth > depth) {
-				deadDepth = -1
-			}
-			continue
+	}
+	c.parseTopLevel()
+	c.inferResults()
+	c.registerGlobalInits()
+	var w: *GkNullWork
+	for (_, w = range c.work) {
+		var err: error = c.runWork(w)
+		if (err != null) {
+			return err
 		}
-		if (tok.kind != gkTokenIdent) {
-			continue
-		}
-		if (tok.text == "goto") {
-			return null
-		}
-		if (tok.text == "return" || tok.text == "throw" ||
-			tok.text == "break" || tok.text == "continue") {
-			if (deadDepth < 0) {
-				deadDepth = depth
-			}
-			continue
-		}
-		if (tok.text == "var") {
-			gkTrackNullDecl(tokens, i, depth, nullDepth)
-			continue
-		}
-		var prevIndex: int = gkPrevSignificantIndex(tokens, i)
-		if (prevIndex >= 0 && (gkIsPunctToken(tokens[prevIndex], ".") ||
-			gkIsPunctToken(tokens[prevIndex], "&"))) {
-			// A selector field, or an address taken that a callee may
-			// write through: neither proves anything about the local.
-			nullDepth[tok.text] = 0
-			continue
-		}
-		var nextIndex: int = gkNextTokenIndex(tokens, i+1)
-		if (nextIndex < 0) {
-			continue
-		}
-		var next: GkToken = tokens[nextIndex]
-		if (gkIsPunctToken(next, "=") && !gkIsAdjacentPunct(tokens, nextIndex, "=")) {
-			nullDepth[tok.text] = 0
-			continue
-		}
-		if ((gkIsPunctToken(next, "+") || gkIsPunctToken(next, "-")) &&
-			(gkIsAdjacentPunct(tokens, nextIndex, "=") ||
-				gkIsAdjacentPunct(tokens, nextIndex, next.text))) {
-			nullDepth[tok.text] = 0
-			continue
-		}
-		if (gkIsPunctToken(next, ",") && gkIsMultiAssignTarget(tokens, i)) {
-			nullDepth[tok.text] = 0
-			continue
-		}
-		if (nullDepth[tok.text] != depth+1) {
-			continue
-		}
-		if (deadDepth >= 0 && depth >= deadDepth) {
-			continue
-		}
-		if (gkIsPunctToken(next, "[")) {
-			return gkSyntaxErrorAt(src, file, tok.offset, next.end,
-				"\""+tok.text+"\" is always null here: assign a value before indexing it")
-		}
-		if (!gkIsPunctToken(next, ".")) {
-			continue
-		}
-		var fieldIndex: int = gkNextTokenIndex(tokens, nextIndex+1)
-		if (fieldIndex < 0 || tokens[fieldIndex].kind != gkTokenIdent) {
-			continue
-		}
-		var field: GkToken = tokens[fieldIndex]
-		return gkSyntaxErrorAt(src, file, tok.offset, field.end,
-			"\""+tok.text+"\" is always null here: use '"+tok.text+"?."+field.text+
-				"' or assign a value first")
 	}
 	return null
+}
+
+// tok returns the token at i, or an EOF token outside the slice.
+func (c: *GkNullCheck) tok(i: int): GkToken {
+	if (i < 0 || i >= len(c.tokens)) {
+		return GkToken{kind: gkTokenEOF}
+	}
+	return c.tokens[i]
+}
+
+// isP reports whether token i is the punctuation text.
+func (c: *GkNullCheck) isP(i: int, text: string): bool {
+	return gkIsPunctToken(c.tok(i), text)
+}
+
+// isId reports whether token i is the identifier text.
+func (c: *GkNullCheck) isId(i: int, text: string): bool {
+	return gkIsIdentToken(c.tok(i), text)
+}
+
+// next returns the first significant index at or after i, skipping
+// newlines, or len(tokens) when there is none.
+func (c: *GkNullCheck) next(i: int): int {
+	var j: int = i
+	for (j < len(c.tokens) && c.tokens[j].kind == gkTokenNewline) {
+		j++
+	}
+	return j
+}
+
+// prev returns the last significant index before i, or -1.
+func (c: *GkNullCheck) prev(i: int): int {
+	var j: int = i - 1
+	for (j >= 0 && c.tokens[j].kind == gkTokenNewline) {
+		j--
+	}
+	return j
+}
+
+/**
+ * pair reports whether tokens i and i+1 are the adjacent punctuation
+ * a and b, as in '?.', '??', '==', '&&' or '+=', which the lexer
+ * emits as separate single-character tokens. Adjacency is what
+ * separates 'x?.y' from a ternary 'x ? .y' spelling and 'x ?? y'
+ * from two nested ternaries.
+ */
+func (c: *GkNullCheck) pair(i: int, a: string, b: string): bool {
+	if (i < 0 || i+1 >= len(c.tokens)) {
+		return false
+	}
+	return c.isP(i, a) && c.isP(i+1, b) && c.tokens[i].end == c.tokens[i+1].offset
+}
+
+// match returns the index of the delimiter matching the opener at i.
+func (c: *GkNullCheck) match(i: int): int {
+	return gkMatchDelimiter(c.tokens, i)
+}
+
+/**
+ * trim shrinks a token range past surrounding newlines and
+ * semicolons.
+ */
+func (c: *GkNullCheck) trim(from: int, to: int): (lo: int, hi: int) {
+	lo = c.next(from)
+	hi = to
+	for (hi > lo && (c.tok(hi-1).kind == gkTokenNewline || c.isP(hi-1, ";"))) {
+		hi--
+	}
+	return lo, hi
+}
+
+/**
+ * unwrap trims a range and removes parentheses that wrap the whole
+ * of it, so '(x)' classifies and narrows like 'x'.
+ */
+func (c: *GkNullCheck) unwrap(from: int, to: int): (lo: int, hi: int) {
+	lo, hi = c.trim(from, to)
+	for (lo < hi && c.isP(lo, "(") && c.match(lo) == hi-1) {
+		lo, hi = c.trim(lo+1, hi-1)
+	}
+	return lo, hi
+}
+
+/**
+ * splitTop splits a range at a top-level punctuation separator,
+ * ignoring separators nested in parentheses, brackets and braces.
+ */
+func (c: *GkNullCheck) splitTop(from: int, to: int, sep: string): []GkNullRange {
+	var parts: []GkNullRange = []GkNullRange{}
+	var depth: int = 0
+	var start: int = from
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		default: {
+			if (depth == 0 && tok.text == sep) {
+				parts = append(parts, GkNullRange{from: start, to: i})
+				start = i + 1
+			}
+		}
+		}
+	}
+	parts = append(parts, GkNullRange{from: start, to: to})
+	return parts
+}
+
+/**
+ * findTopPair returns the first top-level adjacent punctuation pair
+ * a+b in a range, or -1. Operators such as '&&' and '??' are pairs.
+ */
+func (c: *GkNullCheck) findTopPair(from: int, to: int, a: string, b: string): int {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		default: {
+			if (depth == 0 && c.pair(i, a, b)) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+/**
+ * stmtEnd returns the end of the simple statement starting at from:
+ * the first newline or semicolon at nesting depth zero, or the
+ * closing brace of the enclosing block.
+ */
+func (c: *GkNullCheck) stmtEnd(from: int, to: int): int {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (depth == 0 && tok.kind == gkTokenNewline) {
+			return i
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]": {
+			depth--
+		}
+		case "}": {
+			if (depth == 0) {
+				return i
+			}
+			depth--
+		}
+		case ";": {
+			if (depth == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return to
+}
+
+/**
+ * parseTopLevel collects the file's functions, methods, fields,
+ * globals and bodies in source order. Bodies and global
+ * initializers become work items, analyzed after result inference
+ * so a call to a function declared later in the file still
+ * classifies by its returns.
+ */
+func (c: *GkNullCheck) parseTopLevel() {
+	var i: int = 0
+	for (i < len(c.tokens)) {
+		i = c.next(i)
+		if (i >= len(c.tokens)) {
+			break
+		}
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenIdent) {
+			i++
+			continue
+		}
+		switch (tok.text) {
+		case "package": {
+			i = c.stmtEnd(i, len(c.tokens))
+		}
+		case "import": {
+			var end: int = c.stmtEnd(i, len(c.tokens))
+			var k: int
+			for (k = i + 1; k < end; k++) {
+				if (c.tokens[k].kind == gkTokenString) {
+					break
+				}
+				if (c.tokens[k].kind == gkTokenIdent &&
+					c.tokens[k].text != "from" && c.tokens[k].text != "as") {
+					c.packages[c.tokens[k].text] = true
+				}
+			}
+			i = end
+		}
+		case "export": {
+			var j: int = c.next(i + 1)
+			if (c.isP(j, "{")) {
+				var m: int = c.match(j)
+				if (m < 0) {
+					return
+				}
+				i = m + 1
+			} else {
+				i = j
+			}
+		}
+		case "interface": {
+			i = c.parseInterface(i)
+		}
+		case "class": {
+			i = c.parseClass(i)
+		}
+		case "func": {
+			i = c.parseFuncDecl(i)
+		}
+		case "var", "const": {
+			i = c.parseGlobalDecl(i)
+		}
+		case "type": {
+			i = c.parseTypeDecl(i)
+		}
+		default: {
+			i = c.stmtEnd(i, len(c.tokens))
+		}
+		}
+	}
+}
+
+/**
+ * memberEnd returns the end of a class or interface member starting
+ * at from: a newline, comma or semicolon at depth zero, or the
+ * closing brace of the member list.
+ */
+func (c: *GkNullCheck) memberEnd(from: int, to: int): int {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (depth == 0 && tok.kind == gkTokenNewline) {
+			return i
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]": {
+			depth--
+		}
+		case "}": {
+			if (depth == 0) {
+				return i
+			}
+			depth--
+		}
+		case ",", ";": {
+			if (depth == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return to
+}
+
+/**
+ * registerField records a field declaration. A name declared
+ * optional in one type and non-optional in another is ambiguous:
+ * without receiver types the analysis cannot tell which field an
+ * access means, so it stops tracking that name rather than guess.
+ */
+func (c: *GkNullCheck) registerField(name: string, info: *GkNullType) {
+	if (name == "" || name == "_") {
+		return
+	}
+	if (info.optional) {
+		if (c.fieldAmbiguous[name]) {
+			return
+		}
+		if (c.fields[name] == false && c.fieldCallResults[name] == null &&
+			c.fieldSeen(name)) {
+			c.fieldAmbiguous[name] = true
+			delete(c.fields, name)
+			delete(c.fieldCallResults, name)
+			return
+		}
+		c.fields[name] = true
+	} else {
+		if (c.fields[name]) {
+			c.fieldAmbiguous[name] = true
+			delete(c.fields, name)
+			delete(c.fieldCallResults, name)
+			return
+		}
+		c.markFieldSeen(name)
+	}
+	if (len(info.callResults) > 0 && !c.fieldAmbiguous[name]) {
+		c.fieldCallResults[name] = info.callResults
+	}
+}
+
+// fieldSeen reports whether a non-optional field of this name was
+// already registered, using a sentinel entry in fieldCallResults.
+func (c: *GkNullCheck) fieldSeen(name: string): bool {
+	var seen: []gkNullState = c.fieldCallResults["\x00"+name]
+	return seen != null
+}
+
+// markFieldSeen records a non-optional field registration.
+func (c: *GkNullCheck) markFieldSeen(name: string) {
+	if (c.fieldCallResults["\x00"+name] == null) {
+		c.fieldCallResults["\x00"+name] = []gkNullState{}
+	}
+}
+
+/**
+ * registerMethod records a method signature or body by name. Two
+ * methods of the same name whose results disagree on nullability
+ * are ambiguous without receiver types, and calls to that name
+ * classify as unknown instead of guessing.
+ */
+func (c: *GkNullCheck) registerMethod(fn: *GkNullFunc) {
+	if (fn.name == "" || fn.name == "constructor") {
+		return
+	}
+	var old: *GkNullFunc = c.methods[fn.name]
+	if (old == null) {
+		c.methods[fn.name] = fn
+		return
+	}
+	if (gkNullResultsMaybe(old.results) != gkNullResultsMaybe(fn.results)) {
+		c.methodAmbiguous[fn.name] = true
+	}
+	if (gkNullResultsMaybe(fn.results)) {
+		c.methods[fn.name] = fn
+	}
+}
+
+// gkNullResultsMaybe reports whether any result may be null.
+func gkNullResultsMaybe(results: []gkNullState): bool {
+	var s: gkNullState
+	for (_, s = range results) {
+		if (s == gkNullMaybe || s == gkNullAlways) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * parseInterface collects the fields and method signatures of an
+ * interface shape starting at the 'interface' keyword.
+ */
+func (c: *GkNullCheck) parseInterface(i: int): int {
+	var j: int = c.next(i + 1)
+	if (c.tok(j).kind == gkTokenIdent) {
+		j = c.next(j + 1)
+	}
+	if (c.isP(j, "[")) {
+		var m: int = c.match(j)
+		if (m >= 0) {
+			j = c.next(m + 1)
+		}
+	}
+	if (!c.isP(j, "{")) {
+		return c.stmtEnd(i, len(c.tokens))
+	}
+	var close: int = c.match(j)
+	if (close < 0) {
+		return len(c.tokens)
+	}
+	c.parseMembers(j+1, close, false)
+	return close + 1
+}
+
+/**
+ * parseClass collects the fields, constructor and methods of a
+ * class starting at the 'class' keyword.
+ */
+func (c: *GkNullCheck) parseClass(i: int): int {
+	var j: int = c.next(i + 1)
+	if (c.tok(j).kind == gkTokenIdent) {
+		j = c.next(j + 1)
+	}
+	if (c.isP(j, "[")) {
+		var m: int = c.match(j)
+		if (m >= 0) {
+			j = c.next(m + 1)
+		}
+	}
+	for (j < len(c.tokens) && !c.isP(j, "{") &&
+		c.tok(j).kind != gkTokenNewline) {
+		j++
+	}
+	if (!c.isP(j, "{")) {
+		return c.stmtEnd(i, len(c.tokens))
+	}
+	var close: int = c.match(j)
+	if (close < 0) {
+		return len(c.tokens)
+	}
+	c.parseMembers(j+1, close, true)
+	return close + 1
+}
+
+/**
+ * parseMembers walks a class or interface member list. In a class,
+ * members have bodies and field initializers; in an interface they
+ * are field and method signatures. Constructor property parameters
+ * declare fields.
+ */
+func (c: *GkNullCheck) parseMembers(from: int, to: int, isClass: bool) {
+	var i: int = from
+	for (i < to) {
+		i = c.next(i)
+		for (i < to && (c.isP(i, ",") || c.isP(i, ";"))) {
+			i = c.next(i + 1)
+		}
+		if (i >= to) {
+			break
+		}
+		var start: int = i
+		for (c.tok(i).kind == gkTokenIdent &&
+			(c.tok(i).text == "public" || c.tok(i).text == "private" ||
+				c.tok(i).text == "protected" || c.tok(i).text == "static" ||
+				c.tok(i).text == "readonly" || c.tok(i).text == "async")) {
+			i = c.next(i + 1)
+		}
+		if (c.tok(i).kind != gkTokenIdent) {
+			i = c.memberEnd(start, to) + 1
+			continue
+		}
+		var name: string = c.tokens[i].text
+		var j: int = c.next(i + 1)
+		if (c.isP(j, "[")) {
+			var gm: int = c.match(j)
+			if (gm >= 0) {
+				j = c.next(gm + 1)
+			}
+		}
+		if (c.isP(j, "(")) {
+			// A method or constructor: params, optional result, body.
+			var fn: *GkNullFunc = c.parseSignature(name, j, to)
+			if (fn == null) {
+				i = c.memberEnd(start, to) + 1
+				continue
+			}
+			var p: GkNullParam
+			for (_, p = range fn.params) {
+				if (p.property) {
+					c.registerField(p.name, &GkNullType{
+						optional: p.optional, elemOptional: p.elemOptional,
+						primitive: p.primitive, callResults: p.callResults,
+					})
+				}
+			}
+			if (isClass) {
+				c.registerMethod(fn)
+				if (fn.hasBody) {
+					c.bodies = append(c.bodies, fn)
+					c.work = append(c.work, &GkNullWork{from: fn.bodyFrom, fn: fn})
+					i = fn.bodyTo + 1
+					continue
+				}
+			} else {
+				c.registerMethod(fn)
+			}
+			i = c.memberEnd(start, to) + 1
+			continue
+		}
+		if (c.isP(j, ":")) {
+			var end: int = c.memberEnd(start, to)
+			var eq: int = c.findTopAssign(j+1, end)
+			var typeTo: int = end
+			if (eq >= 0) {
+				typeTo = eq
+				c.work = append(c.work, &GkNullWork{from: eq + 1, to: end})
+			}
+			c.registerField(name, c.typeInfo(j+1, typeTo))
+			i = end + 1
+			continue
+		}
+		// An embedded type or a field with an inferred type.
+		i = c.memberEnd(start, to) + 1
+	}
+}
+
+/**
+ * findTopAssign returns the first top-level single '=' in a range,
+ * ignoring '==', '<=', '>=' and '!=' pairs and nested delimiters.
+ */
+func (c: *GkNullCheck) findTopAssign(from: int, to: int): int {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		case "=": {
+			if (depth == 0 && !c.pair(i, "=", "=") &&
+				!c.pair(i-1, "=", "=") && !c.pair(i-1, "<", "=") &&
+				!c.pair(i-1, ">", "=") && !c.pair(i-1, "!", "=") &&
+				!c.pair(i-1, "+", "=") && !c.pair(i-1, "-", "=") &&
+				!c.pair(i-1, "*", "=") && !c.pair(i-1, "/", "=") &&
+				!c.pair(i-1, "%", "=") && !c.pair(i-1, ":", "=")) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+/**
+ * parseFuncDecl collects a function or receiver method starting at
+ * the 'func' keyword and returns the index just past it.
+ */
+func (c: *GkNullCheck) parseFuncDecl(i: int): int {
+	var j: int = c.next(i + 1)
+	var receiver: string = ""
+	if (c.isP(j, "(")) {
+		// A receiver: (name: *Type) name(params) ...
+		var m: int = c.match(j)
+		if (m < 0) {
+			return len(c.tokens)
+		}
+		var params: []GkNullParam = c.parseParams(j+1, m, null)
+		if (len(params) > 0) {
+			receiver = params[0].name
+		}
+		j = c.next(m + 1)
+	}
+	if (c.tok(j).kind != gkTokenIdent) {
+		return c.stmtEnd(i, len(c.tokens))
+	}
+	var name: string = c.tokens[j].text
+	j = c.next(j + 1)
+	if (c.isP(j, "[")) {
+		var m2: int = c.match(j)
+		if (m2 >= 0) {
+			j = c.next(m2 + 1)
+		}
+	}
+	if (!c.isP(j, "(")) {
+		return c.stmtEnd(i, len(c.tokens))
+	}
+	var fn: *GkNullFunc = c.parseSignature(name, j, len(c.tokens))
+	if (fn == null) {
+		return c.stmtEnd(i, len(c.tokens))
+	}
+	fn.receiver = receiver
+	if (receiver != "") {
+		c.registerMethod(fn)
+	} else {
+		if (c.funcs[name] != null) {
+			c.funcAmbiguous[name] = true
+		} else {
+			c.funcs[name] = fn
+		}
+	}
+	if (fn.hasBody) {
+		c.bodies = append(c.bodies, fn)
+		c.work = append(c.work, &GkNullWork{from: fn.bodyFrom, fn: fn})
+		return fn.bodyTo + 1
+	}
+	return c.stmtEnd(i, len(c.tokens))
+}
+
+/**
+ * parseSignature parses '(params) [: result] [{ body }]' starting
+ * at the parameter list opener. The result may be a single type, a
+ * parenthesized list of named results, or absent. A body brace at
+ * depth zero ends the result; without one the declaration is a
+ * signature only.
+ */
+func (c: *GkNullCheck) parseSignature(name: string, open: int, limit: int): *GkNullFunc {
+	var close: int = c.match(open)
+	if (close < 0 || close > limit) {
+		return null
+	}
+	var fn: *GkNullFunc = &GkNullFunc{name: name}
+	fn.params = c.parseParams(open+1, close, fn)
+	var j: int = c.next(close + 1)
+	if (c.isP(j, ":")) {
+		var resultFrom: int = c.next(j + 1)
+		var resultTo: int = resultFrom
+		var depth: int = 0
+		for (resultTo < limit) {
+			var tok: GkToken = c.tokens[resultTo]
+			if (depth == 0 && tok.kind == gkTokenNewline) {
+				break
+			}
+			if (tok.kind == gkTokenPunct) {
+				if (tok.text == "{" && depth == 0) {
+					break
+				}
+				if (tok.text == "(" || tok.text == "[") {
+					depth++
+				}
+				if (tok.text == ")" || tok.text == "]") {
+					if (depth == 0) {
+						break
+					}
+					depth--
+				}
+				if (tok.text == "}" && depth == 0) {
+					break
+				}
+				if ((tok.text == "," || tok.text == ";") && depth == 0) {
+					break
+				}
+			}
+			resultTo++
+		}
+		c.parseResult(fn, resultFrom, resultTo)
+		j = c.next(resultTo)
+	}
+	if (c.isP(j, "{")) {
+		var bodyClose: int = c.match(j)
+		if (bodyClose >= 0) {
+			fn.hasBody = true
+			fn.bodyFrom = j + 1
+			fn.bodyTo = bodyClose
+		}
+	}
+	// Declared optional results are maybe-null by contract, whatever
+	// the body returns; other results start unknown and inference
+	// widens them from the return statements.
+	var k: int
+	for (k = 0; k < len(fn.optional); k++) {
+		var state: gkNullState = gkNullUnknown
+		if (fn.optional[k]) {
+			state = gkNullMaybe
+		}
+		fn.results = append(fn.results, state)
+	}
+	return fn
+}
+
+/**
+ * parseResult fills a function's result shape from a result type
+ * range: one type, or a parenthesized list whose entries may name
+ * the result ('u: User?'), making it a local in the body.
+ */
+func (c: *GkNullCheck) parseResult(fn: *GkNullFunc, from: int, to: int) {
+	var lo, hi = c.unwrap(from, to)
+	if (lo >= hi) {
+		return
+	}
+	if (c.isP(from, "(") || (lo != from)) {
+		// unwrap removed the result parentheses: a list, unless the
+		// single entry is one plain type with no name.
+		var parts: []GkNullRange = c.splitTop(lo, hi, ",")
+		var named: bool = len(parts) > 1
+		if (!named && len(parts) == 1) {
+			var colon: int = c.findTopColon(parts[0].from, parts[0].to)
+			if (colon < 0) {
+				var info: *GkNullType = c.typeInfo(lo, hi)
+				fn.optional = append(fn.optional, info.optional)
+				fn.primitive = append(fn.primitive, info.primitive)
+				return
+			}
+		}
+		var part: GkNullRange
+		for (_, part = range parts) {
+			var pLo, pHi = c.trim(part.from, part.to)
+			if (pLo >= pHi) {
+				continue
+			}
+			var colon2: int = c.findTopColon(pLo, pHi)
+			if (colon2 >= 0 && c.tok(c.next(pLo)).kind == gkTokenIdent &&
+				c.next(c.next(pLo)+1) == colon2) {
+				var info2: *GkNullType = c.typeInfo(colon2+1, pHi)
+				fn.optional = append(fn.optional, info2.optional)
+				fn.primitive = append(fn.primitive, info2.primitive)
+				fn.named = append(fn.named, GkNullParam{
+					name: c.tokens[c.next(pLo)].text,
+					optional: info2.optional, primitive: info2.primitive,
+					zeroNull: info2.zeroNull && !info2.isMap && !info2.isSlice && !info2.isChan && !info2.optional,
+					elemOptional: info2.elemOptional,
+					callResults: info2.callResults,
+				})
+			} else {
+				var info3: *GkNullType = c.typeInfo(pLo, pHi)
+				fn.optional = append(fn.optional, info3.optional)
+				fn.primitive = append(fn.primitive, info3.primitive)
+			}
+		}
+		return
+	}
+	var info4: *GkNullType = c.typeInfo(lo, hi)
+	if (c.isId(lo, "void") && hi == lo+1) {
+		return
+	}
+	fn.optional = append(fn.optional, info4.optional)
+	fn.primitive = append(fn.primitive, info4.primitive)
+}
+
+/**
+ * findTopColon returns the first top-level ':' in a range that is
+ * not part of ':=' or a ternary, or -1.
+ */
+func (c: *GkNullCheck) findTopColon(from: int, to: int): int {
+	var depth: int = 0
+	var questions: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		case "?": {
+			if (depth == 0 && !c.pair(i, "?", ".") && !c.pair(i, "?", "?")) {
+				questions++
+			}
+		}
+		case ":": {
+			if (depth == 0 && !c.pair(i, ":", "=")) {
+				if (questions > 0) {
+					questions--
+				} else {
+					return i
+				}
+			}
+		}
+		}
+	}
+	return -1
+}
+
+/**
+ * parseParams parses a parameter list range. Each entry is
+ * '[public] name [: type] [= default]'; a bare name shares the type
+ * of the next typed entry, as in 'a, b: int', and a name with no
+ * type anywhere is an untyped common-mode parameter. Defaults are
+ * recorded on the function so they are scanned with the body.
+ */
+func (c: *GkNullCheck) parseParams(from: int, to: int, fn: *GkNullFunc): []GkNullParam {
+	var params: []GkNullParam = []GkNullParam{}
+	var pending: []GkNullParam = []GkNullParam{}
+	var parts: []GkNullRange = c.splitTop(from, to, ",")
+	var part: GkNullRange
+	for (_, part = range parts) {
+		var lo, hi = c.trim(part.from, part.to)
+		if (lo >= hi) {
+			continue
+		}
+		var property: bool = false
+		for (c.tok(lo).kind == gkTokenIdent &&
+			(c.tok(lo).text == "public" || c.tok(lo).text == "private" ||
+				c.tok(lo).text == "protected" || c.tok(lo).text == "readonly")) {
+			property = true
+			lo = c.next(lo + 1)
+		}
+		if (c.tok(lo).kind != gkTokenIdent) {
+			continue
+		}
+		var param: GkNullParam = GkNullParam{
+			name: c.tokens[lo].text, property: property,
+		}
+		var j: int = c.next(lo + 1)
+		if (j >= hi) {
+			pending = append(pending, param)
+			continue
+		}
+		if (c.isP(j, ":")) {
+			var eq: int = c.findTopAssign(j+1, hi)
+			var typeTo: int = hi
+			if (eq >= 0) {
+				typeTo = eq
+				if (fn != null) {
+					fn.defaults = append(fn.defaults, GkNullRange{from: eq + 1, to: hi})
+				}
+			}
+			var info: *GkNullType = c.typeInfo(j+1, typeTo)
+			param.optional = info.optional
+			param.primitive = info.primitive
+			param.zeroNull = info.zeroNull && !info.isMap && !info.isSlice && !info.isChan && !info.optional
+			param.elemOptional = info.elemOptional
+			param.callResults = info.callResults
+			var p: GkNullParam
+			for (_, p = range pending) {
+				p.optional = info.optional
+				p.primitive = info.primitive
+				p.zeroNull = info.zeroNull && !info.isMap && !info.isSlice && !info.isChan && !info.optional
+				p.elemOptional = info.elemOptional
+				p.callResults = info.callResults
+				params = append(params, p)
+			}
+			pending = []GkNullParam{}
+			params = append(params, param)
+			continue
+		}
+		// A Go-style 'name Type' entry from migrated signatures.
+		var info2: *GkNullType = c.typeInfo(j, hi)
+		param.optional = info2.optional
+		param.primitive = info2.primitive
+		param.zeroNull = info2.zeroNull && !info2.isMap && !info2.isSlice && !info2.isChan && !info2.optional
+		param.elemOptional = info2.elemOptional
+		param.callResults = info2.callResults
+		var p2: GkNullParam
+		for (_, p2 = range pending) {
+			p2.optional = info2.optional
+			p2.primitive = info2.primitive
+			p2.zeroNull = info2.zeroNull && !info2.isMap && !info2.isSlice && !info2.isChan && !info2.optional
+			params = append(params, p2)
+		}
+		pending = []GkNullParam{}
+		params = append(params, param)
+	}
+	var rest: GkNullParam
+	for (_, rest = range pending) {
+		params = append(params, rest)
+	}
+	return params
+}
+
+/**
+ * typeInfo classifies a type expression for null safety: whether
+ * the type itself is optional (a trailing top-level '?'), whether
+ * its elements are optional ('map[string]User?', '[]User?',
+ * 'chan User?'), whether it is a function type with known results,
+ * and whether its zero value is null. A plain pointer, slice, map,
+ * channel, function or interface type is not optional: only the
+ * declared '?' makes the contract.
+ */
+func (c: *GkNullCheck) typeInfo(from: int, to: int): *GkNullType {
+	var info: *GkNullType = &GkNullType{}
+	var lo, hi = c.unwrap(from, to)
+	if (lo >= hi) {
+		return info
+	}
+	if (c.isId(lo, "func") && c.isP(c.next(lo+1), "(")) {
+		info.zeroNull = true
+		var open: int = c.next(lo + 1)
+		var close: int = c.match(open)
+		if (close >= 0) {
+			var j: int = c.next(close + 1)
+			if (c.isP(j, ":")) {
+				var fn: *GkNullFunc = &GkNullFunc{}
+				c.parseResult(fn, j+1, hi)
+				var k: int
+				for (k = 0; k < len(fn.optional); k++) {
+					var state: gkNullState = gkNullUnknown
+					if (fn.optional[k]) {
+						state = gkNullMaybe
+					}
+					info.callResults = append(info.callResults, state)
+				}
+			}
+		}
+		return info
+	}
+	if (c.isP(hi-1, "?")) {
+		var inner: *GkNullType = c.typeInfo(lo, hi-1)
+		if (c.isP(lo, "[") || c.isId(lo, "map") || c.isId(lo, "chan")) {
+			// The '?' binds to the element: a map of optional users
+			// is itself a plain map.
+			info.elemOptional = true
+			info.zeroNull = true
+			return info
+		}
+		info.optional = true
+		info.elemOptional = inner.elemOptional
+		info.callResults = inner.callResults
+		info.zeroNull = true
+		return info
+	}
+	if (c.isP(lo, "*") || (c.isP(lo, "[") && c.isP(c.next(lo+1), "]")) ||
+		c.isId(lo, "map") || c.isId(lo, "chan") || c.isId(lo, "interface")) {
+		info.zeroNull = true
+		info.isMap = c.isId(lo, "map")
+		info.isChan = c.isId(lo, "chan")
+		info.isSlice = c.isP(lo, "[") && c.isP(c.next(lo+1), "]")
+		if (c.isId(lo, "map")) {
+			// map[K]V: the value type follows the key bracket.
+			var bracket: int = c.next(lo + 1)
+			if (c.isP(bracket, "[")) {
+				var m: int = c.match(bracket)
+				if (m >= 0 && m+1 < hi) {
+					var value: *GkNullType = c.typeInfo(m+1, hi)
+					info.elemOptional = value.optional || value.elemOptional
+				}
+			}
+		}
+		if (c.isP(lo, "[") && c.isP(c.next(lo+1), "]")) {
+			var elem: *GkNullType = c.typeInfo(c.next(lo+1)+1, hi)
+			info.elemOptional = elem.optional || elem.elemOptional
+		}
+		return info
+	}
+	if (hi == lo+1 && c.tok(lo).kind == gkTokenIdent) {
+		var name: string = c.tokens[lo].text
+		switch (name) {
+		case "int", "int8", "int16", "int32", "int64",
+			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+			"float32", "float64", "number", "string", "bool", "boolean",
+			"byte", "rune", "void", "error", "any": {
+			info.primitive = true
+			return info
+		}
+		}
+		var alias: *GkNullType = c.aliases[name]
+		if (alias != null) {
+			return alias
+		}
+	}
+	return info
+}
+
+/**
+ * parseGlobalDecl collects a package-level var or const, grouped or
+ * single, registers declared optional globals, and queues each
+ * initializer for analysis.
+ */
+func (c: *GkNullCheck) parseGlobalDecl(i: int): int {
+	var isConst: bool = c.isId(i, "const")
+	var j: int = c.next(i + 1)
+	if (c.isP(j, "(")) {
+		var close: int = c.match(j)
+		if (close < 0) {
+			return len(c.tokens)
+		}
+		var k: int = j + 1
+		for (k < close) {
+			k = c.next(k)
+			if (k >= close) {
+				break
+			}
+			var end: int = c.memberEnd(k, close)
+			c.registerGlobalLine(k, end, isConst)
+			k = end + 1
+		}
+		return close + 1
+	}
+	var end2: int = c.stmtEnd(i, len(c.tokens))
+	c.registerGlobalLine(j, end2, isConst)
+	return end2
+}
+
+/**
+ * registerGlobalLine records one global declaration line without
+ * its 'var' keyword: names, an optional type and an initializer.
+ */
+func (c: *GkNullCheck) registerGlobalLine(from: int, to: int, isConst: bool) {
+	var names, typeFrom, typeTo, initFrom, initTo = c.parseDeclParts(from, to)
+	if (len(names) == 0) {
+		return
+	}
+	var info: *GkNullType = &GkNullType{}
+	if (typeFrom >= 0) {
+		info = c.typeInfo(typeFrom, typeTo)
+	}
+	if (!isConst && info.optional) {
+		var name: string
+		for (_, name = range names) {
+			c.globals[name] = true
+		}
+	}
+	if (len(info.callResults) > 0) {
+		var name2: string
+		for (_, name2 = range names) {
+			c.globalCallResults[name2] = info.callResults
+		}
+	}
+	if (initFrom >= 0) {
+		var work: *GkNullWork = &GkNullWork{
+			from: initFrom, to: initTo, names: names,
+		}
+		c.work = append(c.work, work)
+		if (!isConst) {
+			c.globalInits = append(c.globalInits, work)
+		}
+	}
+}
+
+/**
+ * parseDeclParts splits a declaration without its keyword into the
+ * declared names, the type range (-1 when absent) and the
+ * initializer range (-1 when absent): 'a, b: Type = value'.
+ */
+func (c: *GkNullCheck) parseDeclParts(from: int, to: int): (names: []string, typeFrom: int, typeTo: int, initFrom: int, initTo: int) {
+	names = []string{}
+	typeFrom = -1
+	typeTo = -1
+	initFrom = -1
+	initTo = -1
+	var lo, hi = c.trim(from, to)
+	var i: int = lo
+	for (i < hi && c.tok(i).kind == gkTokenIdent) {
+		names = append(names, c.tokens[i].text)
+		var j: int = c.next(i + 1)
+		if (c.isP(j, ",")) {
+			var k: int = c.next(j + 1)
+			if (c.tok(k).kind == gkTokenIdent &&
+				(c.isP(c.next(k+1), ",") || c.isP(c.next(k+1), ":") ||
+					c.isP(c.next(k+1), "=") || c.next(k+1) >= hi)) {
+				i = k
+				continue
+			}
+		}
+		i = j
+		break
+	}
+	if (i < hi && c.isP(i, ":")) {
+		typeFrom = c.next(i + 1)
+		var eq: int = c.findTopAssign(typeFrom, hi)
+		if (eq >= 0) {
+			typeTo = eq
+			initFrom = eq + 1
+			initTo = hi
+		} else {
+			typeTo = hi
+		}
+		return names, typeFrom, typeTo, initFrom, initTo
+	}
+	if (i < hi && c.isP(i, "=") && !c.pair(i, "=", "=")) {
+		initFrom = i + 1
+		initTo = hi
+	}
+	return names, typeFrom, typeTo, initFrom, initTo
+}
+
+/**
+ * parseTypeDecl records a type alias whose target is optional or a
+ * function type, and the members of an interface type. Other type
+ * declarations carry no null contract.
+ */
+func (c: *GkNullCheck) parseTypeDecl(i: int): int {
+	var j: int = c.next(i + 1)
+	if (c.isP(j, "(")) {
+		var close: int = c.match(j)
+		if (close < 0) {
+			return len(c.tokens)
+		}
+		return close + 1
+	}
+	if (c.tok(j).kind != gkTokenIdent) {
+		return c.stmtEnd(i, len(c.tokens))
+	}
+	var name: string = c.tokens[j].text
+	j = c.next(j + 1)
+	if (c.isP(j, "[")) {
+		var m: int = c.match(j)
+		if (m >= 0) {
+			j = c.next(m + 1)
+		}
+	}
+	if (c.isP(j, "=")) {
+		j = c.next(j + 1)
+	}
+	if (c.isId(j, "interface") && c.isP(c.next(j+1), "{")) {
+		var open: int = c.next(j + 1)
+		var close2: int = c.match(open)
+		if (close2 >= 0) {
+			c.parseMembers(open+1, close2, false)
+			return close2 + 1
+		}
+	}
+	var end: int = c.stmtEnd(i, len(c.tokens))
+	var info: *GkNullType = c.typeInfo(j, end)
+	if (info.optional || len(info.callResults) > 0 || info.elemOptional) {
+		c.aliases[name] = info
+	}
+	return end
+}
+
+/**
+ * inferResults widens each function's results from its return
+ * statements until stable, so a call to a same-file function that
+ * returns null or an optional classifies maybe-null at the caller.
+ * Multi-result functions are not inferred: the (value, error)
+ * idiom guards the value with the error, and only a declared
+ * optional result is tracked there. Primitive and error results
+ * are never tracked.
+ */
+func (c: *GkNullCheck) inferResults() {
+	var rounds: int = len(c.bodies) + 2
+	var round: int
+	for (round = 0; round < rounds; round++) {
+		var changed: bool = false
+		var fn: *GkNullFunc
+		for (_, fn = range c.bodies) {
+			if (len(fn.results) > 1 ||
+				(len(fn.results) == 1 && (fn.optional[0] || fn.primitive[0]))) {
+				continue
+			}
+			var state, seen = c.inferReturnState(fn)
+			if (!seen) {
+				continue
+			}
+			if (len(fn.results) == 0) {
+				// A common-mode function with no result annotation
+				// that returns a value has one inferred result.
+				fn.results = []gkNullState{state}
+				fn.optional = []bool{false}
+				fn.primitive = []bool{false}
+				changed = true
+				continue
+			}
+			var widened: gkNullState = gkNullWiden(fn.results[0], state)
+			if (widened != fn.results[0]) {
+				fn.results[0] = widened
+				changed = true
+			}
+		}
+		if (!changed) {
+			break
+		}
+	}
+	// A method name whose bodies now disagree is ambiguous.
+	var name: string
+	var fn2: *GkNullFunc
+	for (name, fn2 = range c.methods) {
+		var other: *GkNullFunc
+		for (_, other = range c.bodies) {
+			if (other.name == name && other != fn2 &&
+				gkNullResultsMaybe(other.results) != gkNullResultsMaybe(fn2.results)) {
+				c.methodAmbiguous[name] = true
+			}
+		}
+	}
+}
+
+/**
+ * gkNullWiden joins an inferred result state with a new observation
+ * monotonically: maybe absorbs everything, and always mixed with
+ * anything else becomes maybe.
+ */
+func gkNullWiden(current: gkNullState, next: gkNullState): gkNullState {
+	if (current == gkNullMaybe || next == gkNullMaybe) {
+		return gkNullMaybe
+	}
+	if (current == gkNullAlways && next != gkNullAlways) {
+		return gkNullMaybe
+	}
+	if (next == gkNullAlways && current != gkNullUnknown) {
+		return gkNullMaybe
+	}
+	if (next == gkNullAlways) {
+		return gkNullAlways
+	}
+	if (current == gkNullNonNull || next == gkNullNonNull) {
+		if (current == gkNullUnknown && next == gkNullNonNull) {
+			return gkNullNonNull
+		}
+		if (current == gkNullNonNull && next == gkNullUnknown) {
+			return gkNullUnknown
+		}
+		return gkNullNonNull
+	}
+	return gkNullUnknown
+}
+
+/**
+ * inferReturnState classifies a body's return expressions quietly,
+ * with parameters at their declared states. Returns inside nested
+ * closures belong to the closure, not to this function.
+ */
+func (c: *GkNullCheck) inferReturnState(fn: *GkNullFunc): (state: gkNullState, seen: bool) {
+	var scope: *GkNullScope = c.bodyScope(fn)
+	state = gkNullUnknown
+	seen = false
+	var i: int = fn.bodyFrom
+	for (i < fn.bodyTo) {
+		var skip: int = c.closureEnd(i, fn.bodyTo)
+		if (skip > i) {
+			i = skip
+			continue
+		}
+		if (c.isId(i, "return")) {
+			var end: int = c.stmtEnd(i, fn.bodyTo)
+			var lo, hi = c.trim(i+1, end)
+			if (lo < hi) {
+				var parts: []GkNullRange = c.splitTop(lo, hi, ",")
+				if (len(parts) == 1) {
+					c.shared.quiet++
+					var info, _ = c.scanExpr(parts[0].from, parts[0].to, scope)
+					c.shared.quiet--
+					if (!seen) {
+						state = info.state
+						seen = true
+					} else {
+						state = gkNullWiden(state, info.state)
+					}
+				}
+			}
+			i = end
+			continue
+		}
+		i++
+	}
+	if (!seen && len(fn.named) == 1) {
+		// A bare return of a named result: its declared state.
+		if (fn.named[0].optional) {
+			return gkNullMaybe, true
+		}
+	}
+	return state, seen
+}
+
+/**
+ * closureEnd returns the index just past a closure literal starting
+ * at i, or i itself when no closure starts there. It lets scans
+ * that belong to the enclosing function skip closure bodies.
+ */
+func (c: *GkNullCheck) closureEnd(i: int, limit: int): int {
+	var bodyOpen: int = c.closureBodyOpen(i, limit)
+	if (bodyOpen < 0) {
+		return i
+	}
+	var close: int = c.match(bodyOpen)
+	if (close < 0) {
+		return limit
+	}
+	return close + 1
+}
+
+/**
+ * closureBodyOpen returns the opening brace of a closure literal
+ * starting at i: 'func (params) [: result] {', '(params) [: result]
+ * => {' or 'name => {'. It returns -1 when no closure starts at i.
+ */
+func (c: *GkNullCheck) closureBodyOpen(i: int, limit: int): int {
+	if (c.isId(i, "func")) {
+		var j: int = c.next(i + 1)
+		if (!c.isP(j, "(")) {
+			return -1
+		}
+		var close: int = c.match(j)
+		if (close < 0) {
+			return -1
+		}
+		var k: int = c.next(close + 1)
+		if (c.isP(k, ":")) {
+			k = c.next(k + 1)
+			for (k < limit && !c.isP(k, "{") &&
+				c.tok(k).kind != gkTokenNewline) {
+				if (c.isP(k, "(")) {
+					var m: int = c.match(k)
+					if (m < 0) {
+						return -1
+					}
+					k = c.next(m + 1)
+					continue
+				}
+				k++
+			}
+		}
+		if (c.isP(k, "{")) {
+			return k
+		}
+		return -1
+	}
+	if (c.isP(i, "(")) {
+		var close2: int = c.match(i)
+		if (close2 < 0) {
+			return -1
+		}
+		var k2: int = c.next(close2 + 1)
+		if (c.isP(k2, ":")) {
+			// A result type, then '=>'. A ternary or a parenthesized
+			// expression has no '=>' after the type.
+			var m2: int = k2 + 1
+			for (m2 < limit && c.tok(m2).text != "=>" &&
+				c.tok(m2).kind != gkTokenNewline && !c.isP(m2, "{")) {
+				if (c.isP(m2, "(") || c.isP(m2, "[")) {
+					var mm: int = c.match(m2)
+					if (mm < 0) {
+						return -1
+					}
+					m2 = mm + 1
+					continue
+				}
+				m2++
+			}
+			if (c.tok(m2).text == "=>") {
+				var open: int = c.next(m2 + 1)
+				if (c.isP(open, "{")) {
+					return open
+				}
+			}
+			return -1
+		}
+		if (c.tok(k2).text == "=>") {
+			var open2: int = c.next(k2 + 1)
+			if (c.isP(open2, "{")) {
+				return open2
+			}
+		}
+		return -1
+	}
+	if (c.tok(i).kind == gkTokenIdent && c.tok(c.next(i+1)).text == "=>") {
+		var open3: int = c.next(c.next(i+1) + 1)
+		if (c.isP(open3, "{")) {
+			return open3
+		}
+	}
+	return -1
+}
+
+/**
+ * registerGlobalInits classifies global initializers quietly so a
+ * global inferred from a maybe-null call is tracked in every body,
+ * even one declared before the global. The initializers themselves
+ * are scanned for errors later, in source order, as work items.
+ */
+func (c: *GkNullCheck) registerGlobalInits() {
+	var work: *GkNullWork
+	for (_, work = range c.globalInits) {
+		var scope: *GkNullScope = c.newScope(null)
+		c.pushPending(false)
+		c.shared.quiet++
+		var info, _ = c.scanExpr(work.from, work.to, scope)
+		c.shared.quiet--
+		c.popPending(scope, false)
+		if (info.state == gkNullMaybe || info.state == gkNullAlways) {
+			var name: string
+			for (_, name = range work.names) {
+				c.globals[name] = true
+			}
+		}
+		if (len(info.callResults) > 0) {
+			var name2: string
+			for (_, name2 = range work.names) {
+				c.globalCallResults[name2] = info.callResults
+			}
+		}
+	}
+}
+
+/**
+ * runWork analyzes one body or initializer in source order.
+ */
+func (c: *GkNullCheck) runWork(work: *GkNullWork): error {
+	if (work.fn != null) {
+		var scope: *GkNullScope = c.bodyScope(work.fn)
+		var def: GkNullRange
+		for (_, def = range work.fn.defaults) {
+			c.pushPending(false)
+			var _, err = c.scanExpr(def.from, def.to, scope)
+			c.popPending(scope, true)
+			if (err != null) {
+				return err
+			}
+		}
+		var _, err2 = c.execStmts(work.fn.bodyFrom, work.fn.bodyTo, scope)
+		return err2
+	}
+	var scope2: *GkNullScope = c.newScope(null)
+	c.pushPending(false)
+	var _, err3 = c.scanExpr(work.from, work.to, scope2)
+	c.popPending(scope2, true)
+	return err3
+}
+
+/**
+ * bodyScope builds the scope a body starts in: parameters at their
+ * declared states (an optional parameter is maybe-null, like a
+ * local), named results at their zero states, and the receiver.
+ */
+func (c: *GkNullCheck) bodyScope(fn: *GkNullFunc): *GkNullScope {
+	return c.bodyScopeParent(fn, null, false)
+}
+
+/**
+ * bodyScopeParent builds a body scope under a parent scope. For a
+ * closure, captured optionals from the parent chain start
+ * maybe-null: narrowing outside the closure does not carry in.
+ */
+func (c: *GkNullCheck) bodyScopeParent(fn: *GkNullFunc, parent: *GkNullScope, captured: bool): *GkNullScope {
+	var scope: *GkNullScope = c.newScope(parent)
+	if (captured && parent != null) {
+		var outerFacts: map[*GkNullVar]gkNullState = c.effectiveFacts(parent)
+		var ov: *GkNullVar
+		for (_, ov = range c.chainVars(parent)) {
+			var fact: gkNullState
+			var ok: bool
+			fact, ok = outerFacts[ov]
+			if (ov.optional || (ok && fact == gkNullNonNull && ov.zeroNullType)) {
+				scope.facts[ov] = gkNullMaybe
+			}
+		}
+	}
+	if (fn.receiver != "" && fn.receiver != "_") {
+		scope.vars[fn.receiver] = &GkNullVar{
+			state: gkNullUnknown, funcLevel: c.shared.funcLevel,
+		}
+	}
+	var p: GkNullParam
+	for (_, p = range fn.params) {
+		if (p.name == "" || p.name == "_") {
+			continue
+		}
+		var state: gkNullState = gkNullUnknown
+		if (p.optional) {
+			state = gkNullMaybe
+		}
+		scope.vars[p.name] = &GkNullVar{
+			state: state, optional: p.optional, primitive: p.primitive,
+			zeroNullType: p.zeroNull,
+			elemOptional: p.elemOptional, callResults: p.callResults,
+			funcLevel: c.shared.funcLevel,
+		}
+	}
+	for (_, p = range fn.named) {
+		if (p.name == "" || p.name == "_") {
+			continue
+		}
+		var state2: gkNullState = gkNullUnknown
+		if (p.optional || p.zeroNull) {
+			state2 = gkNullAlways
+		}
+		scope.vars[p.name] = &GkNullVar{
+			state: state2, optional: p.optional, primitive: p.primitive,
+			zeroNullType: p.zeroNull,
+			elemOptional: p.elemOptional, callResults: p.callResults,
+			funcLevel: c.shared.funcLevel,
+		}
+	}
+	return scope
+}
+
+/**
+ * newScope creates a child scope. Facts are the narrowing overlay:
+ * a check records a fact in the branch scope instead of mutating
+ * the variable, so the narrowing ends with the branch, an
+ * assignment shadows it with the assigned state, and a closure,
+ * which starts with its own facts, does not inherit it.
+ */
+func (c: *GkNullCheck) newScope(parent: *GkNullScope): *GkNullScope {
+	return &GkNullScope{
+		parent: parent,
+		vars: map[string]*GkNullVar{},
+		facts: map[*GkNullVar]gkNullState{},
+	}
+}
+
+// childScope creates a branch scope carrying the given facts.
+func (c: *GkNullCheck) childScope(parent: *GkNullScope, facts: map[*GkNullVar]gkNullState): *GkNullScope {
+	var scope: *GkNullScope = c.newScope(parent)
+	var v: *GkNullVar
+	var state: gkNullState
+	for (v, state = range facts) {
+		scope.facts[v] = state
+	}
+	return scope
+}
+
+// lookup finds a local variable by name through the scope chain.
+func (c: *GkNullCheck) lookup(scope: *GkNullScope, name: string): *GkNullVar {
+	var s: *GkNullScope = scope
+	for (s != null) {
+		var v: *GkNullVar = s.vars[name]
+		if (v != null) {
+			return v
+		}
+		s = s.parent
+	}
+	return null
+}
+
+/**
+ * effectiveState is a variable's state here: the innermost fact
+ * about it, or its flow state when no check narrowed it.
+ */
+func (c: *GkNullCheck) effectiveState(scope: *GkNullScope, v: *GkNullVar): gkNullState {
+	var s: *GkNullScope = scope
+	for (s != null) {
+		var state: gkNullState
+		var ok: bool
+		state, ok = s.facts[v]
+		if (ok) {
+			return state
+		}
+		s = s.parent
+	}
+	return v.state
+}
+
+// chainVars collects every variable visible in a scope chain.
+func (c: *GkNullCheck) chainVars(scope: *GkNullScope): []*GkNullVar {
+	var vars: []*GkNullVar = []*GkNullVar{}
+	var s: *GkNullScope = scope
+	for (s != null) {
+		var v: *GkNullVar
+		for (_, v = range s.vars) {
+			vars = append(vars, v)
+		}
+		s = s.parent
+	}
+	return vars
+}
+
+// snapshot records the flow state of every visible variable.
+func (c: *GkNullCheck) snapshot(scope: *GkNullScope): map[*GkNullVar]gkNullState {
+	var snap: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var v: *GkNullVar
+	for (_, v = range c.chainVars(scope)) {
+		snap[v] = v.state
+	}
+	return snap
+}
+
+/**
+ * effectiveFacts collects the facts visible in a scope chain, the
+ * innermost scope winning. A branch's end facts are what the code
+ * after the branch may keep when that branch is the only way
+ * through, or what all fallthrough branches agree on.
+ */
+func (c: *GkNullCheck) effectiveFacts(scope: *GkNullScope): map[*GkNullVar]gkNullState {
+	var chain: []*GkNullScope = []*GkNullScope{}
+	var s: *GkNullScope = scope
+	for (s != null) {
+		chain = append(chain, s)
+		s = s.parent
+	}
+	var facts: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var i: int
+	for (i = len(chain) - 1; i >= 0; i--) {
+		var v: *GkNullVar
+		var state: gkNullState
+		for (v, state = range chain[i].facts) {
+			facts[v] = state
+		}
+	}
+	return facts
+}
+
+// gkNullJoin joins two flow states at a control-flow merge.
+func gkNullJoin(a: gkNullState, b: gkNullState): gkNullState {
+	if (a == b) {
+		return a
+	}
+	if (a == gkNullMaybe || b == gkNullMaybe) {
+		return gkNullMaybe
+	}
+	if (a == gkNullAlways || b == gkNullAlways) {
+		return gkNullMaybe
+	}
+	// Unknown is trusted non-null, so it absorbs a proven non-null.
+	return gkNullUnknown
+}
+
+/**
+ * mergePaths merges the fallthrough paths of a construct into the
+ * enclosing scope: flow states join, facts that every path agrees
+ * on carry over, and a variable assigned on some path gets an
+ * explicit fact here so an outer narrowing cannot leak past the
+ * assignment. It returns the merged snapshot.
+ */
+func (c: *GkNullCheck) mergePaths(scope: *GkNullScope, snaps: []map[*GkNullVar]gkNullState, factSets: []map[*GkNullVar]gkNullState, assigned: []*GkNullVar): map[*GkNullVar]gkNullState {
+	var merged: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var visible: map[*GkNullVar]bool = map[*GkNullVar]bool{}
+	var v: *GkNullVar
+	for (_, v = range c.chainVars(scope)) {
+		visible[v] = true
+	}
+	if (len(snaps) > 0) {
+		var snap: map[*GkNullVar]gkNullState
+		for (_, snap = range snaps) {
+			var state: gkNullState
+			for (v, state = range snap) {
+				if (!visible[v]) {
+					continue
+				}
+				var old: gkNullState
+				var ok: bool
+				old, ok = merged[v]
+				if (ok) {
+					merged[v] = gkNullJoin(old, state)
+				} else {
+					merged[v] = state
+				}
+			}
+		}
+		for (v, _ = range merged) {
+			v.state = merged[v]
+		}
+	}
+	if (len(factSets) > 0) {
+		var common: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+		var state2: gkNullState
+		for (v, state2 = range factSets[0]) {
+			if (!visible[v]) {
+				continue
+			}
+			var agree: bool = true
+			var k: int
+			for (k = 1; k < len(factSets); k++) {
+				var other: gkNullState
+				var ok2: bool
+				other, ok2 = factSets[k][v]
+				if (!ok2 || other != state2) {
+					agree = false
+				}
+			}
+			if (agree) {
+				common[v] = state2
+			}
+		}
+		for (v, state2 = range common) {
+			scope.facts[v] = state2
+		}
+		for (_, v = range assigned) {
+			if (!visible[v]) {
+				continue
+			}
+			var _, ok3 = common[v]
+			if (!ok3) {
+				var mergedState: gkNullState
+				var ok4: bool
+				mergedState, ok4 = merged[v]
+				if (ok4) {
+					scope.facts[v] = mergedState
+				} else {
+					scope.facts[v] = v.state
+				}
+			}
+		}
+	}
+	return merged
+}
+
+/**
+ * pushAssigned starts collecting the variables assigned inside a
+ * construct, so merges know which outer narrowings the construct
+ * may have invalidated. Nested constructs collect into every open
+ * set.
+ */
+func (c: *GkNullCheck) pushAssigned() {
+	c.shared.assigned = append(c.shared.assigned, []*GkNullVar{})
+}
+
+// popAssigned ends the innermost assignment collection.
+func (c: *GkNullCheck) popAssigned(): []*GkNullVar {
+	var n: int = len(c.shared.assigned)
+	if (n == 0) {
+		return []*GkNullVar{}
+	}
+	var assigned: []*GkNullVar = c.shared.assigned[n-1]
+	c.shared.assigned = c.shared.assigned[:n-1]
+	return assigned
+}
+
+// recordAssigned notes an assignment in every open collection.
+func (c: *GkNullCheck) recordAssigned(v: *GkNullVar) {
+	var i: int
+	for (i = 0; i < len(c.shared.assigned); i++) {
+		c.shared.assigned[i] = append(c.shared.assigned[i], v)
+	}
+}
+
+/**
+ * pushPending starts a frame of invalidations that take effect
+ * when the frame completes: a call frame completes when the call
+ * returns, a statement frame at the end of the statement. Taking a
+ * local's address or creating a closure that assigns it queues an
+ * invalidation, because the callee or closure may run and assign
+ * null before the next access.
+ */
+func (c: *GkNullCheck) pushPending(isCall: bool) {
+	c.shared.pending = append(c.shared.pending, &GkNullFrame{isCall: isCall})
+}
+
+// addPending queues a variable for invalidation in the open frame.
+func (c: *GkNullCheck) addPending(v: *GkNullVar) {
+	if (v == null || !v.optional) {
+		return
+	}
+	var n: int = len(c.shared.pending)
+	if (n == 0) {
+		return
+	}
+	c.shared.pending[n-1].vars = append(c.shared.pending[n-1].vars, v)
+}
+
+/**
+ * addPendingCaptured queues a captured variable a closure assigns,
+ * including a pointer-like local whose narrowing the assignment
+ * may undo when the closure runs.
+ */
+func (c: *GkNullCheck) addPendingCaptured(v: *GkNullVar) {
+	if (v == null || (!v.optional && v.state == gkNullUnknown)) {
+		return
+	}
+	var n: int = len(c.shared.pending)
+	if (n == 0) {
+		return
+	}
+	c.shared.pending[n-1].vars = append(c.shared.pending[n-1].vars, v)
+}
+
+/**
+ * popPending completes the innermost frame. When apply is set, its
+ * variables widen to maybe-null in the given scope: the call or
+ * statement that could have assigned them has completed.
+ */
+func (c: *GkNullCheck) popPending(scope: *GkNullScope, apply: bool) {
+	var n: int = len(c.shared.pending)
+	if (n == 0) {
+		return
+	}
+	var frame: *GkNullFrame = c.shared.pending[n-1]
+	c.shared.pending = c.shared.pending[:n-1]
+	if (apply) {
+		c.applyInvalidations(scope, frame.vars)
+	}
+}
+
+// applyInvalidations widens variables to maybe-null here and
+// records the invalidation so enclosing condition facts about them
+// can be dropped.
+func (c: *GkNullCheck) applyInvalidations(scope: *GkNullScope, vars: []*GkNullVar) {
+	var v: *GkNullVar
+	for (_, v = range vars) {
+		if (!v.optional && v.state == gkNullUnknown) {
+			continue
+		}
+		v.state = gkNullMaybe
+		scope.facts[v] = gkNullMaybe
+		c.shared.invalidated = append(c.shared.invalidated, v)
+		c.recordAssigned(v)
+	}
+}
+
+/**
+ * dropInvalidatedFacts removes facts about variables invalidated
+ * since the mark from a fact set: a check that ran before a call
+ * that may have assigned the variable no longer narrows it.
+ */
+func (c: *GkNullCheck) dropInvalidatedFacts(facts: map[*GkNullVar]gkNullState, mark: int) {
+	var i: int
+	for (i = mark; i < len(c.shared.invalidated); i++) {
+		delete(facts, c.shared.invalidated[i])
+	}
+}
+
+// widenAll widens every tracked local in scope to maybe-null, as at
+// a goto label that any path may reach.
+func (c: *GkNullCheck) widenAll(scope: *GkNullScope) {
+	var v: *GkNullVar
+	for (_, v = range c.chainVars(scope)) {
+		if (v.optional) {
+			v.state = gkNullMaybe
+			scope.facts[v] = gkNullMaybe
+		}
+	}
+}
+
+/**
+ * accessError builds the diagnostic for an unsafe access, teaching
+ * the correction that fits the base: safe navigation, a check, an
+ * assertion, or copying a field or global to a local first. In
+ * quiet classification it returns null and the caller keeps the
+ * maybe-null state.
+ */
+func (c: *GkNullCheck) accessError(from: GkToken, to: GkToken, info: *GkNullInfo, what: string, field: string): error {
+	if (c.shared.quiet > 0) {
+		return null
+	}
+	var base: string = info.text
+	if (base == "") {
+		base = "value"
+	}
+	var msg: string = ""
+	if (info.state == gkNullAlways) {
+		if (what == "index") {
+			msg = `"${base}" is always null here: assign a value before indexing it`
+		} else if (what == "call") {
+			msg = `"${base}" is always null here: assign a value before calling it`
+		} else if (what == "deref") {
+			msg = `"${base}" is always null here: assign a value before dereferencing it`
+		} else {
+			msg = `"${base}" is always null here: use '${base}?.${field}' or assign a value first`
+		}
+		return gkSyntaxErrorAt(c.src, c.file, from.offset, to.end, msg)
+	}
+	if (what == "index") {
+		if (info.kind == "local") {
+			msg = `"${base}" may be null here: check 'if (${base} != null)' first or assert '${base}![...]'`
+		} else {
+			msg = `"${base}" may be null here: assign it to a variable and check that first, or assert '${base}![...]'`
+		}
+	} else if (what == "call") {
+		msg = `"${base}" may be null here: check it before calling it or assert '${base}!(...)'`
+	} else if (what == "deref") {
+		msg = `"${base}" may be null here: check it before dereferencing it or assert '${base}!' first`
+	} else if (info.kind == "field" || info.kind == "global") {
+		msg = `"${base}" may be null here: fields and globals do not narrow like locals, so use '${base}?.${field}' or copy it to a local variable and check that first`
+	} else if (info.kind == "local") {
+		msg = `"${base}" may be null here: use '${base}?.${field}', check 'if (${base} != null)' first, or assert '${base}!.${field}'`
+		if (info.v != null && info.v.funcLevel < c.shared.funcLevel) {
+			msg = msg + `; a check outside the closure does not carry into it, so check inside the closure`
+		}
+	} else {
+		msg = `"${base}" may be null here: use '${base}?.${field}' or assign it to a variable and check that first`
+	}
+	return gkSyntaxErrorAt(c.src, c.file, from.offset, to.end, msg)
+}
+
+/**
+ * execStmts analyzes a statement list in a scope and reports how
+ * control leaves it: falling through, or only by break, continue,
+ * return or throw. Statements after an unconditional exit are
+ * unreachable and skipped, unless the file uses goto, where a
+ * label may re-enter them with every narrowing widened.
+ */
+func (c: *GkNullCheck) execStmts(from: int, to: int, scope: *GkNullScope): (flow: *GkNullFlow, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var i: int = from
+	for (i < to) {
+		i = c.next(i)
+		for (i < to && c.isP(i, ";")) {
+			i = c.next(i + 1)
+		}
+		if (i >= to || c.isP(i, "}")) {
+			break
+		}
+		// A label may be reached from any goto: widen narrowings.
+		if (c.tok(i).kind == gkTokenIdent && c.isP(c.next(i+1), ":") &&
+			!c.pair(c.next(i+1), ":", "=")) {
+			c.widenAll(scope)
+			i = c.next(i+1) + 1
+			continue
+		}
+		var stmtFlow: *GkNullFlow
+		var next: int
+		if (c.isId(i, "if")) {
+			stmtFlow, next, err = c.execIf(i, to, scope)
+		} else if (c.isId(i, "while")) {
+			stmtFlow, next, err = c.execWhile(i, to, scope)
+		} else if (c.isId(i, "for")) {
+			stmtFlow, next, err = c.execFor(i, to, scope)
+		} else if (c.isId(i, "switch") || c.isId(i, "select")) {
+			stmtFlow, next, err = c.execSwitch(i, to, scope)
+		} else if (c.isId(i, "try")) {
+			stmtFlow, next, err = c.execTry(i, to, scope)
+		} else if (c.isP(i, "{")) {
+			var close: int = c.match(i)
+			if (close < 0 || close > to) {
+				close = to
+			}
+			var child: *GkNullScope = c.newScope(scope)
+			c.pushAssigned()
+			stmtFlow, err = c.execStmts(i+1, close, child)
+			var assigned: []*GkNullVar = c.popAssigned()
+			if (err == null && stmtFlow.falls) {
+				var snaps: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{c.snapshot(child)}
+				var factSets: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{c.effectiveFacts(child)}
+				c.mergePaths(scope, snaps, factSets, assigned)
+			}
+			next = close + 1
+		} else {
+			var end: int = c.stmtEnd(i, to)
+			stmtFlow, err = c.execSimple(i, end, scope)
+			next = end
+		}
+		if (err != null) {
+			return flow, err
+		}
+		var exit: *GkNullExit
+		for (_, exit = range stmtFlow.breaks) {
+			flow.breaks = append(flow.breaks, exit)
+		}
+		for (_, exit = range stmtFlow.continues) {
+			flow.continues = append(flow.continues, exit)
+		}
+		i = next
+		if (!stmtFlow.falls) {
+			flow.falls = false
+			if (!c.hasGoto) {
+				return flow, null
+			}
+			c.widenAll(scope)
+			flow.falls = true
+		}
+	}
+	return flow, null
+}
+
+/**
+ * exitHere records a break or continue leaving the current scope.
+ */
+func (c: *GkNullCheck) exitHere(scope: *GkNullScope): *GkNullExit {
+	return &GkNullExit{
+		snap: c.snapshot(scope),
+		facts: c.effectiveFacts(scope),
+	}
+}
+
+/**
+ * execSimple analyzes one simple statement: a declaration, an
+ * assignment, a return or throw, a break or continue, or an
+ * expression. Pending invalidations apply when it completes.
+ */
+func (c: *GkNullCheck) execSimple(from: int, to: int, scope: *GkNullScope): (flow: *GkNullFlow, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var lo, hi = c.trim(from, to)
+	if (lo >= hi) {
+		return flow, null
+	}
+	c.pushPending(false)
+	if (c.isId(lo, "return") || c.isId(lo, "throw")) {
+		var parts: []GkNullRange = c.splitTop(lo+1, hi, ",")
+		var part: GkNullRange
+		for (_, part = range parts) {
+			var pLo, pHi = c.trim(part.from, part.to)
+			if (pLo < pHi) {
+				var _, scanErr = c.scanExpr(pLo, pHi, scope)
+				if (scanErr != null) {
+					c.popPending(scope, false)
+					return flow, scanErr
+				}
+			}
+		}
+		c.popPending(scope, true)
+		flow.falls = false
+		return flow, null
+	}
+	if (c.isId(lo, "break") || c.isId(lo, "fallthrough")) {
+		c.popPending(scope, false)
+		flow.falls = false
+		flow.breaks = append(flow.breaks, c.exitHere(scope))
+		return flow, null
+	}
+	if (c.isId(lo, "continue")) {
+		c.popPending(scope, false)
+		flow.falls = false
+		flow.continues = append(flow.continues, c.exitHere(scope))
+		return flow, null
+	}
+	if (c.isId(lo, "goto")) {
+		c.popPending(scope, false)
+		c.widenAll(scope)
+		flow.falls = false
+		return flow, null
+	}
+	if (c.isId(lo, "var") || c.isId(lo, "const")) {
+		err = c.execDecl(lo, hi, scope)
+		c.popPending(scope, true)
+		return flow, err
+	}
+	if (c.isId(lo, "defer") || c.isId(lo, "go")) {
+		var _, scanErr2 = c.scanExpr(lo+1, hi, scope)
+		c.popPending(scope, true)
+		return flow, scanErr2
+	}
+	var assignAt: int = c.findTopAssign(lo, hi)
+	if (assignAt >= 0) {
+		err = c.execAssign(lo, assignAt, hi, scope)
+		c.popPending(scope, true)
+		return flow, err
+	}
+	var _, scanErr3 = c.scanExpr(lo, hi, scope)
+	c.popPending(scope, true)
+	if (scanErr3 != null) {
+		return flow, scanErr3
+	}
+	if (c.isPanicCall(lo, hi)) {
+		flow.falls = false
+	}
+	return flow, null
+}
+
+/**
+ * isPanicCall reports whether a statement is a panic or os.Exit
+ * call, which never falls through: a guard that panics on null
+ * narrows the code after it like an early return.
+ */
+func (c: *GkNullCheck) isPanicCall(from: int, to: int): bool {
+	var lo, hi = c.trim(from, to)
+	if (c.isId(lo, "panic") && c.isP(c.next(lo+1), "(")) {
+		return true
+	}
+	if (c.isId(lo, "os") && c.isP(c.next(lo+1), ".") &&
+		c.isId(c.next(c.next(lo+1)+1), "Exit")) {
+		return true
+	}
+	return hi < lo
+}
+
+/**
+ * execDecl analyzes a local var or const declaration, grouped or
+ * single, and declares its names in the scope with the state their
+ * type and initializer prove.
+ */
+func (c: *GkNullCheck) execDecl(from: int, to: int, scope: *GkNullScope): error {
+	var isConst: bool = c.isId(from, "const")
+	var j: int = c.next(from + 1)
+	if (c.isP(j, "(")) {
+		var close: int = c.match(j)
+		if (close < 0) {
+			close = to
+		}
+		var k: int = j + 1
+		for (k < close) {
+			k = c.next(k)
+			if (k >= close) {
+				break
+			}
+			var end: int = c.memberEnd(k, close)
+			var err: error = c.execDeclLine(k, end, scope, isConst)
+			if (err != null) {
+				return err
+			}
+			k = end + 1
+		}
+		return null
+	}
+	return c.execDeclLine(j, to, scope, isConst)
+}
+
+/**
+ * execDeclLine analyzes one declaration line without its keyword.
+ * The initializer is scanned before the names are declared, so it
+ * cannot read the variables it creates. A declared optional with
+ * a non-null initializer starts narrowed; with an unknown
+ * initializer it starts maybe-null; with no initializer it is
+ * always null until assigned, as is a pointer, slice, map,
+ * channel or function variable with no initializer.
+ */
+func (c: *GkNullCheck) execDeclLine(from: int, to: int, scope: *GkNullScope, isConst: bool): error {
+	var names, typeFrom, typeTo, initFrom, initTo = c.parseDeclParts(from, to)
+	if (len(names) == 0) {
+		var _, err = c.scanExpr(from, to, scope)
+		return err
+	}
+	var info: *GkNullType = &GkNullType{}
+	if (typeFrom >= 0) {
+		info = c.typeInfo(typeFrom, typeTo)
+	}
+	var states: []gkNullState = []gkNullState{}
+	var callResults: []gkNullState = info.callResults
+	var elemOptional: bool = info.elemOptional
+	if (initFrom >= 0) {
+		var parts: []GkNullRange = c.splitTop(initFrom, initTo, ",")
+		if (len(parts) == 1 && len(names) > 1) {
+			var expr, err2 = c.scanExpr(parts[0].from, parts[0].to, scope)
+			if (err2 != null) {
+				return err2
+			}
+			var results: []gkNullState = expr.callResults
+			if (len(results) == 0) {
+				results = c.callResultsOf(parts[0].from, parts[0].to, scope)
+			}
+			var k: int
+			for (k = 0; k < len(names); k++) {
+				var state: gkNullState = gkNullUnknown
+				if (k < len(results)) {
+					state = results[k]
+				}
+				states = append(states, state)
+			}
+		} else {
+			var part: GkNullRange
+			for (_, part = range parts) {
+				var expr2, err3 = c.scanExpr(part.from, part.to, scope)
+				if (err3 != null) {
+					return err3
+				}
+				states = append(states, expr2.state)
+				if (len(expr2.callResults) > 0) {
+					callResults = expr2.callResults
+				}
+				if (expr2.elemOptional) {
+					elemOptional = true
+				}
+			}
+		}
+	}
+	var k2: int
+	for (k2 = 0; k2 < len(names); k2++) {
+		var name: string = names[k2]
+		if (name == "_") {
+			continue
+		}
+		var v: *GkNullVar = &GkNullVar{
+			optional: info.optional, primitive: info.primitive,
+			zeroNullType: info.zeroNull && !info.isMap && !info.isSlice && !info.isChan && !info.optional,
+			elemOptional: elemOptional, callResults: callResults,
+			funcLevel: c.shared.funcLevel,
+		}
+		if (isConst) {
+			v.state = gkNullUnknown
+			v.optional = false
+		} else if (initFrom >= 0) {
+			var state2: gkNullState = gkNullUnknown
+			if (k2 < len(states)) {
+				state2 = states[k2]
+			}
+			c.applyAssignedState(v, state2, info)
+		} else if (info.optional ||
+			(info.zeroNull && !info.isMap && !info.isSlice && !info.isChan)) {
+			// Always null until assigned, but only a declared
+			// optional stays tracked after an unknown assignment:
+			// 'var tmp: *os.File' filled by a (value, error) call
+			// is the trusted idiom, not an optional.
+			v.state = gkNullAlways
+		} else {
+			v.state = gkNullUnknown
+		}
+		scope.vars[name] = v
+	}
+	return null
+}
+
+/**
+ * applyAssignedState sets a variable's state from an assigned
+ * value's state. A maybe-null or always-null value makes the
+ * variable tracked optional; an unknown value widens a declared
+ * optional to maybe-null and is trusted non-null otherwise; a
+ * non-null value narrows any variable.
+ */
+func (c: *GkNullCheck) applyAssignedState(v: *GkNullVar, state: gkNullState, declared: *GkNullType) {
+	if (v.primitive) {
+		v.state = gkNullUnknown
+		return
+	}
+	switch (state) {
+	case gkNullMaybe, gkNullAlways: {
+		v.state = state
+		if (!v.zeroNullType) {
+			v.optional = true
+		}
+	}
+	case gkNullNonNull: {
+		v.state = gkNullNonNull
+	}
+	default: {
+		if (v.optional || (declared != null && declared.optional)) {
+			v.state = gkNullMaybe
+			v.optional = true
+		} else {
+			v.state = gkNullUnknown
+		}
+	}
+	}
+}
+
+/**
+ * execAssign analyzes an assignment statement. The left side is
+ * scanned for unsafe accesses ('u.name = x' dereferences u), the
+ * right side is classified, and each plain local target takes the
+ * assigned state, invalidating any earlier narrowing. Assigning a
+ * maybe-null value to a field through 'this' registers the field
+ * optional for the rest of the file.
+ */
+func (c: *GkNullCheck) execAssign(from: int, assignAt: int, to: int, scope: *GkNullScope): error {
+	var targets: []GkNullRange = c.splitTop(from, assignAt, ",")
+	var target: GkNullRange
+	for (_, target = range targets) {
+		var lo, hi = c.trim(target.from, target.to)
+		if (lo < hi && !(hi == lo+1 && c.tok(lo).kind == gkTokenIdent)) {
+			var _, err = c.scanExpr(lo, hi, scope)
+			if (err != null) {
+				return err
+			}
+		}
+	}
+	var parts: []GkNullRange = c.splitTop(assignAt+1, to, ",")
+	var states: []gkNullState = []gkNullState{}
+	var infos: []*GkNullInfo = []*GkNullInfo{}
+	if (len(parts) == 1 && len(targets) > 1) {
+		var expr, err2 = c.scanExpr(parts[0].from, parts[0].to, scope)
+		if (err2 != null) {
+			return err2
+		}
+		var results: []gkNullState = expr.callResults
+		if (len(results) == 0) {
+			results = c.callResultsOf(parts[0].from, parts[0].to, scope)
+		}
+		var k: int
+		for (k = 0; k < len(targets); k++) {
+			var state: gkNullState = gkNullUnknown
+			if (k < len(results)) {
+				state = results[k]
+			}
+			states = append(states, state)
+			infos = append(infos, &GkNullInfo{state: state})
+		}
+	} else {
+		var part: GkNullRange
+		for (_, part = range parts) {
+			var expr2, err3 = c.scanExpr(part.from, part.to, scope)
+			if (err3 != null) {
+				return err3
+			}
+			states = append(states, expr2.state)
+			infos = append(infos, expr2)
+		}
+	}
+	var k2: int
+	for (k2 = 0; k2 < len(targets); k2++) {
+		var lo2, hi2 = c.trim(targets[k2].from, targets[k2].to)
+		var state2: gkNullState = gkNullUnknown
+		if (k2 < len(states)) {
+			state2 = states[k2]
+		}
+		if (hi2 == lo2+1 && c.tok(lo2).kind == gkTokenIdent) {
+			var name: string = c.tokens[lo2].text
+			if (name == "_") {
+				continue
+			}
+			var v: *GkNullVar = c.lookup(scope, name)
+			if (v == null) {
+				if (c.globals[name]) {
+					// A global keeps its maybe-null state: assigning
+					// it here does not narrow later accesses.
+					continue
+				}
+				v = &GkNullVar{funcLevel: c.shared.funcLevel}
+				scope.vars[name] = v
+			}
+			c.applyAssignedState(v, state2, null)
+			if (k2 < len(infos)) {
+				if (len(infos[k2].callResults) > 0) {
+					v.callResults = infos[k2].callResults
+				}
+				if (infos[k2].elemOptional) {
+					v.elemOptional = true
+				}
+			}
+			scope.facts[v] = v.state
+			c.recordAssigned(v)
+			continue
+		}
+		// this.field = maybeNull registers the field optional.
+		if ((state2 == gkNullMaybe || state2 == gkNullAlways) &&
+			c.isId(lo2, "this") && c.isP(c.next(lo2+1), ".") &&
+			c.tok(c.next(c.next(lo2+1)+1)).kind == gkTokenIdent &&
+			c.next(c.next(c.next(lo2+1)+1)+1) >= hi2) {
+			var field: string = c.tokens[c.next(c.next(lo2+1)+1)].text
+			if (!c.fieldAmbiguous[field]) {
+				c.fields[field] = true
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * condParts splits a control condition into an optional init
+ * statement and the condition itself, at a top-level semicolon.
+ */
+func (c: *GkNullCheck) condParts(from: int, to: int): (initFrom: int, initTo: int, condFrom: int, condTo: int) {
+	var parts: []GkNullRange = c.splitTop(from, to, ";")
+	if (len(parts) >= 2) {
+		return parts[0].from, parts[0].to, parts[1].from, parts[1].to
+	}
+	return -1, -1, from, to
+}
+
+/**
+ * execIf analyzes an if statement. The then branch sees the
+ * condition's true facts and the else branch its false facts, so
+ * 'if (x != null)' narrows the then branch and 'if (x == null)'
+ * narrows the else branch and, when the then branch exits, the
+ * code after the statement.
+ */
+func (c: *GkNullCheck) execIf(i: int, limit: int, scope: *GkNullScope): (flow: *GkNullFlow, next: int, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var open: int = c.next(i + 1)
+	if (!c.isP(open, "(")) {
+		var end: int = c.stmtEnd(i, limit)
+		flow, err = c.execSimple(i, end, scope)
+		return flow, end, err
+	}
+	var close: int = c.match(open)
+	if (close < 0) {
+		return flow, limit, null
+	}
+	var bodyOpen: int = c.next(close + 1)
+	if (!c.isP(bodyOpen, "{")) {
+		return flow, close + 1, null
+	}
+	var bodyClose: int = c.match(bodyOpen)
+	if (bodyClose < 0) {
+		return flow, limit, null
+	}
+	var ifScope: *GkNullScope = c.newScope(scope)
+	c.pushAssigned()
+	c.pushPending(false)
+	var initFrom, initTo, condFrom, condTo = c.condParts(open+1, close)
+	if (initFrom >= 0) {
+		var _, initErr = c.execSimple(initFrom, initTo, ifScope)
+		if (initErr != null) {
+			c.popPending(ifScope, false)
+			c.popAssigned()
+			return flow, bodyClose + 1, initErr
+		}
+	}
+	var mark: int = len(c.shared.invalidated)
+	var trueFacts, falseFacts, condErr = c.scanCond(condFrom, condTo, ifScope)
+	c.popPending(ifScope, true)
+	c.dropInvalidatedFacts(trueFacts, mark)
+	c.dropInvalidatedFacts(falseFacts, mark)
+	if (condErr != null) {
+		c.popAssigned()
+		return flow, bodyClose + 1, condErr
+	}
+	var thenScope: *GkNullScope = c.childScope(ifScope, trueFacts)
+	var thenFlow: *GkNullFlow
+	thenFlow, err = c.execStmts(bodyOpen+1, bodyClose, thenScope)
+	if (err != null) {
+		c.popAssigned()
+		return flow, bodyClose + 1, err
+	}
+	next = bodyClose + 1
+	var elseScope: *GkNullScope = c.childScope(ifScope, falseFacts)
+	var elseFlow: *GkNullFlow = &GkNullFlow{falls: true}
+	var elseAt: int = c.next(bodyClose + 1)
+	if (c.isId(elseAt, "else")) {
+		var afterElse: int = c.next(elseAt + 1)
+		if (c.isId(afterElse, "if")) {
+			elseFlow, next, err = c.execIf(afterElse, limit, elseScope)
+		} else if (c.isP(afterElse, "{")) {
+			var elseClose: int = c.match(afterElse)
+			if (elseClose < 0) {
+				elseClose = limit
+			}
+			elseFlow, err = c.execStmts(afterElse+1, elseClose, elseScope)
+			next = elseClose + 1
+		}
+		if (err != null) {
+			c.popAssigned()
+			return flow, next, err
+		}
+	}
+	var assigned: []*GkNullVar = c.popAssigned()
+	var snaps: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	var factSets: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	if (thenFlow.falls) {
+		snaps = append(snaps, c.snapshot(thenScope))
+		factSets = append(factSets, c.effectiveFacts(thenScope))
+	}
+	if (elseFlow.falls) {
+		snaps = append(snaps, c.snapshot(elseScope))
+		factSets = append(factSets, c.effectiveFacts(elseScope))
+	}
+	flow.falls = thenFlow.falls || elseFlow.falls
+	var exit: *GkNullExit
+	for (_, exit = range thenFlow.breaks) {
+		flow.breaks = append(flow.breaks, exit)
+	}
+	for (_, exit = range elseFlow.breaks) {
+		flow.breaks = append(flow.breaks, exit)
+	}
+	for (_, exit = range thenFlow.continues) {
+		flow.continues = append(flow.continues, exit)
+	}
+	for (_, exit = range elseFlow.continues) {
+		flow.continues = append(flow.continues, exit)
+	}
+	if (flow.falls) {
+		c.mergePaths(scope, snaps, factSets, assigned)
+	} else if (len(flow.breaks) == 0 && len(flow.continues) == 0) {
+		// Both branches exit the function; widen for dead code.
+		c.widenAll(scope)
+	}
+	return flow, next, null
+}
+
+/**
+ * assignedMaybeVars pre-scans a loop or try body for assignments
+ * that may leave a tracked local maybe-null, including assignments
+ * inside closures in the body. A later iteration, or the catch
+ * block, may observe that state even when the first entry could
+ * not, so the body entry widens those variables unless the loop
+ * condition re-narrows them.
+ */
+func (c: *GkNullCheck) assignedMaybeVars(from: int, to: int, scope: *GkNullScope): []*GkNullVar {
+	var declared: map[string]bool = map[string]bool{}
+	var i: int
+	for (i = from; i < to; i++) {
+		if (c.isId(i, "var")) {
+			var j: int = c.next(i + 1)
+			if (c.tok(j).kind == gkTokenIdent) {
+				declared[c.tokens[j].text] = true
+			}
+		}
+	}
+	var vars: []*GkNullVar = []*GkNullVar{}
+	var seen: map[*GkNullVar]bool = map[*GkNullVar]bool{}
+	for (i = from; i < to; i++) {
+		if (c.tok(i).kind != gkTokenIdent || declared[c.tokens[i].text]) {
+			continue
+		}
+		var v: *GkNullVar = c.lookup(scope, c.tokens[i].text)
+		if (v == null || seen[v]) {
+			continue
+		}
+		var prev: int = c.prev(i)
+		if (prev >= from && c.isP(prev, ".")) {
+			continue
+		}
+		var j2: int = c.next(i + 1)
+		var widen: bool = false
+		if (c.isP(prev, "&")) {
+			widen = v.optional
+		} else if (c.isP(j2, "=") && !c.pair(j2, "=", "=")) {
+			var end: int = c.stmtEnd(j2+1, to)
+			c.shared.quiet++
+			c.pushPending(false)
+			var info, _ = c.scanExpr(j2+1, end, scope)
+			c.popPending(scope, false)
+			c.shared.quiet--
+			if (info.state == gkNullMaybe || info.state == gkNullAlways ||
+				(v.optional && info.state == gkNullUnknown)) {
+				widen = true
+			}
+		}
+		if (widen) {
+			seen[v] = true
+			vars = append(vars, v)
+		}
+	}
+	return vars
+}
+
+/**
+ * execWhile analyzes a while loop. The body sees the condition's
+ * true facts on every iteration; variables the body may assign
+ * maybe-null widen at the body entry unless the condition
+ * re-narrows them. After the loop the condition's false facts
+ * hold on the exit path, joined with any break paths.
+ */
+func (c: *GkNullCheck) execWhile(i: int, limit: int, scope: *GkNullScope): (flow: *GkNullFlow, next: int, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var open: int = c.next(i + 1)
+	if (!c.isP(open, "(")) {
+		var end: int = c.stmtEnd(i, limit)
+		flow, err = c.execSimple(i, end, scope)
+		return flow, end, err
+	}
+	var close: int = c.match(open)
+	if (close < 0) {
+		return flow, limit, null
+	}
+	var bodyOpen: int = c.next(close + 1)
+	if (!c.isP(bodyOpen, "{")) {
+		return flow, close + 1, null
+	}
+	var bodyClose: int = c.match(bodyOpen)
+	if (bodyClose < 0) {
+		return flow, limit, null
+	}
+	next = bodyClose + 1
+	var loopScope: *GkNullScope = c.newScope(scope)
+	var before: map[*GkNullVar]gkNullState = c.snapshot(scope)
+	c.pushAssigned()
+	c.pushPending(false)
+	var initFrom, initTo, condFrom, condTo = c.condParts(open+1, close)
+	if (initFrom >= 0) {
+		var _, initErr = c.execSimple(initFrom, initTo, loopScope)
+		if (initErr != null) {
+			c.popPending(loopScope, false)
+			c.popAssigned()
+			return flow, next, initErr
+		}
+	}
+	var mark: int = len(c.shared.invalidated)
+	var trueFacts, falseFacts, condErr = c.scanCond(condFrom, condTo, loopScope)
+	c.popPending(loopScope, true)
+	c.dropInvalidatedFacts(trueFacts, mark)
+	c.dropInvalidatedFacts(falseFacts, mark)
+	if (condErr != null) {
+		c.popAssigned()
+		return flow, next, condErr
+	}
+	var bodyScope: *GkNullScope = c.newScope(loopScope)
+	var v: *GkNullVar
+	for (_, v = range c.assignedMaybeVars(bodyOpen+1, bodyClose, scope)) {
+		bodyScope.facts[v] = gkNullMaybe
+	}
+	var state: gkNullState
+	for (v, state = range trueFacts) {
+		bodyScope.facts[v] = state
+	}
+	var bodyFlow: *GkNullFlow
+	bodyFlow, err = c.execStmts(bodyOpen+1, bodyClose, bodyScope)
+	if (err != null) {
+		c.popAssigned()
+		return flow, next, err
+	}
+	var assigned: []*GkNullVar = c.popAssigned()
+	var condLo, condHi = c.trim(condFrom, condTo)
+	var infinite: bool = condLo >= condHi || (condHi == condLo+1 && c.isId(condLo, "true"))
+	return c.finishLoop(scope, before, bodyFlow, bodyScope, falseFacts, infinite, assigned, next), next, null
+}
+
+/**
+ * finishLoop merges a loop's exit paths into the enclosing scope:
+ * the condition-false path, whose state joins the entry, body-end
+ * and continue states and whose facts are the false facts, and
+ * each break path with its own facts.
+ */
+func (c: *GkNullCheck) finishLoop(scope: *GkNullScope, before: map[*GkNullVar]gkNullState, bodyFlow: *GkNullFlow, bodyScope: *GkNullScope, falseFacts: map[*GkNullVar]gkNullState, infinite: bool, assigned: []*GkNullVar, next: int): *GkNullFlow {
+	var flow: *GkNullFlow = &GkNullFlow{}
+	var snaps: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	var factSets: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	if (!infinite) {
+		var exitSnap: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+		var v: *GkNullVar
+		var state: gkNullState
+		for (v, state = range before) {
+			exitSnap[v] = state
+		}
+		if (bodyFlow.falls) {
+			for (v, state = range c.snapshot(bodyScope)) {
+				var old: gkNullState
+				var ok: bool
+				old, ok = exitSnap[v]
+				if (ok) {
+					exitSnap[v] = gkNullJoin(old, state)
+				} else {
+					exitSnap[v] = state
+				}
+			}
+		}
+		var exit: *GkNullExit
+		for (_, exit = range bodyFlow.continues) {
+			for (v, state = range exit.snap) {
+				var old2: gkNullState
+				var ok2: bool
+				old2, ok2 = exitSnap[v]
+				if (ok2) {
+					exitSnap[v] = gkNullJoin(old2, state)
+				} else {
+					exitSnap[v] = state
+				}
+			}
+		}
+		snaps = append(snaps, exitSnap)
+		var facts: map[*GkNullVar]gkNullState = c.effectiveFacts(scope)
+		for (_, v = range assigned) {
+			delete(facts, v)
+		}
+		for (v, state = range falseFacts) {
+			facts[v] = state
+		}
+		factSets = append(factSets, facts)
+		flow.falls = true
+	}
+	var br: *GkNullExit
+	for (_, br = range bodyFlow.breaks) {
+		snaps = append(snaps, br.snap)
+		factSets = append(factSets, br.facts)
+		flow.falls = true
+	}
+	if (flow.falls) {
+		c.mergePaths(scope, snaps, factSets, assigned)
+	}
+	return flow
+}
+
+/**
+ * execFor analyzes a for loop: the init, condition and post form,
+ * the range form, and the empty infinite form. Range variables
+ * take the element state of the ranged value; ranging over a
+ * maybe-null slice or map is safe and not an access.
+ */
+func (c: *GkNullCheck) execFor(i: int, limit: int, scope: *GkNullScope): (flow: *GkNullFlow, next: int, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var open: int = c.next(i + 1)
+	if (!c.isP(open, "(")) {
+		var end: int = c.stmtEnd(i, limit)
+		flow, err = c.execSimple(i, end, scope)
+		return flow, end, err
+	}
+	var close: int = c.match(open)
+	if (close < 0) {
+		return flow, limit, null
+	}
+	var bodyOpen: int = c.next(close + 1)
+	if (!c.isP(bodyOpen, "{")) {
+		return flow, close + 1, null
+	}
+	var bodyClose: int = c.match(bodyOpen)
+	if (bodyClose < 0) {
+		return flow, limit, null
+	}
+	next = bodyClose + 1
+	var loopScope: *GkNullScope = c.newScope(scope)
+	var before: map[*GkNullVar]gkNullState = c.snapshot(scope)
+	c.pushAssigned()
+	var parts: []GkNullRange = c.splitTop(open+1, close, ";")
+	if (len(parts) == 1) {
+		var rangeAt: int = c.findTopIdent(parts[0].from, parts[0].to, "range")
+		if (rangeAt >= 0) {
+			return c.execRange(parts[0].from, rangeAt, parts[0].to, bodyOpen, bodyClose, scope, loopScope, before, next)
+		}
+	}
+	var condFrom: int = -1
+	var condTo: int = -1
+	var postFrom: int = -1
+	var postTo: int = -1
+	if (len(parts) >= 3) {
+		var initLo, initHi = c.trim(parts[0].from, parts[0].to)
+		if (initLo < initHi) {
+			var _, initErr = c.execSimple(initLo, initHi, loopScope)
+			if (initErr != null) {
+				c.popAssigned()
+				return flow, next, initErr
+			}
+		}
+		condFrom = parts[1].from
+		condTo = parts[1].to
+		postFrom = parts[2].from
+		postTo = parts[2].to
+	} else if (len(parts) == 1) {
+		condFrom = parts[0].from
+		condTo = parts[0].to
+	}
+	var trueFacts: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var falseFacts: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var condLo, condHi = c.trim(condFrom, condTo)
+	if (condFrom >= 0 && condLo < condHi) {
+		c.pushPending(false)
+		var mark: int = len(c.shared.invalidated)
+		var condErr: error
+		trueFacts, falseFacts, condErr = c.scanCond(condFrom, condTo, loopScope)
+		c.popPending(loopScope, true)
+		c.dropInvalidatedFacts(trueFacts, mark)
+		c.dropInvalidatedFacts(falseFacts, mark)
+		if (condErr != null) {
+			c.popAssigned()
+			return flow, next, condErr
+		}
+	}
+	var bodyScope: *GkNullScope = c.newScope(loopScope)
+	var v: *GkNullVar
+	for (_, v = range c.assignedMaybeVars(bodyOpen+1, bodyClose, scope)) {
+		bodyScope.facts[v] = gkNullMaybe
+	}
+	if (postFrom >= 0) {
+		for (_, v = range c.assignedMaybeVars(postFrom, postTo, scope)) {
+			bodyScope.facts[v] = gkNullMaybe
+		}
+	}
+	var state: gkNullState
+	for (v, state = range trueFacts) {
+		bodyScope.facts[v] = state
+	}
+	var bodyFlow: *GkNullFlow
+	bodyFlow, err = c.execStmts(bodyOpen+1, bodyClose, bodyScope)
+	if (err != null) {
+		c.popAssigned()
+		return flow, next, err
+	}
+	if (postFrom >= 0) {
+		var postLo, postHi = c.trim(postFrom, postTo)
+		if (postLo < postHi && (bodyFlow.falls || len(bodyFlow.continues) > 0)) {
+			var postScope: *GkNullScope = c.newScope(loopScope)
+			for (_, v = range c.assignedMaybeVars(bodyOpen+1, bodyClose, scope)) {
+				postScope.facts[v] = gkNullMaybe
+			}
+			for (v, state = range trueFacts) {
+				if (postScope.facts[v] != gkNullMaybe) {
+					postScope.facts[v] = state
+				}
+			}
+			var _, postErr = c.execSimple(postLo, postHi, postScope)
+			if (postErr != null) {
+				c.popAssigned()
+				return flow, next, postErr
+			}
+		}
+	}
+	var assigned: []*GkNullVar = c.popAssigned()
+	var infinite: bool = condFrom < 0 || condLo >= condHi ||
+	(condHi == condLo+1 && c.isId(condLo, "true"))
+	return c.finishLoop(scope, before, bodyFlow, bodyScope, falseFacts, infinite, assigned, next), next, null
+}
+
+/**
+ * findTopIdent returns the first top-level identifier with the
+ * given text in a range, or -1.
+ */
+func (c: *GkNullCheck) findTopIdent(from: int, to: int, text: string): int {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				depth--
+			}
+			}
+			continue
+		}
+		if (depth == 0 && gkIsIdentToken(tok, text)) {
+			return i
+		}
+	}
+	return -1
+}
+
+/**
+ * execRange analyzes a range loop body. The value variable takes
+ * the ranged value's element state, so ranging a map of optional
+ * users makes the value maybe-null in the body.
+ */
+func (c: *GkNullCheck) execRange(from: int, rangeAt: int, to: int, bodyOpen: int, bodyClose: int, scope: *GkNullScope, loopScope: *GkNullScope, before: map[*GkNullVar]gkNullState, next: int): (flow: *GkNullFlow, nextOut: int, err: error) {
+	flow = &GkNullFlow{falls: true}
+	nextOut = next
+	var eq: int = c.findTopAssign(from, rangeAt)
+	var namesFrom: int = from
+	var namesTo: int = rangeAt
+	if (eq >= 0) {
+		namesTo = eq
+	}
+	c.pushPending(false)
+	var info, scanErr = c.scanExpr(rangeAt+1, to, loopScope)
+	c.popPending(loopScope, true)
+	if (scanErr != null) {
+		c.popAssigned()
+		return flow, next, scanErr
+	}
+	var names: []GkNullRange = c.splitTop(namesFrom, namesTo, ",")
+	var bodyScope: *GkNullScope = c.newScope(loopScope)
+	var v: *GkNullVar
+	for (_, v = range c.assignedMaybeVars(bodyOpen+1, bodyClose, scope)) {
+		bodyScope.facts[v] = gkNullMaybe
+	}
+	var k: int
+	for (k = 0; k < len(names); k++) {
+		var lo, hi = c.trim(names[k].from, names[k].to)
+		if (hi != lo+1 || c.tok(lo).kind != gkTokenIdent) {
+			continue
+		}
+		var name: string = c.tokens[lo].text
+		if (name == "_") {
+			continue
+		}
+		var rv: *GkNullVar = c.lookup(scope, name)
+		if (rv == null) {
+			rv = &GkNullVar{funcLevel: c.shared.funcLevel}
+			loopScope.vars[name] = rv
+		}
+		var state: gkNullState = gkNullUnknown
+		if (k == len(names)-1 && info.elemOptional) {
+			state = gkNullMaybe
+		}
+		c.applyAssignedState(rv, state, null)
+		bodyScope.facts[rv] = rv.state
+		c.recordAssigned(rv)
+	}
+	var bodyFlow: *GkNullFlow
+	bodyFlow, err = c.execStmts(bodyOpen+1, bodyClose, bodyScope)
+	if (err != null) {
+		c.popAssigned()
+		return flow, next, err
+	}
+	var assigned: []*GkNullVar = c.popAssigned()
+	return c.finishLoop(scope, before, bodyFlow, bodyScope,
+		map[*GkNullVar]gkNullState{}, false, assigned, next), next, null
+}
+
+/**
+ * execSwitch analyzes a switch or select. Each case body starts
+ * from the state before the switch; when the tag is a local and a
+ * case matches null, that case sees it always-null and every other
+ * case and the default see it non-null. Without a default, the
+ * no-match path joins the merge. A select case clause is a
+ * communication statement analyzed in its case scope.
+ */
+func (c: *GkNullCheck) execSwitch(i: int, limit: int, scope: *GkNullScope): (flow: *GkNullFlow, next: int, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var isSelect: bool = c.isId(i, "select")
+	var j: int = c.next(i + 1)
+	var switchScope: *GkNullScope = c.newScope(scope)
+	var tagVar: *GkNullVar = null
+	c.pushAssigned()
+	if (!isSelect && c.isP(j, "(")) {
+		var close: int = c.match(j)
+		if (close < 0) {
+			c.popAssigned()
+			return flow, limit, null
+		}
+		var initFrom, initTo, tagFrom, tagTo = c.condParts(j+1, close)
+		if (initFrom >= 0) {
+			var _, initErr = c.execSimple(initFrom, initTo, switchScope)
+			if (initErr != null) {
+				c.popAssigned()
+				return flow, close + 1, initErr
+			}
+		}
+		var tagLo, tagHi = c.unwrap(tagFrom, tagTo)
+		if (tagLo < tagHi) {
+			c.pushPending(false)
+			var _, tagErr = c.scanExpr(tagLo, tagHi, switchScope)
+			c.popPending(switchScope, true)
+			if (tagErr != null) {
+				c.popAssigned()
+				return flow, close + 1, tagErr
+			}
+			if (tagHi == tagLo+1 && c.tok(tagLo).kind == gkTokenIdent) {
+				tagVar = c.lookup(scope, c.tokens[tagLo].text)
+			}
+		}
+		j = c.next(close + 1)
+	}
+	if (!c.isP(j, "{")) {
+		c.popAssigned()
+		var end: int = c.stmtEnd(i, limit)
+		flow, err = c.execSimple(i, end, scope)
+		return flow, end, err
+	}
+	var bodyClose: int = c.match(j)
+	if (bodyClose < 0) {
+		c.popAssigned()
+		return flow, limit, null
+	}
+	next = bodyClose + 1
+	// Split the body into shared statements and clauses at the
+	// top-level case and default keywords.
+	var clauseStarts: []int = []int{}
+	var depth: int = 0
+	var k: int
+	for (k = j + 1; k < bodyClose; k++) {
+		var tok: GkToken = c.tokens[k]
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				depth--
+			}
+			}
+			continue
+		}
+		if (depth == 0 && (gkIsIdentToken(tok, "case") || gkIsIdentToken(tok, "default"))) {
+			clauseStarts = append(clauseStarts, k)
+		}
+	}
+	var sharedTo: int = bodyClose
+	if (len(clauseStarts) > 0) {
+		sharedTo = clauseStarts[0]
+	}
+	if (c.next(j+1) < sharedTo) {
+		var _, sharedErr = c.execStmts(j+1, sharedTo, switchScope)
+		if (sharedErr != null) {
+			c.popAssigned()
+			return flow, next, sharedErr
+		}
+	}
+	var before: map[*GkNullVar]gkNullState = c.snapshot(scope)
+	var hasDefault: bool = false
+	var hasNullCase: bool = false
+	var clauseInfo: []GkNullRange = []GkNullRange{}
+	var ci: int
+	for (ci = 0; ci < len(clauseStarts); ci++) {
+		var start: int = clauseStarts[ci]
+		var end2: int = bodyClose
+		if (ci+1 < len(clauseStarts)) {
+			end2 = clauseStarts[ci+1]
+		}
+		var colon: int = c.findTopColon(start, end2)
+		if (colon < 0) {
+			colon = end2
+		}
+		clauseInfo = append(clauseInfo, GkNullRange{from: colon, to: end2})
+		if (c.isId(start, "default")) {
+			hasDefault = true
+		}
+		if (c.isId(start, "case")) {
+			var exprs: []GkNullRange = c.splitTop(start+1, colon, ",")
+			var expr: GkNullRange
+			for (_, expr = range exprs) {
+				var eLo, eHi = c.unwrap(expr.from, expr.to)
+				if (eHi == eLo+1 && c.isId(eLo, "null")) {
+					hasNullCase = true
+				}
+			}
+		}
+	}
+	var snaps: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	var factSets: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	for (ci = 0; ci < len(clauseStarts); ci++) {
+		var start2: int = clauseStarts[ci]
+		var colon2: int = clauseInfo[ci].from
+		var end3: int = clauseInfo[ci].to
+		var caseScope: *GkNullScope = c.newScope(switchScope)
+		var isNullCase: bool = false
+		if (c.isId(start2, "case")) {
+			if (isSelect) {
+				var _, clauseErr = c.execSimple(start2+1, colon2, caseScope)
+				if (clauseErr != null) {
+					c.popAssigned()
+					return flow, next, clauseErr
+				}
+			} else {
+				var exprs2: []GkNullRange = c.splitTop(start2+1, colon2, ",")
+				var expr2: GkNullRange
+				for (_, expr2 = range exprs2) {
+					var eLo2, eHi2 = c.unwrap(expr2.from, expr2.to)
+					if (eHi2 == eLo2+1 && c.isId(eLo2, "null")) {
+						isNullCase = true
+						continue
+					}
+					c.pushPending(false)
+					var _, exprErr = c.scanExpr(expr2.from, expr2.to, switchScope)
+					c.popPending(switchScope, true)
+					if (exprErr != null) {
+						c.popAssigned()
+						return flow, next, exprErr
+					}
+				}
+			}
+		}
+		if (tagVar != null && hasNullCase) {
+			if (isNullCase) {
+				caseScope.facts[tagVar] = gkNullAlways
+			} else {
+				caseScope.facts[tagVar] = gkNullNonNull
+			}
+		}
+		var bodyFrom: int = c.next(colon2 + 1)
+		var bodyTo: int = end3
+		if (c.isP(bodyFrom, "{")) {
+			var close2: int = c.match(bodyFrom)
+			if (close2 >= 0 && close2 < end3) {
+				bodyFrom = bodyFrom + 1
+				bodyTo = close2
+			}
+		}
+		var caseFlow: *GkNullFlow
+		caseFlow, err = c.execStmts(bodyFrom, bodyTo, caseScope)
+		if (err != null) {
+			c.popAssigned()
+			return flow, next, err
+		}
+		if (caseFlow.falls) {
+			snaps = append(snaps, c.snapshot(caseScope))
+			factSets = append(factSets, c.effectiveFacts(caseScope))
+		}
+		var exit: *GkNullExit
+		for (_, exit = range caseFlow.breaks) {
+			snaps = append(snaps, exit.snap)
+			factSets = append(factSets, exit.facts)
+		}
+		for (_, exit = range caseFlow.continues) {
+			flow.continues = append(flow.continues, exit)
+		}
+	}
+	var assigned: []*GkNullVar = c.popAssigned()
+	if (!hasDefault) {
+		snaps = append(snaps, before)
+		factSets = append(factSets, c.effectiveFacts(scope))
+	}
+	flow.falls = len(snaps) > 0
+	if (flow.falls) {
+		c.mergePaths(scope, snaps, factSets, assigned)
+	}
+	return flow, next, null
+}
+
+/**
+ * execTry analyzes a try statement. The catch block may run after
+ * any statement in the try body, so variables the body may assign
+ * maybe-null widen at the catch entry. The finally block runs on
+ * every path and is analyzed once on the merged state.
+ */
+func (c: *GkNullCheck) execTry(i: int, limit: int, scope: *GkNullScope): (flow: *GkNullFlow, next: int, err: error) {
+	flow = &GkNullFlow{falls: true}
+	var bodyOpen: int = c.next(i + 1)
+	if (!c.isP(bodyOpen, "{")) {
+		var end: int = c.stmtEnd(i, limit)
+		flow, err = c.execSimple(i, end, scope)
+		return flow, end, err
+	}
+	var bodyClose: int = c.match(bodyOpen)
+	if (bodyClose < 0) {
+		return flow, limit, null
+	}
+	next = bodyClose + 1
+	c.pushAssigned()
+	var tryScope: *GkNullScope = c.newScope(scope)
+	var tryFlow: *GkNullFlow
+	tryFlow, err = c.execStmts(bodyOpen+1, bodyClose, tryScope)
+	if (err != null) {
+		c.popAssigned()
+		return flow, next, err
+	}
+	var snaps: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	var factSets: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{}
+	if (tryFlow.falls) {
+		snaps = append(snaps, c.snapshot(tryScope))
+		factSets = append(factSets, c.effectiveFacts(tryScope))
+	}
+	var exit: *GkNullExit
+	for (_, exit = range tryFlow.breaks) {
+		flow.breaks = append(flow.breaks, exit)
+	}
+	for (_, exit = range tryFlow.continues) {
+		flow.continues = append(flow.continues, exit)
+	}
+	var catchAt: int = c.next(bodyClose + 1)
+	if (c.isId(catchAt, "catch")) {
+		var open: int = c.next(catchAt + 1)
+		var catchScope: *GkNullScope = c.newScope(scope)
+		var v: *GkNullVar
+		for (_, v = range c.assignedMaybeVars(bodyOpen+1, bodyClose, scope)) {
+			catchScope.facts[v] = gkNullMaybe
+		}
+		if (c.isP(open, "(")) {
+			var close: int = c.match(open)
+			if (close >= 0) {
+				var nameAt: int = c.next(open + 1)
+				if (c.tok(nameAt).kind == gkTokenIdent) {
+					catchScope.vars[c.tokens[nameAt].text] = &GkNullVar{
+						state: gkNullUnknown, funcLevel: c.shared.funcLevel,
+					}
+				}
+				open = c.next(close + 1)
+			}
+		}
+		if (c.isP(open, "{")) {
+			var catchClose: int = c.match(open)
+			if (catchClose < 0) {
+				catchClose = limit
+			}
+			var catchFlow: *GkNullFlow
+			catchFlow, err = c.execStmts(open+1, catchClose, catchScope)
+			if (err != null) {
+				c.popAssigned()
+				return flow, next, err
+			}
+			if (catchFlow.falls) {
+				snaps = append(snaps, c.snapshot(catchScope))
+				factSets = append(factSets, c.effectiveFacts(catchScope))
+			}
+			for (_, exit = range catchFlow.breaks) {
+				flow.breaks = append(flow.breaks, exit)
+			}
+			for (_, exit = range catchFlow.continues) {
+				flow.continues = append(flow.continues, exit)
+			}
+			next = catchClose + 1
+		}
+	}
+	var finallyAt: int = c.next(next)
+	if (c.isId(finallyAt, "finally")) {
+		var open2: int = c.next(finallyAt + 1)
+		if (c.isP(open2, "{")) {
+			var finallyClose: int = c.match(open2)
+			if (finallyClose < 0) {
+				finallyClose = limit
+			}
+			var assignedSoFar: []*GkNullVar = c.popAssigned()
+			c.pushAssigned()
+			var finallyScope: *GkNullScope = c.newScope(scope)
+			if (len(snaps) > 0) {
+				c.mergePaths(scope, snaps, factSets, assignedSoFar)
+				var v2: *GkNullVar
+				var state: gkNullState
+				for (v2, state = range c.effectiveFacts(scope)) {
+					finallyScope.facts[v2] = state
+				}
+			} else {
+				var v3: *GkNullVar
+				for (_, v3 = range c.assignedMaybeVars(bodyOpen+1, bodyClose, scope)) {
+					finallyScope.facts[v3] = gkNullMaybe
+				}
+			}
+			var finallyFlow: *GkNullFlow
+			finallyFlow, err = c.execStmts(open2+1, finallyClose, finallyScope)
+			var assignedFinally: []*GkNullVar = c.popAssigned()
+			next = finallyClose + 1
+			if (err != null) {
+				return flow, next, err
+			}
+			if (!finallyFlow.falls) {
+				flow.falls = false
+				flow.breaks = finallyFlow.breaks
+				flow.continues = finallyFlow.continues
+				return flow, next, null
+			}
+			var allAssigned: []*GkNullVar = assignedSoFar
+			var av: *GkNullVar
+			for (_, av = range assignedFinally) {
+				allAssigned = append(allAssigned, av)
+			}
+			if (len(snaps) > 0) {
+				var finalSnaps: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{c.snapshot(finallyScope)}
+				var finalFacts: []map[*GkNullVar]gkNullState = []map[*GkNullVar]gkNullState{c.effectiveFacts(finallyScope)}
+				c.mergePaths(scope, finalSnaps, finalFacts, allAssigned)
+				flow.falls = true
+			} else {
+				flow.falls = false
+			}
+			return flow, next, null
+		}
+	}
+	var assigned: []*GkNullVar = c.popAssigned()
+	flow.falls = len(snaps) > 0
+	if (flow.falls) {
+		c.mergePaths(scope, snaps, factSets, assigned)
+	}
+	return flow, next, null
+}
+
+/**
+ * scanCond scans a condition and returns the facts each outcome
+ * proves about locals: 'x != null' proves x non-null when true and
+ * always-null when false, '&&' unions true facts and intersects
+ * false facts, '||' the reverse, and '!' swaps them. The right
+ * side of '&&' and '||' is scanned under the facts the left side
+ * proves for the outcome that reaches it, so 'x != null &&
+ * x.name == "a"' and 'x == null || x.name == "a"' are safe.
+ * Fields and globals prove no facts: they do not narrow.
+ */
+func (c: *GkNullCheck) scanCond(from: int, to: int, scope: *GkNullScope): (trueFacts: map[*GkNullVar]gkNullState, falseFacts: map[*GkNullVar]gkNullState, err: error) {
+	trueFacts = map[*GkNullVar]gkNullState{}
+	falseFacts = map[*GkNullVar]gkNullState{}
+	var lo, hi = c.unwrap(from, to)
+	if (lo >= hi) {
+		return trueFacts, falseFacts, null
+	}
+	var orAt: int = c.findTopPair(lo, hi, "|", "|")
+	if (orAt >= 0) {
+		var mark: int = len(c.shared.invalidated)
+		var leftTrue, leftFalse, leftErr = c.scanCond(lo, orAt, scope)
+		c.dropInvalidatedFacts(leftTrue, mark)
+		c.dropInvalidatedFacts(leftFalse, mark)
+		if (leftErr != null) {
+			return trueFacts, falseFacts, leftErr
+		}
+		var rightScope: *GkNullScope = c.childScope(scope, leftFalse)
+		var mark2: int = len(c.shared.invalidated)
+		var rightTrue, rightFalse, rightErr = c.scanCond(orAt+2, hi, rightScope)
+		c.dropInvalidatedFacts(rightTrue, mark2)
+		c.dropInvalidatedFacts(rightFalse, mark2)
+		if (rightErr != null) {
+			return trueFacts, falseFacts, rightErr
+		}
+		return gkNullIntersectFacts(leftTrue, rightTrue),
+		gkNullUnionFacts(leftFalse, rightFalse), null
+	}
+	var andAt: int = c.findTopPair(lo, hi, "&", "&")
+	if (andAt >= 0) {
+		var mark3: int = len(c.shared.invalidated)
+		var leftTrue2, leftFalse2, leftErr2 = c.scanCond(lo, andAt, scope)
+		c.dropInvalidatedFacts(leftTrue2, mark3)
+		c.dropInvalidatedFacts(leftFalse2, mark3)
+		if (leftErr2 != null) {
+			return trueFacts, falseFacts, leftErr2
+		}
+		var rightScope2: *GkNullScope = c.childScope(scope, leftTrue2)
+		var mark4: int = len(c.shared.invalidated)
+		var rightTrue2, rightFalse2, rightErr2 = c.scanCond(andAt+2, hi, rightScope2)
+		c.dropInvalidatedFacts(rightTrue2, mark4)
+		c.dropInvalidatedFacts(rightFalse2, mark4)
+		if (rightErr2 != null) {
+			return trueFacts, falseFacts, rightErr2
+		}
+		return gkNullUnionFacts(leftTrue2, rightTrue2),
+		gkNullIntersectFacts(leftFalse2, rightFalse2), null
+	}
+	if (c.isP(lo, "!") && !c.pair(lo, "!", "=")) {
+		var innerLo, innerHi = c.trim(lo+1, hi)
+		if (c.isP(innerLo, "(") && c.match(innerLo) == innerHi-1) {
+			var innerTrue, innerFalse, innerErr = c.scanCond(innerLo, innerHi, scope)
+			return innerFalse, innerTrue, innerErr
+		}
+	}
+	var eqAt: int = c.findTopPair(lo, hi, "=", "=")
+	var neAt: int = c.findTopPair(lo, hi, "!", "=")
+	var opAt: int = eqAt
+	var isEq: bool = true
+	if (neAt >= 0 && (eqAt < 0 || neAt < eqAt)) {
+		opAt = neAt
+		isEq = false
+	}
+	if (opAt >= 0) {
+		var leftLo, leftHi = c.unwrap(lo, opAt)
+		var rightLo, rightHi = c.unwrap(opAt+2, hi)
+		var varLo: int = -1
+		var varHi: int = -1
+		if (rightHi == rightLo+1 && c.isId(rightLo, "null")) {
+			varLo = leftLo
+			varHi = leftHi
+		} else if (leftHi == leftLo+1 && c.isId(leftLo, "null")) {
+			varLo = rightLo
+			varHi = rightHi
+		}
+		if (varLo >= 0) {
+			var _, scanErr = c.scanExpr(lo, opAt, scope)
+			if (scanErr != null) {
+				return trueFacts, falseFacts, scanErr
+			}
+			var _, scanErr2 = c.scanExpr(opAt+2, hi, scope)
+			if (scanErr2 != null) {
+				return trueFacts, falseFacts, scanErr2
+			}
+			if (varHi == varLo+1 && c.tok(varLo).kind == gkTokenIdent) {
+				var v: *GkNullVar = c.lookup(scope, c.tokens[varLo].text)
+				if (v != null && !v.primitive) {
+					if (isEq) {
+						trueFacts[v] = gkNullAlways
+						falseFacts[v] = gkNullNonNull
+					} else {
+						trueFacts[v] = gkNullNonNull
+						falseFacts[v] = gkNullAlways
+					}
+				}
+			}
+			return trueFacts, falseFacts, null
+		}
+	}
+	var _, scanErr3 = c.scanExpr(lo, hi, scope)
+	return trueFacts, falseFacts, scanErr3
+}
+
+// gkNullUnionFacts merges two fact sets, the second winning.
+func gkNullUnionFacts(a: map[*GkNullVar]gkNullState, b: map[*GkNullVar]gkNullState): map[*GkNullVar]gkNullState {
+	var out: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var v: *GkNullVar
+	var state: gkNullState
+	for (v, state = range a) {
+		out[v] = state
+	}
+	for (v, state = range b) {
+		out[v] = state
+	}
+	return out
+}
+
+// gkNullIntersectFacts keeps facts both sets agree on.
+func gkNullIntersectFacts(a: map[*GkNullVar]gkNullState, b: map[*GkNullVar]gkNullState): map[*GkNullVar]gkNullState {
+	var out: map[*GkNullVar]gkNullState = map[*GkNullVar]gkNullState{}
+	var v: *GkNullVar
+	var state: gkNullState
+	for (v, state = range a) {
+		var other: gkNullState
+		var ok: bool
+		other, ok = b[v]
+		if (ok && other == state) {
+			out[v] = state
+		}
+	}
+	return out
+}
+
+/**
+ * findTernary returns the '?' and ':' of a top-level ternary in a
+ * range, or -1. Safe navigation, null coalescing and optional
+ * types are not ternaries.
+ */
+func (c: *GkNullCheck) findTernary(from: int, to: int): (question: int, colon: int) {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		case "?": {
+			if (depth == 0 && !c.pair(i, "?", ".") && !c.pair(i, "?", "?")) {
+				var nested: int = 0
+				var d2: int = 0
+				var j: int
+				for (j = i + 1; j < to; j++) {
+					var t2: GkToken = c.tokens[j]
+					if (t2.kind != gkTokenPunct) {
+						continue
+					}
+					switch (t2.text) {
+					case "(", "[", "{": {
+						d2++
+					}
+					case ")", "]", "}": {
+						d2--
+					}
+					case "?": {
+						if (d2 == 0 && !c.pair(j, "?", ".") && !c.pair(j, "?", "?")) {
+							nested++
+						}
+					}
+					case ":": {
+						if (d2 == 0 && !c.pair(j, ":", "=")) {
+							if (nested == 0) {
+								return i, j
+							}
+							nested--
+						}
+					}
+					}
+				}
+				return -1, -1
+			}
+		}
+		}
+	}
+	return -1, -1
+}
+
+/**
+ * scanExpr scans an expression for unsafe accesses and classifies
+ * its nullability. Guard operators scan their guarded side under
+ * the facts that reach it; every other operator scans both sides
+ * in the current scope. Passing a maybe-null value as an argument,
+ * returning it, comparing it, coalescing it with '??' or asserting
+ * it with '!' is not an access and is never an error.
+ */
+func (c: *GkNullCheck) scanExpr(from: int, to: int, scope: *GkNullScope): (info: *GkNullInfo, err: error) {
+	var lo, hi = c.unwrap(from, to)
+	if (lo >= hi) {
+		return &GkNullInfo{state: gkNullUnknown, kind: "expr"}, null
+	}
+	var question, colon = c.findTernary(lo, hi)
+	if (question >= 0) {
+		c.pushPending(false)
+		var mark: int = len(c.shared.invalidated)
+		var trueFacts, falseFacts, condErr = c.scanCond(lo, question, scope)
+		c.popPending(scope, true)
+		c.dropInvalidatedFacts(trueFacts, mark)
+		c.dropInvalidatedFacts(falseFacts, mark)
+		if (condErr != null) {
+			return &GkNullInfo{state: gkNullUnknown, kind: "expr"}, condErr
+		}
+		var thenScope: *GkNullScope = c.childScope(scope, trueFacts)
+		var thenInfo, thenErr = c.scanExpr(question+1, colon, thenScope)
+		if (thenErr != null) {
+			return thenInfo, thenErr
+		}
+		var elseScope: *GkNullScope = c.childScope(scope, falseFacts)
+		var elseInfo, elseErr = c.scanExpr(colon+1, hi, elseScope)
+		if (elseErr != null) {
+			return elseInfo, elseErr
+		}
+		return &GkNullInfo{
+			state: gkNullJoin(thenInfo.state, elseInfo.state),
+			elemOptional: thenInfo.elemOptional && elseInfo.elemOptional,
+			kind: "expr",
+		}, null
+	}
+	var coalesceAt: int = c.findTopPair(lo, hi, "?", "?")
+	if (coalesceAt >= 0) {
+		var left, leftErr = c.scanExpr(lo, coalesceAt, scope)
+		if (leftErr != null) {
+			return left, leftErr
+		}
+		var rightScope: *GkNullScope = c.newScope(scope)
+		if (left.v != null && left.kind == "local") {
+			// The right side runs only when the left is null.
+			rightScope.facts[left.v] = gkNullAlways
+		}
+		var right, rightErr = c.scanExpr(coalesceAt+2, hi, rightScope)
+		if (rightErr != null) {
+			return right, rightErr
+		}
+		var state: gkNullState = gkNullUnknown
+		if (left.state == gkNullNonNull || right.state == gkNullNonNull ||
+			right.state == gkNullUnknown) {
+			state = gkNullNonNull
+			if (left.state == gkNullUnknown && right.state == gkNullUnknown) {
+				state = gkNullUnknown
+			}
+		} else if (left.state == gkNullAlways) {
+			state = right.state
+		} else {
+			state = gkNullMaybe
+		}
+		return &GkNullInfo{
+			state: state, kind: "expr",
+			text: left.text + " ?? ...",
+			elemOptional: left.elemOptional && right.elemOptional,
+		}, null
+	}
+	if (c.findTopPair(lo, hi, "&", "&") >= 0 ||
+		c.findTopPair(lo, hi, "|", "|") >= 0) {
+		var _, _, condErr2 = c.scanCond(lo, hi, scope)
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr"}, condErr2
+	}
+	var opAt, opLen = c.findBinary(lo, hi)
+	if (opAt >= 0) {
+		var left2, leftErr2 = c.scanExpr(lo, opAt, scope)
+		if (leftErr2 != null) {
+			return left2, leftErr2
+		}
+		var right2, rightErr2 = c.scanExpr(opAt+opLen, hi, scope)
+		if (rightErr2 != null) {
+			return right2, rightErr2
+		}
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr"}, null
+	}
+	// Unary prefixes.
+	var first: GkToken = c.tokens[lo]
+	if (first.kind == gkTokenPunct &&
+		(first.text == "!" || first.text == "-" || first.text == "+" ||
+			first.text == "*" || first.text == "&" || first.text == "^" ||
+			first.text == "~") && !c.pair(lo, "!", "=")) {
+		var inner, innerErr = c.scanExpr(lo+1, hi, scope)
+		if (innerErr != null) {
+			return inner, innerErr
+		}
+		switch (first.text) {
+		case "*": {
+			if (inner.state == gkNullMaybe || inner.state == gkNullAlways) {
+				return inner, c.accessError(first, c.tokens[hi-1], inner, "deref", "")
+			}
+			return &GkNullInfo{state: gkNullUnknown, kind: "expr", text: "*" + inner.text}, null
+		}
+		case "&": {
+			if (inner.v != null && inner.kind == "local") {
+				c.addPending(inner.v)
+			}
+			return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: "&" + inner.text}, null
+		}
+		default: {
+			return &GkNullInfo{state: gkNullNonNull, kind: "expr"}, null
+		}
+		}
+	}
+	if (c.pair(lo, "<", "-")) {
+		var inner2, innerErr2 = c.scanExpr(lo+2, hi, scope)
+		if (innerErr2 != null) {
+			return inner2, innerErr2
+		}
+		var state2: gkNullState = gkNullUnknown
+		if (inner2.elemOptional) {
+			state2 = gkNullMaybe
+		}
+		return &GkNullInfo{state: state2, kind: "expr", text: "<-" + inner2.text}, null
+	}
+	if (c.isId(lo, "await") && lo+1 < hi) {
+		return c.scanExpr(lo+1, hi, scope)
+	}
+	return c.scanChain(lo, hi, scope)
+}
+
+/**
+ * findBinary returns the top-level binary operator of lowest
+ * precedence in a range and its token length, or -1. An operator
+ * is binary only after a value, which separates multiplication
+ * from dereference and subtraction from negation.
+ */
+func (c: *GkNullCheck) findBinary(from: int, to: int): (at: int, length: int) {
+	var level: int
+	for (level = 0; level < 4; level++) {
+		var depth: int = 0
+		var found: int = -1
+		var foundLen: int = 0
+		var i: int
+		for (i = from; i < to; i++) {
+			var tok: GkToken = c.tokens[i]
+			if (tok.kind != gkTokenPunct) {
+				continue
+			}
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+				continue
+			}
+			case ")", "]", "}": {
+				depth--
+				continue
+			}
+			}
+			if (depth != 0 || !c.valueEndsAt(i)) {
+				continue
+			}
+			var opLen: int = c.binaryOpAt(i, level)
+			if (opLen > 0) {
+				found = i
+				foundLen = opLen
+			}
+		}
+		if (found >= 0) {
+			return found, foundLen
+		}
+	}
+	return -1, 0
+}
+
+/**
+ * valueEndsAt reports whether the significant token before i can
+ * end a value, making an operator at i binary.
+ */
+func (c: *GkNullCheck) valueEndsAt(i: int): bool {
+	var prev: int = c.prev(i)
+	if (prev < 0) {
+		return false
+	}
+	var tok: GkToken = c.tokens[prev]
+	if (tok.kind == gkTokenIdent || tok.kind == gkTokenNumber ||
+		tok.kind == gkTokenString || tok.kind == gkTokenChar) {
+		return true
+	}
+	return tok.kind == gkTokenPunct &&
+	(tok.text == ")" || tok.text == "]" || tok.text == "}")
+}
+
+/**
+ * binaryOpAt returns the token length of the binary operator at i
+ * for a precedence level, or 0. Levels run from comparison through
+ * additive and multiplicative to bitwise and channel send, in
+ * splitting order.
+ */
+func (c: *GkNullCheck) binaryOpAt(i: int, level: int): int {
+	var tok: GkToken = c.tokens[i]
+	switch (level) {
+	case 0: {
+		if (c.pair(i, "=", "=") || c.pair(i, "!", "=") ||
+			c.pair(i, "<", "=") || c.pair(i, ">", "=")) {
+			return 2
+		}
+		if ((tok.text == "<" && !c.pair(i, "<", "-") && !c.pair(i, "<", "<")) ||
+			(tok.text == ">" && !c.pair(i, ">", ">"))) {
+			return 1
+		}
+	}
+	case 1: {
+		if (tok.text == "+" && !c.pair(i, "+", "+") && !c.pair(i, "+", "=")) {
+			return 1
+		}
+		if (tok.text == "-" && !c.pair(i, "-", "-") && !c.pair(i, "-", "=")) {
+			return 1
+		}
+		if (tok.text == "|" && !c.pair(i, "|", "|")) {
+			return 1
+		}
+		if (tok.text == "^") {
+			return 1
+		}
+	}
+	case 2: {
+		if (tok.text == "*" && !c.pair(i, "*", "=")) {
+			return 1
+		}
+		if (tok.text == "/" && !c.pair(i, "/", "=")) {
+			return 1
+		}
+		if (tok.text == "%" && !c.pair(i, "%", "=")) {
+			return 1
+		}
+		if (c.pair(i, "<", "<") || c.pair(i, ">", ">") ||
+			c.pair(i, "&", "^")) {
+			return 2
+		}
+		if (tok.text == "&" && !c.pair(i, "&", "&") && !c.pair(i, "&", "^")) {
+			return 1
+		}
+	}
+	case 3: {
+		if (c.pair(i, "<", "-")) {
+			return 2
+		}
+	}
+	}
+	return 0
+}
+
+/**
+ * scanChain scans a primary expression and its selector, index,
+ * call and assertion steps. A plain selector, index or call on a
+ * maybe-null or always-null base is the unsafe access; a safe
+ * selector guards its own step and yields a maybe-null result when
+ * the base may be null or the field is optional, so the next plain
+ * step in the chain is checked again. An assertion '!' yields a
+ * non-null result.
+ */
+func (c: *GkNullCheck) scanChain(from: int, to: int, scope: *GkNullScope): (info: *GkNullInfo, err: error) {
+	var start: GkToken = c.tokens[from]
+	var i: int
+	info, i, err = c.scanPrimary(from, to, scope)
+	if (err != null) {
+		return info, err
+	}
+	for (i < to) {
+		i = c.next(i)
+		if (i >= to) {
+			break
+		}
+		if (c.pair(i, "?", ".") && c.tok(i+2).kind == gkTokenIdent) {
+			var field: string = c.tokens[i+2].text
+			var callNext: bool = c.isP(c.next(i+3), "(")
+			var nextInfo: *GkNullInfo = c.selectorInfo(info, field, callNext)
+			// A safe selector guards the call that follows it:
+			// 'user?.greet()' runs only when user is non-null. An
+			// optional field value itself may still be null.
+			nextInfo.safeCall = nextInfo.state != gkNullMaybe
+			if (info.state == gkNullMaybe || info.state == gkNullAlways) {
+				nextInfo.state = gkNullMaybe
+			}
+			nextInfo.text = info.text + "?." + field
+			info = nextInfo
+			i = i + 3
+			continue
+		}
+		if (c.isP(i, ".") && c.tok(c.next(i+1)).kind == gkTokenIdent) {
+			var fieldAt: int = c.next(i + 1)
+			var field2: string = c.tokens[fieldAt].text
+			if (info.state == gkNullMaybe || info.state == gkNullAlways) {
+				return info, c.accessError(start, c.tokens[fieldAt], info, "selector", field2)
+			}
+			var callNext2: bool = c.isP(c.next(fieldAt+1), "(")
+			var nextInfo2: *GkNullInfo = c.selectorInfo(info, field2, callNext2)
+			nextInfo2.text = info.text + "." + field2
+			info = nextInfo2
+			i = fieldAt + 1
+			continue
+		}
+		if (c.isP(i, ".") && c.isP(c.next(i+1), "(")) {
+			// A type assertion: the asserted value is unknown here.
+			var open: int = c.next(i + 1)
+			var close: int = c.match(open)
+			if (close < 0) {
+				break
+			}
+			info = &GkNullInfo{state: gkNullUnknown, kind: "expr", text: info.text + ".(...)"}
+			i = close + 1
+			continue
+		}
+		if (c.isP(i, "[")) {
+			var close2: int = c.match(i)
+			if (close2 < 0) {
+				break
+			}
+			var after: int = c.next(close2 + 1)
+			if ((info.kind == "func" || info.kind == "type") &&
+				(c.isP(after, "(") || c.isP(after, "{") || c.isP(after, "."))) {
+				// Generic type arguments, not an index.
+				info.text = info.text + "[...]"
+				i = close2 + 1
+				continue
+			}
+			if (info.state == gkNullMaybe || info.state == gkNullAlways) {
+				return info, c.accessError(start, c.tokens[i], info, "index", "")
+			}
+			var bounds: []GkNullRange = c.splitTop(i+1, close2, ":")
+			var bound: GkNullRange
+			for (_, bound = range bounds) {
+				var bLo, bHi = c.trim(bound.from, bound.to)
+				if (bLo < bHi) {
+					var _, boundErr = c.scanExpr(bLo, bHi, scope)
+					if (boundErr != null) {
+						return info, boundErr
+					}
+				}
+			}
+			var state: gkNullState = gkNullUnknown
+			if (info.elemOptional) {
+				state = gkNullMaybe
+			}
+			info = &GkNullInfo{
+				state: state, kind: "expr", text: info.text + "[...]",
+			}
+			i = close2 + 1
+			continue
+		}
+		if (c.isP(i, "(")) {
+			var close3: int = c.match(i)
+			if (close3 < 0) {
+				break
+			}
+			var stateBefore: gkNullState = info.state
+			var kindBefore: string = info.kind
+			var captured: []*GkNullVar = info.captured
+			var argInfos: []*GkNullInfo = []*GkNullInfo{}
+			c.pushPending(true)
+			var args: []GkNullRange = c.splitTop(i+1, close3, ",")
+			var arg: GkNullRange
+			for (_, arg = range args) {
+				var aLo, aHi = c.trim(arg.from, arg.to)
+				if (aLo >= aHi) {
+					continue
+				}
+				for (c.isP(aLo, ".") && c.pair(aLo, ".", ".") &&
+					c.pair(aLo+1, ".", ".")) {
+					aLo = aLo + 3
+				}
+				if (info.kind == "builtin" && info.text == "make" &&
+					len(argInfos) == 0) {
+					argInfos = append(argInfos, &GkNullInfo{
+						state: gkNullUnknown, kind: "type",
+						elemOptional: c.typeInfo(aLo, aHi).elemOptional,
+					})
+					continue
+				}
+				var argInfo, argErr = c.scanExpr(aLo, aHi, scope)
+				if (argErr != null) {
+					c.popPending(scope, false)
+					return info, argErr
+				}
+				argInfos = append(argInfos, argInfo)
+			}
+			c.popPending(scope, true)
+			if ((stateBefore == gkNullMaybe || stateBefore == gkNullAlways) &&
+				!info.safeCall &&
+				kindBefore != "package" && kindBefore != "builtin" &&
+				kindBefore != "type") {
+				return info, c.accessError(start, c.tokens[i], info, "call", "")
+			}
+			if (len(captured) > 0) {
+				c.applyInvalidations(scope, captured)
+			}
+			var result: *GkNullInfo = &GkNullInfo{
+				state: gkNullUnknown, kind: "expr",
+				text: info.text + "(...)",
+				results: info.callResults,
+			}
+			if (info.kind == "builtin") {
+				result.state = gkNullBuiltinState(info.text)
+				if (info.text == "append" && len(argInfos) > 0) {
+					result.elemOptional = argInfos[0].elemOptional
+				}
+				if (info.text == "make" && len(argInfos) > 0) {
+					result.elemOptional = argInfos[0].elemOptional
+				}
+			} else if (len(info.callResults) > 0) {
+				result.state = info.callResults[0]
+			}
+			info = result
+			i = close3 + 1
+			continue
+		}
+		if (c.isP(i, "!") && !c.pair(i, "!", "=")) {
+			info.state = gkNullNonNull
+			info.text = info.text + "!"
+			i++
+			continue
+		}
+		if (c.pair(i, "+", "+") || c.pair(i, "-", "-")) {
+			info = &GkNullInfo{state: gkNullUnknown, kind: "expr", text: info.text}
+			i = i + 2
+			continue
+		}
+		break
+	}
+	if (i < to) {
+		var restLo, restHi = c.trim(i, to)
+		if (restLo < restHi && !(restHi == restLo+1 && c.isP(restLo, "?"))) {
+			var _, restErr = c.scanExpr(restLo, restHi, scope)
+			if (restErr != null) {
+				return info, restErr
+			}
+			return &GkNullInfo{state: gkNullUnknown, kind: "expr", text: info.text}, null
+		}
+	}
+	return info, null
+}
+
+/**
+ * selectorInfo classifies a field or method selector on a base
+ * whose own access is already decided. An optional field yields a
+ * maybe-null value that does not narrow; a method yields its
+ * declared or inferred results when called. A package selector is
+ * unknown, because the member lives in another file.
+ */
+func (c: *GkNullCheck) selectorInfo(base: *GkNullInfo, field: string, callNext: bool): *GkNullInfo {
+	var info: *GkNullInfo = &GkNullInfo{state: gkNullUnknown, kind: "expr"}
+	if (base.kind == "package") {
+		info.kind = "package"
+		return info
+	}
+	if (callNext && c.methods[field] != null && !c.methodAmbiguous[field]) {
+		info.callResults = c.methods[field].results
+		return info
+	}
+	if (c.fields[field]) {
+		info.state = gkNullMaybe
+		info.kind = "field"
+	}
+	if (len(c.fieldCallResults[field]) > 0 && !c.fieldAmbiguous[field]) {
+		info.callResults = c.fieldCallResults[field]
+	} else if (c.methods[field] != null && !c.methodAmbiguous[field]) {
+		info.callResults = c.methods[field].results
+	}
+	return info
+}
+
+/**
+ * gkNullBuiltinState classifies a builtin call result. Append and
+ * make always produce a value, even from a null slice or map.
+ */
+func gkNullBuiltinState(name: string): gkNullState {
+	switch (name) {
+	case "append", "make", "len", "cap", "error", "quote",
+		"min", "max", "string", "int", "int64", "float64", "byte",
+		"rune", "bool": {
+		return gkNullNonNull
+	}
+	}
+	return gkNullUnknown
+}
+
+// gkNullIsBuiltin reports whether a name is a builtin function.
+func gkNullIsBuiltin(name: string): bool {
+	switch (name) {
+	case "append", "make", "len", "cap", "error", "quote", "print",
+		"println", "panic", "copy", "delete", "close", "complex",
+		"real", "imag", "min", "max", "clear", "new": {
+		return true
+	}
+	}
+	return false
+}
+
+/**
+ * scanPrimary scans the first unit of a chain: a literal, a local,
+ * a global, a function value, a closure, a composite literal, a
+ * parenthesized expression or a constructor call.
+ */
+func (c: *GkNullCheck) scanPrimary(from: int, to: int, scope: *GkNullScope): (info: *GkNullInfo, next: int, err: error) {
+	var tok: GkToken = c.tokens[from]
+	if (c.closureBodyOpen(from, to) >= 0) {
+		return c.scanClosure(from, to, scope)
+	}
+	if (tok.kind == gkTokenString || tok.kind == gkTokenChar ||
+		tok.kind == gkTokenNumber) {
+		if (tok.kind == gkTokenString && len(tok.text) > 0 && tok.text[0] == '`') {
+			err = c.scanTemplate(tok, scope)
+			if (err != null) {
+				return &GkNullInfo{state: gkNullNonNull, kind: "expr"}, from + 1, err
+			}
+		}
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: tok.text}, from + 1, null
+	}
+	if (c.isP(from, "{")) {
+		var close: int = c.match(from)
+		if (close < 0) {
+			close = to - 1
+		}
+		err = c.scanLiteralFields(from+1, close, scope)
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: "{...}"}, close + 1, err
+	}
+	if (c.isP(from, "[")) {
+		var brace: int = c.typeLiteralBrace(from, to)
+		if (brace >= 0) {
+			var close2: int = c.match(brace)
+			if (close2 < 0) {
+				close2 = to - 1
+			}
+			err = c.scanLiteralFields(brace+1, close2, scope)
+			return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: "[...]{...}"}, close2 + 1, err
+		}
+		var close3: int = c.match(from)
+		if (close3 < 0) {
+			close3 = to - 1
+		}
+		var elems: []GkNullRange = c.splitTop(from+1, close3, ",")
+		var elem: GkNullRange
+		for (_, elem = range elems) {
+			var eLo, eHi = c.trim(elem.from, elem.to)
+			if (eLo < eHi) {
+				var _, elemErr = c.scanExpr(eLo, eHi, scope)
+				if (elemErr != null) {
+					return &GkNullInfo{state: gkNullNonNull, kind: "expr"}, close3 + 1, elemErr
+				}
+			}
+		}
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: "[...]"}, close3 + 1, null
+	}
+	if (c.isP(from, "(")) {
+		var close4: int = c.match(from)
+		if (close4 < 0) {
+			close4 = to - 1
+		}
+		var inner, innerErr = c.scanExpr(from+1, close4, scope)
+		return inner, close4 + 1, innerErr
+	}
+	if (tok.kind != gkTokenIdent) {
+		return &GkNullInfo{state: gkNullUnknown, kind: "expr", text: tok.text}, from + 1, null
+	}
+	var name: string = tok.text
+	switch (name) {
+	case "null": {
+		return &GkNullInfo{state: gkNullAlways, kind: "expr", text: "null"}, from + 1, null
+	}
+	case "true", "false", "iota": {
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: name}, from + 1, null
+	}
+	case "this", "super": {
+		return &GkNullInfo{state: gkNullUnknown, kind: "expr", text: name}, from + 1, null
+	}
+	case "new": {
+		return c.scanNew(from, to, scope)
+	}
+	}
+	var brace2: int = c.typeLiteralBrace(from, to)
+	if (brace2 >= 0 && c.lookup(scope, name) == null) {
+		var close5: int = c.match(brace2)
+		if (close5 < 0) {
+			close5 = to - 1
+		}
+		err = c.scanLiteralFields(brace2+1, close5, scope)
+		var text: string = ""
+		var k: int
+		for (k = from; k < brace2; k++) {
+			text = text + c.tokens[k].text
+		}
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: text + "{...}"}, close5 + 1, err
+	}
+	var v: *GkNullVar = c.lookup(scope, name)
+	if (v != null) {
+		return &GkNullInfo{
+			state: c.effectiveState(scope, v), kind: "local", text: name,
+			v: v, elemOptional: v.elemOptional, callResults: v.callResults,
+		}, from + 1, null
+	}
+	if (c.packages[name]) {
+		return &GkNullInfo{state: gkNullUnknown, kind: "package", text: name}, from + 1, null
+	}
+	if (c.globals[name] || len(c.globalCallResults[name]) > 0) {
+		var state: gkNullState = gkNullUnknown
+		if (c.globals[name]) {
+			state = gkNullMaybe
+		}
+		return &GkNullInfo{
+			state: state, kind: "global", text: name,
+			callResults: c.globalCallResults[name],
+		}, from + 1, null
+	}
+	if (c.funcs[name] != null) {
+		var results: []gkNullState = c.funcs[name].results
+		if (c.funcAmbiguous[name]) {
+			results = []gkNullState{}
+		}
+		return &GkNullInfo{
+			state: gkNullNonNull, kind: "func", text: name,
+			callResults: results,
+		}, from + 1, null
+	}
+	if (gkNullIsBuiltin(name)) {
+		return &GkNullInfo{state: gkNullNonNull, kind: "builtin", text: name}, from + 1, null
+	}
+	var kind: string = "unknown"
+	if (len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z') {
+		kind = "type"
+	}
+	return &GkNullInfo{state: gkNullUnknown, kind: kind, text: name}, from + 1, null
+}
+
+/**
+ * scanNew scans a constructor call 'new Type(args)' or a zero
+ * value 'new(Type)'. A constructed value is never null.
+ */
+func (c: *GkNullCheck) scanNew(from: int, to: int, scope: *GkNullScope): (info: *GkNullInfo, next: int, err: error) {
+	var j: int = c.next(from + 1)
+	if (c.isP(j, "(")) {
+		var close: int = c.match(j)
+		if (close < 0) {
+			close = to - 1
+		}
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: "new(...)"}, close + 1, null
+	}
+	var text: string = "new "
+	for (j < to && (c.tok(j).kind == gkTokenIdent || c.isP(j, ".") ||
+		c.isP(j, "[") || c.isP(j, "]") || c.isP(j, "*"))) {
+		if (c.isP(j, "[")) {
+			var m: int = c.match(j)
+			if (m < 0) {
+				break
+			}
+			text = text + "[...]"
+			j = c.next(m + 1)
+			continue
+		}
+		text = text + c.tokens[j].text
+		j = c.next(j + 1)
+	}
+	if (c.isP(j, "(")) {
+		var close2: int = c.match(j)
+		if (close2 < 0) {
+			close2 = to - 1
+		}
+		c.pushPending(true)
+		var args: []GkNullRange = c.splitTop(j+1, close2, ",")
+		var arg: GkNullRange
+		for (_, arg = range args) {
+			var aLo, aHi = c.trim(arg.from, arg.to)
+			if (aLo < aHi) {
+				var _, argErr = c.scanExpr(aLo, aHi, scope)
+				if (argErr != null) {
+					c.popPending(scope, false)
+					return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: text}, close2 + 1, argErr
+				}
+			}
+		}
+		c.popPending(scope, true)
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: text + "(...)"}, close2 + 1, null
+	}
+	return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: text}, j, null
+}
+
+/**
+ * typeLiteralBrace returns the opening brace of a composite
+ * literal starting at from ('User{...}', '[]int{...}',
+ * 'map[string]int{...}', 'Box[int]{...}'), or -1. The tokens
+ * before the brace must spell a type: names, selectors, brackets
+ * and optional marks, with no operators or calls.
+ */
+func (c: *GkNullCheck) typeLiteralBrace(from: int, to: int): int {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind == gkTokenNewline) {
+			if (depth == 0) {
+				return -1
+			}
+			continue
+		}
+		if (tok.kind == gkTokenIdent) {
+			continue
+		}
+		if (tok.kind != gkTokenPunct) {
+			return -1
+		}
+		switch (tok.text) {
+		case "[", "(": {
+			depth++
+		}
+		case "]", ")": {
+			depth--
+			if (depth < 0) {
+				return -1
+			}
+		}
+		case "{": {
+			if (depth == 0 && i > from) {
+				return i
+			}
+			return -1
+		}
+		case ".", "*", "?", ",": {
+			continue
+		}
+		default: {
+			return -1
+		}
+		}
+	}
+	return -1
+}
+
+/**
+ * scanLiteralFields scans the entries of a composite or shorthand
+ * literal for unsafe accesses in keys and values.
+ */
+func (c: *GkNullCheck) scanLiteralFields(from: int, to: int, scope: *GkNullScope): error {
+	var entries: []GkNullRange = c.splitTop(from, to, ",")
+	var entry: GkNullRange
+	for (_, entry = range entries) {
+		var lo, hi = c.trim(entry.from, entry.to)
+		if (lo >= hi) {
+			continue
+		}
+		var colon: int = c.findTopColon(lo, hi)
+		if (colon >= 0) {
+			var keyLo, keyHi = c.trim(lo, colon)
+			if (keyHi > keyLo+1) {
+				var _, keyErr = c.scanExpr(keyLo, keyHi, scope)
+				if (keyErr != null) {
+					return keyErr
+				}
+			}
+			var _, valueErr = c.scanExpr(colon+1, hi, scope)
+			if (valueErr != null) {
+				return valueErr
+			}
+		} else {
+			var _, entryErr = c.scanExpr(lo, hi, scope)
+			if (entryErr != null) {
+				return entryErr
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * callResultsOf classifies the results of a direct call expression
+ * without scanning it again, for multi-value declarations and
+ * assignments. It returns an empty slice when the callee is not
+ * known in this file.
+ */
+func (c: *GkNullCheck) callResultsOf(from: int, to: int, scope: *GkNullScope): []gkNullState {
+	var lo, hi = c.unwrap(from, to)
+	if (lo >= hi || !c.isP(hi-1, ")")) {
+		return []gkNullState{}
+	}
+	var depth: int = 0
+	var open: int = -1
+	var i: int
+	for (i = hi - 1; i >= lo; i--) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case ")", "]", "}": {
+			depth++
+		}
+		case "(", "[", "{": {
+			depth--
+			if (depth == 0 && tok.text == "(") {
+				open = i
+			}
+		}
+		}
+		if (open >= 0) {
+			break
+		}
+	}
+	if (open <= lo) {
+		return []gkNullState{}
+	}
+	var calleeLo, calleeHi = c.trim(lo, open)
+	if (calleeHi == calleeLo+1 && c.tok(calleeLo).kind == gkTokenIdent) {
+		var name: string = c.tokens[calleeLo].text
+		var v: *GkNullVar = c.lookup(scope, name)
+		if (v != null) {
+			return v.callResults
+		}
+		if (c.funcs[name] != null && !c.funcAmbiguous[name]) {
+			return c.funcs[name].results
+		}
+		return c.globalCallResults[name]
+	}
+	if (calleeHi >= calleeLo+2 && c.isP(calleeHi-2, ".") &&
+		c.tok(calleeHi-1).kind == gkTokenIdent) {
+		var field: string = c.tokens[calleeHi-1].text
+		if (c.methods[field] != null && !c.methodAmbiguous[field]) {
+			return c.methods[field].results
+		}
+		if (!c.fieldAmbiguous[field]) {
+			return c.fieldCallResults[field]
+		}
+	}
+	return []gkNullState{}
+}
+
+/**
+ * scanClosure analyzes a closure literal body. Captured optionals
+ * start maybe-null inside, whatever narrowing held outside,
+ * because the closure may run after a reassignment; a check inside
+ * the closure narrows normally. Assignments to captured locals
+ * queue an invalidation for the enclosing call or statement, and
+ * an immediately invoked closure invalidates them as soon as the
+ * call completes.
+ */
+func (c: *GkNullCheck) scanClosure(from: int, to: int, scope: *GkNullScope): (info: *GkNullInfo, next: int, err: error) {
+	var bodyOpen: int = c.closureBodyOpen(from, to)
+	if (bodyOpen < 0) {
+		return &GkNullInfo{state: gkNullNonNull, kind: "expr"}, from + 1, null
+	}
+	var bodyClose: int = c.match(bodyOpen)
+	if (bodyClose < 0) {
+		bodyClose = to - 1
+	}
+	var fn: *GkNullFunc = &GkNullFunc{
+		bodyFrom: bodyOpen + 1, bodyTo: bodyClose, hasBody: true,
+	}
+	if (c.isId(from, "func")) {
+		var open: int = c.next(from + 1)
+		var close: int = c.match(open)
+		if (close >= 0) {
+			fn.params = c.parseParams(open+1, close, fn)
+			var j: int = c.next(close + 1)
+			if (c.isP(j, ":")) {
+				c.parseResult(fn, j+1, bodyOpen)
+			}
+		}
+	} else if (c.isP(from, "(")) {
+		var close2: int = c.match(from)
+		if (close2 >= 0) {
+			fn.params = c.parseParams(from+1, close2, fn)
+			var j2: int = c.next(close2 + 1)
+			if (c.isP(j2, ":")) {
+				var arrow: int = j2 + 1
+				for (arrow < bodyOpen && c.tok(arrow).text != "=>") {
+					arrow++
+				}
+				c.parseResult(fn, j2+1, arrow)
+			}
+		}
+	} else if (c.tok(from).kind == gkTokenIdent) {
+		fn.params = []GkNullParam{GkNullParam{name: c.tokens[from].text}}
+	}
+	var k: int
+	for (k = 0; k < len(fn.optional); k++) {
+		var state: gkNullState = gkNullUnknown
+		if (fn.optional[k]) {
+			state = gkNullMaybe
+		}
+		fn.results = append(fn.results, state)
+	}
+	info = &GkNullInfo{
+		state: gkNullNonNull, kind: "expr", text: "func(...)",
+		callResults: fn.results,
+	}
+	if (c.shared.quiet > 0) {
+		return info, bodyClose + 1, null
+	}
+	var outerVars: map[*GkNullVar]bool = map[*GkNullVar]bool{}
+	var ov: *GkNullVar
+	for (_, ov = range c.chainVars(scope)) {
+		outerVars[ov] = true
+	}
+	var closureScope: *GkNullScope = c.bodyScopeParent(fn, scope, true)
+	var def: GkNullRange
+	for (_, def = range fn.defaults) {
+		c.pushPending(false)
+		var _, defErr = c.scanExpr(def.from, def.to, closureScope)
+		c.popPending(closureScope, true)
+		if (defErr != null) {
+			return info, bodyClose + 1, defErr
+		}
+	}
+	var mark: int = len(c.shared.invalidated)
+	c.shared.funcLevel++
+	c.pushAssigned()
+	var _, bodyErr = c.execStmts(fn.bodyFrom, fn.bodyTo, closureScope)
+	var assigned: []*GkNullVar = c.popAssigned()
+	c.shared.funcLevel--
+	if (bodyErr != null) {
+		return info, bodyClose + 1, bodyErr
+	}
+	var captured: []*GkNullVar = []*GkNullVar{}
+	var seen: map[*GkNullVar]bool = map[*GkNullVar]bool{}
+	var av: *GkNullVar
+	for (_, av = range assigned) {
+		if (outerVars[av] && (av.optional || av.state != gkNullUnknown) && !seen[av]) {
+			seen[av] = true
+			captured = append(captured, av)
+		}
+	}
+	var i: int
+	for (i = mark; i < len(c.shared.invalidated); i++) {
+		var iv: *GkNullVar = c.shared.invalidated[i]
+		if (outerVars[iv] && (iv.optional || iv.state != gkNullUnknown) && !seen[iv]) {
+			seen[iv] = true
+			captured = append(captured, iv)
+		}
+	}
+	for (_, av = range captured) {
+		c.addPendingCaptured(av)
+	}
+	info.captured = captured
+	if (len(fn.results) <= 1 &&
+		(len(fn.results) == 0 || (!fn.optional[0] && !fn.primitive[0]))) {
+		var inferred, seen = c.inferReturnState(fn)
+		if (seen) {
+			var base: gkNullState = gkNullUnknown
+			if (len(fn.results) == 1) {
+				base = fn.results[0]
+			}
+			info.callResults = []gkNullState{gkNullWiden(base, inferred)}
+		}
+	}
+	return info, bodyClose + 1, null
+}
+
+/**
+ * scanTemplate scans the interpolations of a template string for
+ * unsafe accesses, including format arguments. Each interpolation
+ * is tokenized on its own and scanned with the enclosing scope,
+ * with token offsets shifted back into the original source so the
+ * diagnostic points at the access inside the template.
+ */
+func (c: *GkNullCheck) scanTemplate(tok: GkToken, scope: *GkNullScope): error {
+	var text: string = tok.text
+	var i: int = 1
+	for (i < len(text)) {
+		if (text[i] != '$' || i+1 >= len(text) || text[i+1] != '{') {
+			i++
+			continue
+		}
+		var end: int = gkTemplateExprEnd(text, i+2)
+		if (end < 0) {
+			return null
+		}
+		var inner: string = text[i+2 : end]
+		var colon: int = gkTemplateFormatColon(inner)
+		var expr: string = inner
+		if (colon >= 0) {
+			expr = inner[:colon]
+		}
+		var err: error = c.scanTemplateExpr(expr, tok.offset+i+2, scope)
+		if (err != null) {
+			return err
+		}
+		if (colon >= 0) {
+			var fields: []string = gkTemplateFormatFields(inner[colon+1:])
+			var searchFrom: int = colon + 1
+			var fi: int
+			for (fi = 1; fi < len(fields); fi++) {
+				var field: string = fields[fi]
+				var at: int = strings.Index(inner[searchFrom:], field)
+				var offset: int = tok.offset + i + 2 + searchFrom
+				if (at >= 0) {
+					offset = offset + at
+					searchFrom = searchFrom + at + len(field)
+				}
+				var fieldErr: error = c.scanTemplateExpr(field, offset, scope)
+				if (fieldErr != null) {
+					return fieldErr
+				}
+			}
+		}
+		i = end + 1
+	}
+	return null
+}
+
+/**
+ * scanTemplateExpr scans one template interpolation expression
+ * with a sub-checker that shares the analysis state and scope.
+ */
+func (c: *GkNullCheck) scanTemplateExpr(expr: string, baseOffset: int, scope: *GkNullScope): error {
+	var tokens: []GkToken = gkTokenize([]byte(expr))
+	var sig: []GkToken = []GkToken{}
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		if (tokens[i].kind == gkTokenComment || tokens[i].kind == gkTokenEOF) {
+			continue
+		}
+		var tok: GkToken = tokens[i]
+		tok.offset = tok.offset + baseOffset
+		tok.end = tok.end + baseOffset
+		sig = append(sig, tok)
+	}
+	if (len(sig) == 0) {
+		return null
+	}
+	var sub: *GkNullCheck = &GkNullCheck{
+		src: c.src, file: c.file, tokens: sig, shared: c.shared,
+		funcs: c.funcs, funcAmbiguous: c.funcAmbiguous,
+		methods: c.methods, methodAmbiguous: c.methodAmbiguous,
+		fields: c.fields, fieldCallResults: c.fieldCallResults,
+		fieldAmbiguous: c.fieldAmbiguous, globals: c.globals,
+		globalCallResults: c.globalCallResults, aliases: c.aliases,
+		packages: c.packages, bodies: c.bodies, work: c.work,
+		globalInits: c.globalInits, hasGoto: c.hasGoto,
+	}
+	var _, err = sub.scanExpr(0, len(sig), scope)
+	return err
 }
 
 // gkIsAdjacentPunct reports whether the token after tokens[i] is the
@@ -2982,116 +7495,6 @@ func gkIsAdjacentPunct(tokens: []GkToken, i: int, text: string): bool {
 	}
 	var next: GkToken = tokens[i+1]
 	return gkIsPunctToken(next, text) && tokens[i].end == next.offset
-}
-
-/**
- * gkIsMultiAssignTarget reports whether the identifier at i is one of the
- * targets of a multiple assignment on the same line, as in
- * `user, err = find(1)`. Only identifiers and commas may precede the
- * assignment operator, so a call argument list never matches.
- */
-func gkIsMultiAssignTarget(tokens: []GkToken, i: int): bool {
-	var j: int
-	for (j = i; j < len(tokens); j++) {
-		var tok: GkToken = tokens[j]
-		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
-			if (tok.kind == gkTokenNewline) {
-				return false
-			}
-			continue
-		}
-		if (tok.kind == gkTokenIdent || gkIsPunctToken(tok, ",")) {
-			continue
-		}
-		return gkIsPunctToken(tok, "=") && !gkIsAdjacentPunct(tokens, j, "=")
-	}
-	return false
-}
-
-/**
- * gkTrackNullDecl records whether the var declaration at i leaves its
- * name provably null. Only a single name with an explicit type counts: a
- * literal null initializer, or an optional type with no initializer.
- * Every other declaration clears the name, because it shadows or
- * replaces whatever an outer block proved. Declarations in an if, for or
- * switch initializer are not recorded: their scope ends with the
- * statement, which this linear scan cannot see.
- */
-func gkTrackNullDecl(tokens: []GkToken, i: int, depth: int, nullDepth: map[string]int) {
-	var nameIndex: int = gkNextTokenIndex(tokens, i+1)
-	if (nameIndex < 0 || tokens[nameIndex].kind != gkTokenIdent) {
-		return
-	}
-	var name: string = tokens[nameIndex].text
-	nullDepth[name] = 0
-	var prevIndex: int = gkPrevSignificantIndex(tokens, i)
-	if (prevIndex >= 0 && gkIsPunctToken(tokens[prevIndex], "(")) {
-		var beforeIndex: int = gkPrevSignificantIndex(tokens, prevIndex)
-		if (beforeIndex >= 0 && tokens[beforeIndex].kind == gkTokenIdent &&
-			(tokens[beforeIndex].text == "if" || tokens[beforeIndex].text == "for" ||
-				tokens[beforeIndex].text == "switch" || tokens[beforeIndex].text == "while")) {
-			return
-		}
-	}
-	var colonIndex: int = gkNextTokenIndex(tokens, nameIndex+1)
-	if (colonIndex < 0 || !gkIsPunctToken(tokens[colonIndex], ":")) {
-		return
-	}
-	// Scan the type expression. It ends at a top-level assignment, a
-	// newline or a semicolon; delimiters inside it nest.
-	var nesting: int = 0
-	var lastType: int = -1
-	var j: int
-	for (j = colonIndex + 1; j < len(tokens); j++) {
-		var tok: GkToken = tokens[j]
-		if (tok.kind == gkTokenComment) {
-			continue
-		}
-		if (nesting == 0 && (tok.kind == gkTokenNewline ||
-			gkIsPunctToken(tok, ";") || gkIsPunctToken(tok, "="))) {
-			break
-		}
-		if (tok.kind == gkTokenNewline) {
-			continue
-		}
-		if (gkIsPunctToken(tok, "(") || gkIsPunctToken(tok, "[") ||
-			gkIsPunctToken(tok, "{")) {
-			nesting++
-		}
-		if (gkIsPunctToken(tok, ")") || gkIsPunctToken(tok, "]") ||
-			gkIsPunctToken(tok, "}")) {
-			if (nesting == 0) {
-				break
-			}
-			nesting--
-		}
-		lastType = j
-	}
-	if (j >= len(tokens)) {
-		return
-	}
-	var end: GkToken = tokens[j]
-	if (!gkIsPunctToken(end, "=") || gkIsAdjacentPunct(tokens, j, "=")) {
-		if (lastType >= 0 && gkIsPunctToken(tokens[lastType], "?")) {
-			nullDepth[name] = depth + 1
-		}
-		return
-	}
-	var valueIndex: int = gkNextTokenIndex(tokens, j+1)
-	if (valueIndex < 0 || !gkIsIdentToken(tokens[valueIndex], "null")) {
-		return
-	}
-	// The initializer must be exactly null: the next raw token, comments
-	// aside, ends the declaration.
-	var after: int = valueIndex + 1
-	for (after < len(tokens) && tokens[after].kind == gkTokenComment) {
-		after++
-	}
-	if (after >= len(tokens) || tokens[after].kind == gkTokenNewline ||
-		gkIsPunctToken(tokens[after], ";") || gkIsPunctToken(tokens[after], "}") ||
-		gkIsPunctToken(tokens[after], ",")) {
-		nullDepth[name] = depth + 1
-	}
 }
 
 /**
