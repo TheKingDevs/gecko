@@ -468,7 +468,13 @@ package) and tracks same-file contracts only; the migrated standard
 library is compiled by the bundled driver and does not pass through this
 frontend in a user build, so its pointer idioms are not retroactively
 rejected. Slices, maps and channels keep their empty-value idiom and are
-not treated as optional, and `?.` still has no index form.
+not treated as optional, and `?.` still has no index form. A raw pointer
+local (`var empty: *ring.Ring`) keeps the Go interop contract for method
+calls only: a nil receiver is a defined input for such methods
+(`empty.Len()` is `0`), so the call is allowed even when the pointer is
+provably null, while field access, indexing and dereferencing it remain
+compile errors. The declared optional (`User?`) is the safe contract and
+rejects every plain access, method calls included.
 
 ## Diagnostics
 

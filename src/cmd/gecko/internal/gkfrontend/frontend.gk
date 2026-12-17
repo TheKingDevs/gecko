@@ -6738,10 +6738,25 @@ func (c: *GkNullCheck) scanChain(from: int, to: int, scope: *GkNullScope): (info
 		if (c.isP(i, ".") && c.tok(c.next(i+1)).kind == gkTokenIdent) {
 			var fieldAt: int = c.next(i + 1)
 			var field2: string = c.tokens[fieldAt].text
-			if (info.state == gkNullMaybe || info.state == gkNullAlways) {
+			var callNext2: bool = c.isP(c.next(fieldAt+1), "(")
+			/**
+			 * A method call on a raw pointer local is the Go interop
+			 * contract, not the optional contract: a nil receiver is
+			 * a defined input for such methods (container/ring's
+			 * Len and Do on a null *Ring return 0 and do nothing),
+			 * and forcing '?.' would change the result type instead
+			 * of guarding it. The safe spelling is the declared
+			 * optional (User?), where every access still requires
+			 * '?.', a check or '!'. Field access, indexing and
+			 * dereferencing a raw pointer stay errors: those have
+			 * no nil contract and always crash.
+			 */
+			var nilReceiverCall: bool = callNext2 && info.kind == "local" &&
+				info.v != null && !info.v.optional
+			if ((info.state == gkNullMaybe || info.state == gkNullAlways) &&
+				!nilReceiverCall) {
 				return info, c.accessError(start, c.tokens[fieldAt], info, "selector", field2)
 			}
-			var callNext2: bool = c.isP(c.next(fieldAt+1), "(")
 			var nextInfo2: *GkNullInfo = c.selectorInfo(info, field2, callNext2)
 			nextInfo2.text = info.text + "." + field2
 			info = nextInfo2
@@ -7365,11 +7380,19 @@ func (c: *GkNullCheck) scanClosure(from: int, to: int, scope: *GkNullScope): (in
 	if (bodyErr != null) {
 		return info, bodyClose + 1, bodyErr
 	}
+	/**
+	 * Only tracked variables invalidate: a declared or inferred
+	 * optional, or a raw pointer/function/interface local whose
+	 * zero value is null (zeroNullType). A plain slice, map or
+	 * channel keeps its empty-value idiom, so a callback that
+	 * appends to a captured slice must not widen it to maybe-null
+	 * and reject the index that reads what the callback collected.
+	 */
 	var captured: []*GkNullVar = []*GkNullVar{}
 	var seen: map[*GkNullVar]bool = map[*GkNullVar]bool{}
 	var av: *GkNullVar
 	for (_, av = range assigned) {
-		if (outerVars[av] && (av.optional || av.state != gkNullUnknown) && !seen[av]) {
+		if (outerVars[av] && (av.optional || av.zeroNullType) && !seen[av]) {
 			seen[av] = true
 			captured = append(captured, av)
 		}
@@ -7377,7 +7400,7 @@ func (c: *GkNullCheck) scanClosure(from: int, to: int, scope: *GkNullScope): (in
 	var i: int
 	for (i = mark; i < len(c.shared.invalidated); i++) {
 		var iv: *GkNullVar = c.shared.invalidated[i]
-		if (outerVars[iv] && (iv.optional || iv.state != gkNullUnknown) && !seen[iv]) {
+		if (outerVars[iv] && (iv.optional || iv.zeroNullType) && !seen[iv]) {
 			seen[iv] = true
 			captured = append(captured, iv)
 		}

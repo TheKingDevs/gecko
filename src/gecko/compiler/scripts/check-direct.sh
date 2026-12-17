@@ -168,6 +168,14 @@ check_invalid_frontend "$invalid_dir/null-index.gk" \
 	'"scores" may be null here: check '"'"'if (scores != null)'"'"' first or assert '"'"'scores![...]'"'"''
 check_invalid_frontend "$invalid_dir/null-call-result.gk" \
 	'"find(...)" may be null here: use '"'"'find(...)?.name'"'"' or assign it to a variable and check that first'
+# The nil-receiver allowance is only for method calls on a raw pointer
+# local (the Go interop contract, proven valid in null-flow.gk): a
+# declared optional still rejects a plain method call, and a raw
+# pointer still rejects field access, which has no nil contract.
+check_invalid_frontend "$invalid_dir/null-optional-method.gk" \
+	'"user" is always null here: use '"'"'user?.greet'"'"' or assign a value first'
+check_invalid_frontend "$invalid_dir/null-raw-field.gk" \
+	'"empty" is always null here: use '"'"'empty?.Value'"'"' or assign a value first'
 
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
