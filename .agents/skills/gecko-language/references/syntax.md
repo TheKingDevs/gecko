@@ -600,8 +600,11 @@ println(strings.ToUpper(a), strings.Contains(a, "eck"))
 
 Backtick strings containing `${...}` are template strings. They interpolate
 variables, expressions, string expressions, ternaries, and nested templates in
-`print`, `println`, assignments, and return values — no `fmt.Printf` or
-`fmt.Sprintf` needed. A backtick string without `${...}` remains raw.
+`print`, `println`, assignments, and return values. `print`/`println` in a
+string context format without writing; in an error context (error result
+or assignment, `throw`) they build an error and keep an error argument as
+the cause for `errors.Is`/`As`. Name the destination where the type is not
+spelled in the source: `print(string, ...)` / `print(error, ..., cause)`. A backtick string without `${...}` remains raw.
 
 ```gecko
 var name = "Gecko"
@@ -642,9 +645,9 @@ ternary outside `${...}` is not Gecko-level syntax.
 and `new(T)` for non-class types are **not** frontend builtins. They are Go
 universe identifiers passed through the code-generation bridge and resolved by
 the backing compiler. `min`, `max`, and `clear` are not documented or verified
-Gecko builtins. `fmt.Println`, `fmt.Printf`, `fmt.Sprintf`, `errors.New`,
-`strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
-normal import.
+Gecko builtins. `strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
+normal import. Formatting never does: `print`/`println` cover writing,
+string formatting, and error building.
 
 ## Concurrency
 
@@ -724,7 +727,8 @@ func validate(age: int): error {
 }
 ```
 
-`error`, `errors.New`, and `fmt.Errorf` are available. To implement Go's
+`error` is available, and `print` in an error context (or `throw print(...)`)
+builds one with its cause chain; `errors.New` remains for sentinel values. To implement Go's
 `error` interface, the `Error` method must be exported: Gecko lowers private
 method names, so without `export Error` the build fails with
 `*ValidationError does not implement error (missing method Error)`.

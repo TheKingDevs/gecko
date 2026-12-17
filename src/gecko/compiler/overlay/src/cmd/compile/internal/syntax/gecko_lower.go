@@ -17,23 +17,212 @@ import (
 	"strings"
 )
 
+/**
+ * print and println are Gecko's only formatting builtins; the role a call
+ * plays is decided by where its value goes, so users never need the fmt
+ * package's Print/Sprint/Fprint/Errorf family:
+ *
+ *   - statement position: write to stdout, or to a writer first argument
+ *     (the Print/Fprint role), returning (int, error);
+ *   - string context (typed assignment, string result, concatenation,
+ *     untyped var): format without writing (the Sprint role);
+ *   - error context (error result or assignment, throw): build an error
+ *     whose message is the formatted text (the Errorf role). An argument
+ *     that is itself an error is the cause: it is appended to the message
+ *     when not already present and kept in the chain for errors.Is/As,
+ *     like %w.
+ *
+ * Where the context cannot be read from the syntax (an argument whose
+ * parameter type is unknown, a composite literal element, ...), the
+ * destination can be named explicitly as the first argument:
+ * print(string, ...) formats to a string and print(error, ..., cause)
+ * builds an error. println adds the trailing newline in every role,
+ * exactly like Sprintln/Fprintln.
+ */
+type geckoPrintRole int
+
+const (
+	geckoPrintOutput geckoPrintRole = iota
+	geckoPrintString
+	geckoPrintError
+)
+
+type geckoPrintCall struct {
+	call    *CallExpr
+	parents []Node
+	role    geckoPrintRole
+}
+
+type geckoDeclType struct {
+	name  string
+	typ   string
+	pos   Pos
+	scope Node // enclosing FuncDecl/FuncLit, nil for package level
+}
+
 type geckoPrintVisitor struct {
-	calls []*CallExpr
+	calls      []geckoPrintCall
+	stack      []Node
+	decls      []geckoDeclType
+	funcParams map[string][]string
+	fieldTypes map[string]string
+}
+
+func (v *geckoPrintVisitor) scope() Node {
+	for i := len(v.stack) - 1; i >= 0; i-- {
+		switch v.stack[i].(type) {
+		case *FuncDecl, *FuncLit:
+			return v.stack[i]
+		}
+	}
+	return nil
+}
+
+func (v *geckoPrintVisitor) declare(name, typ string, pos Pos, scope Node) {
+	if name == "" || name == "_" {
+		return
+	}
+	v.decls = append(v.decls, geckoDeclType{name: name, typ: typ, pos: pos, scope: scope})
+}
+
+func (v *geckoPrintVisitor) declareFields(fields []*Field, scope Node) {
+	for _, field := range fields {
+		if field == nil || field.Name == nil {
+			continue
+		}
+		v.declare(field.Name.Value, geckoTypeString(field.Type), field.Name.Pos(), scope)
+	}
+}
+
+func geckoFieldTypes(fields []*Field) []string {
+	types := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if field == nil {
+			continue
+		}
+		types = append(types, geckoTypeString(field.Type))
+	}
+	return types
 }
 
 func (v *geckoPrintVisitor) Visit(n Node) Visitor {
-	if n != nil {
-		if call, ok := n.(*CallExpr); ok {
-			if id, ok := call.Fun.(*Name); ok {
-				switch id.Value {
-				case "print", "println", "quote", "input":
-					v.calls = append(v.calls, call)
+	if n == nil {
+		v.stack = v.stack[:len(v.stack)-1]
+		return nil
+	}
+	switch node := n.(type) {
+	case *CallExpr:
+		if id, ok := node.Fun.(*Name); ok {
+			switch id.Value {
+			case "print", "println", "quote", "input":
+				parents := make([]Node, len(v.stack))
+				copy(parents, v.stack)
+				v.calls = append(v.calls, geckoPrintCall{call: node, parents: parents})
+			}
+		}
+	case *FuncDecl:
+		if node.Type != nil {
+			v.declareFields(node.Type.ParamList, node)
+			v.declareFields(node.Type.ResultList, node)
+			if node.Recv != nil {
+				v.declareFields([]*Field{node.Recv}, node)
+			}
+			if node.Name != nil {
+				if v.funcParams == nil {
+					v.funcParams = make(map[string][]string)
+				}
+				if _, dup := v.funcParams[node.Name.Value]; dup {
+					// Same name in two packages' shapes or a method and a
+					// function: the parameter types are not decidable.
+					v.funcParams[node.Name.Value] = nil
+				} else {
+					v.funcParams[node.Name.Value] = geckoFieldTypes(node.Type.ParamList)
 				}
 			}
 		}
-		return v
+	case *FuncLit:
+		if node.Type != nil {
+			v.declareFields(node.Type.ParamList, node)
+			v.declareFields(node.Type.ResultList, node)
+		}
+	case *VarDecl:
+		typ := geckoTypeString(node.Type)
+		for _, name := range node.NameList {
+			if name != nil {
+				v.declare(name.Value, typ, name.Pos(), v.scope())
+			}
+		}
+	case *ConstDecl:
+		typ := geckoTypeString(node.Type)
+		for _, name := range node.NameList {
+			if name != nil {
+				v.declare(name.Value, typ, name.Pos(), v.scope())
+			}
+		}
+	case *InterfaceType:
+		for _, field := range node.MethodList {
+			if field == nil || field.Name == nil {
+				continue
+			}
+			typ := geckoTypeString(field.Type)
+			if v.fieldTypes == nil {
+				v.fieldTypes = make(map[string]string)
+			}
+			if prev, dup := v.fieldTypes[field.Name.Value]; dup && prev != typ {
+				v.fieldTypes[field.Name.Value] = ""
+			} else {
+				v.fieldTypes[field.Name.Value] = typ
+			}
+		}
 	}
-	return nil
+	v.stack = append(v.stack, n)
+	return v
+}
+
+// lookupType returns the declared type of name visible at the call, or ""
+// when it cannot be read from this file's declarations.
+func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) string {
+	// Every enclosing function is a visible scope: a closure body can
+	// assign to the outer function's named results and locals.
+	scopes := make(map[Node]bool)
+	for _, parent := range parents {
+		switch parent.(type) {
+		case *FuncDecl, *FuncLit:
+			scopes[parent] = true
+		}
+	}
+	best := ""
+	bestLine, bestCol := -1, -1
+	for _, decl := range v.decls {
+		if decl.name != name {
+			continue
+		}
+		if decl.scope != nil && !scopes[decl.scope] {
+			continue
+		}
+		line, col := int(decl.pos.Line()), int(decl.pos.Col())
+		if line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col())) {
+			continue
+		}
+		// A declaration in the enclosing function shadows the package one,
+		// and a nearer declaration shadows an earlier one.
+		if decl.scope != nil && bestLine >= 0 && line < bestLine {
+			continue
+		}
+		if line > bestLine || (line == bestLine && col >= bestCol) {
+			best, bestLine, bestCol = decl.typ, line, col
+		}
+	}
+	return best
+}
+
+func (v *geckoPrintVisitor) declared(name string, parents []Node, pos Pos) bool {
+	for _, decl := range v.decls {
+		if decl.name == name && decl.pos.Line() <= pos.Line() {
+			return true
+		}
+	}
+	return false
 }
 
 func geckoEnsureFmt(f *File) {
@@ -896,6 +1085,306 @@ func geckoWrapEvalArgs(call *CallExpr) {
 	}
 }
 
+// geckoRoleForType maps a declared type spelling to a print role.
+func geckoRoleForType(typ string) (geckoPrintRole, bool) {
+	switch strings.TrimPrefix(typ, "...") {
+	case "string":
+		return geckoPrintString, true
+	case "error":
+		return geckoPrintError, true
+	}
+	return geckoPrintOutput, false
+}
+
+// geckoListIndex returns the position of call inside a ListExpr, or -1.
+func geckoListIndex(list *ListExpr, call *CallExpr) int {
+	for i, elem := range list.ElemList {
+		if elem == Expr(call) {
+			return i
+		}
+		if paren, ok := elem.(*ParenExpr); ok && paren.X == Expr(call) {
+			return i
+		}
+	}
+	return -1
+}
+
+// geckoResultTypes returns the result type spellings of the function
+// enclosing the call, or nil when there is none.
+func geckoResultTypes(parents []Node) []string {
+	for i := len(parents) - 1; i >= 0; i-- {
+		switch fn := parents[i].(type) {
+		case *FuncDecl:
+			if fn.Type == nil {
+				return nil
+			}
+			return geckoFieldTypes(fn.Type.ResultList)
+		case *FuncLit:
+			if fn.Type == nil {
+				return nil
+			}
+			return geckoFieldTypes(fn.Type.ResultList)
+		}
+	}
+	return nil
+}
+
+// geckoStringish reports whether expr is visibly a string: a string
+// literal, a template (already lowered to concatenation or a Sprint
+// call), a quote/print call, or a name declared as string.
+func (v *geckoPrintVisitor) geckoStringish(expr Expr, parents []Node, pos Pos) bool {
+	switch x := expr.(type) {
+	case *BasicLit:
+		return x.Kind == StringLit
+	case *Name:
+		return v.lookupType(x.Value, parents, pos) == "string"
+	case *ParenExpr:
+		return v.geckoStringish(x.X, parents, pos)
+	case *Operation:
+		return x.Op == Add && (v.geckoStringish(x.X, parents, pos) || v.geckoStringish(x.Y, parents, pos))
+	case *CallExpr:
+		if id, ok := x.Fun.(*Name); ok {
+			switch id.Value {
+			case "print", "println", "quote", "input":
+				return true
+			}
+		}
+		if sel, ok := x.Fun.(*SelectorExpr); ok {
+			if base, ok := sel.X.(*Name); ok && base.Value == "_geckoFmt" {
+				return sel.Sel.Value == "Sprint" || sel.Sel.Value == "Sprintf"
+			}
+		}
+	}
+	return false
+}
+
+// geckoLhsType returns the declared type spelling of an assignment
+// target, or "" when it cannot be read from this file.
+func (v *geckoPrintVisitor) geckoLhsType(lhs Expr, parents []Node, pos Pos) string {
+	switch x := lhs.(type) {
+	case *Name:
+		return v.lookupType(x.Value, parents, pos)
+	case *SelectorExpr:
+		return v.fieldTypes[x.Sel.Value]
+	case *IndexExpr:
+		// errs[i] = print(...) with errs declared []error.
+		typ := v.geckoLhsType(x.X, parents, pos)
+		if strings.HasPrefix(typ, "[]") {
+			return typ[2:]
+		}
+		if strings.HasPrefix(typ, "map[") {
+			if close := strings.Index(typ, "]"); close >= 0 {
+				return typ[close+1:]
+			}
+		}
+		return ""
+	case *ParenExpr:
+		return v.geckoLhsType(x.X, parents, pos)
+	}
+	return ""
+}
+
+/**
+ * geckoPrintRoleOf decides which role a print/println call plays from
+ * its syntactic context. The parser has no type information, so only
+ * contexts whose destination type is spelled in the source (or forced
+ * by the construct, like throw) pick the string/error role; anything
+ * else keeps the historical output role returning (int, error), which
+ * is also what a statement or a two-value assignment expects. Ambiguous
+ * value positions name the destination explicitly instead:
+ * print(string, ...) and print(error, ..., cause).
+ */
+func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
+	call := pc.call
+	pos := call.Pos()
+	// Explicit destination: print(string, ...) / print(error, ...).
+	// A user declaration named string/error shadows the destination.
+	if len(call.ArgList) > 0 {
+		if id, ok := call.ArgList[0].(*Name); ok && (id.Value == "string" || id.Value == "error") &&
+			!v.declared(id.Value, pc.parents, pos) {
+			call.ArgList = call.ArgList[1:]
+			if id.Value == "string" {
+				return geckoPrintString
+			}
+			return geckoPrintError
+		}
+	}
+	// Nearest structural parent, skipping parentheses.
+	parents := pc.parents
+	for len(parents) > 0 {
+		if _, ok := parents[len(parents)-1].(*ParenExpr); ok {
+			parents = parents[:len(parents)-1]
+			continue
+		}
+		break
+	}
+	if len(parents) == 0 {
+		return geckoPrintOutput
+	}
+	parent := parents[len(parents)-1]
+	switch p := parent.(type) {
+	case *ExprStmt:
+		return geckoPrintOutput
+	case *ReturnStmt:
+		results := geckoResultTypes(pc.parents)
+		if list, ok := p.Results.(*ListExpr); ok {
+			if i := geckoListIndex(list, call); i >= 0 && i < len(results) {
+				if role, ok := geckoRoleForType(results[i]); ok {
+					return role
+				}
+			}
+			return geckoPrintOutput
+		}
+		if len(results) == 1 {
+			if role, ok := geckoRoleForType(results[0]); ok {
+				return role
+			}
+		}
+		// return println(w, x) forwarding the (int, error) pair, and
+		// every other shape, keep the output role.
+		return geckoPrintOutput
+	case *AssignStmt:
+		if p.Op != 0 {
+			// msg += print(...) appends formatted text.
+			if p.Op == Add && v.geckoLhsType(p.Lhs, pc.parents, pos) == "string" {
+				return geckoPrintString
+			}
+			return geckoPrintOutput
+		}
+		if list, ok := p.Rhs.(*ListExpr); ok {
+			i := geckoListIndex(list, call)
+			if lhs, ok := p.Lhs.(*ListExpr); ok && i >= 0 && i < len(lhs.ElemList) {
+				if role, ok := geckoRoleForType(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos)); ok {
+					return role
+				}
+			}
+			return geckoPrintOutput
+		}
+		if _, ok := p.Lhs.(*ListExpr); ok {
+			// n, err = println(w, x): the (int, error) pair.
+			return geckoPrintOutput
+		}
+		if role, ok := geckoRoleForType(v.geckoLhsType(p.Lhs, pc.parents, pos)); ok {
+			return role
+		}
+		return geckoPrintOutput
+	case *VarDecl:
+		if len(p.NameList) > 1 {
+			return geckoPrintOutput
+		}
+		if role, ok := geckoRoleForType(geckoTypeString(p.Type)); ok {
+			return role
+		}
+		if p.Type == nil {
+			// var msg = print(...) formats to a string.
+			return geckoPrintString
+		}
+		return geckoPrintOutput
+	case *Operation:
+		other := p.X
+		if other == Expr(call) {
+			other = p.Y
+		}
+		if (p.Op == Add || p.Op == Eql || p.Op == Neq) && other != nil &&
+			v.geckoStringish(other, pc.parents, pos) {
+			return geckoPrintString
+		}
+		return geckoPrintOutput
+	case *CallExpr:
+		// Argument position. throw lowers to panic(...): the thrown
+		// value is an error, so catch receives it with its cause.
+		if id, ok := p.Fun.(*Name); ok {
+			switch id.Value {
+			case "panic":
+				return geckoPrintError
+			case "print", "println", "quote", "input":
+				return geckoPrintString
+			case "string":
+				return geckoPrintString
+			case "error":
+				return geckoPrintError
+			}
+			// A function declared in this file: its parameter type
+			// at this position decides.
+			if params, ok := v.funcParams[id.Value]; ok && params != nil {
+				for i, arg := range p.ArgList {
+					if arg == Expr(call) || (func() bool {
+						paren, ok := arg.(*ParenExpr)
+						return ok && paren.X == Expr(call)
+					})() {
+						j := i
+						if j >= len(params) {
+							j = len(params) - 1
+						}
+						if j >= 0 {
+							if role, ok := geckoRoleForType(params[j]); ok {
+								return role
+							}
+						}
+					}
+				}
+			}
+		}
+		if sel, ok := p.Fun.(*SelectorExpr); ok {
+			// errors.Is(err, target) / errors.As(err, &target): the
+			// first argument is an error by construction.
+			if (sel.Sel.Value == "Is" || sel.Sel.Value == "As") &&
+				len(p.ArgList) > 0 && p.ArgList[0] == Expr(call) {
+				return geckoPrintError
+			}
+			if params, ok := v.funcParams[sel.Sel.Value]; ok && params != nil {
+				for i, arg := range p.ArgList {
+					if arg == Expr(call) && i < len(params) {
+						if role, ok := geckoRoleForType(params[i]); ok {
+							return role
+						}
+					}
+				}
+			}
+		}
+		return geckoPrintOutput
+	case *KeyValueExpr:
+		if key, ok := p.Key.(*Name); ok {
+			if role, ok := geckoRoleForType(v.fieldTypes[key.Value]); ok {
+				return role
+			}
+		}
+		return geckoPrintOutput
+	case *ListExpr:
+		// A list element whose container decides: return and
+		// assignment lists are handled by their own parents above
+		// only when the call is a direct element, so look through.
+		if len(parents) >= 2 {
+			switch grand := parents[len(parents)-2].(type) {
+			case *ReturnStmt:
+				results := geckoResultTypes(pc.parents)
+				if i := geckoListIndex(p, call); i >= 0 && i < len(results) {
+					if role, ok := geckoRoleForType(results[i]); ok {
+						return role
+					}
+				}
+			case *AssignStmt:
+				if lhs, ok := grand.Lhs.(*ListExpr); ok {
+					if i := geckoListIndex(p, call); i >= 0 && i < len(lhs.ElemList) {
+						if role, ok := geckoRoleForType(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos)); ok {
+							return role
+						}
+					}
+				}
+			case *VarDecl:
+				if role, ok := geckoRoleForType(geckoTypeString(grand.Type)); ok {
+					return role
+				}
+				if grand.Type == nil {
+					return geckoPrintString
+				}
+			}
+		}
+		return geckoPrintOutput
+	}
+	return geckoPrintOutput
+}
+
 /**
  * geckoLowerPrints lowers print/println/quote/input calls. It reports
  * whether any call was lowered (runtime helpers are needed) and whether
@@ -909,8 +1398,15 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 		return false, false
 	}
 
+	for i := range v.calls {
+		if id, ok := v.calls[i].call.Fun.(*Name); ok && (id.Value == "print" || id.Value == "println") {
+			v.calls[i].role = v.geckoPrintRoleOf(v.calls[i])
+		}
+	}
+
 	name := NewName(f.PkgName.Pos(), "_geckoFmt")
-	for _, call := range v.calls {
+	for _, pc := range v.calls {
+		call := pc.call
 		id := call.Fun.(*Name)
 		if id.Value == "input" {
 			// input(prompt?) reads one line from stdin; see _geckoInput.
@@ -929,8 +1425,21 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 			 * stdout. See _geckoSplitWriter.
 			 */
 			helper := "_geckoPrint"
-			if id.Value == "println" {
-				helper = "_geckoPrintln"
+			switch pc.role {
+			case geckoPrintString:
+				helper = "_geckoSprint"
+				if id.Value == "println" {
+					helper = "_geckoSprintln"
+				}
+			case geckoPrintError:
+				helper = "_geckoPrintError"
+				if id.Value == "println" {
+					helper = "_geckoPrintlnError"
+				}
+			default:
+				if id.Value == "println" {
+					helper = "_geckoPrintln"
+				}
 			}
 			call.Fun = NewName(id.Pos(), helper)
 			geckoWrapEvalArgs(call)
@@ -954,7 +1463,6 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 	}
 	return true, needsFmt
 }
-
 
 /**
  * geckoSwitchStmt parses a Gecko switch. Statements before the first case
@@ -1222,7 +1730,7 @@ func geckoIfThen(pos Pos, cond Expr, then Stmt) *IfStmt {
 
 func geckoIsNilCall(pos Pos) Expr {
 	return &CallExpr{
-		expr: expr{node: node{pos: pos}},
+		expr:    expr{node: node{pos: pos}},
 		Fun:     NewName(pos, "_geckoIsNil"),
 		ArgList: []Expr{NewName(pos, "_geckoV")},
 	}
@@ -1253,7 +1761,7 @@ func geckoOptChain(pos Pos, lhs, member Expr) Expr {
 func geckoUnwrap(pos Pos, lhs Expr) Expr {
 	panicArg := geckoBasicLit(strconv.Quote("attempt to unwrap null"), pos)
 	panicCall := &ExprStmt{simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}, X: &CallExpr{
-		expr: expr{node: node{pos: pos}},
+		expr:    expr{node: node{pos: pos}},
 		Fun:     NewName(pos, "panic"),
 		ArgList: []Expr{panicArg},
 	}}
@@ -1261,7 +1769,7 @@ func geckoUnwrap(pos Pos, lhs Expr) Expr {
 		geckoDefineV(pos, lhs),
 		geckoIfThen(pos, geckoIsNilCall(pos), panicCall),
 		geckoReturn(pos, &CallExpr{
-			expr: expr{node: node{pos: pos}},
+			expr:    expr{node: node{pos: pos}},
 			Fun:     NewName(pos, "_geckoUnwrap"),
 			ArgList: []Expr{NewName(pos, "_geckoV")},
 		}),
@@ -1273,7 +1781,7 @@ func geckoUnwrap(pos Pos, lhs Expr) Expr {
 // splitter in geckoSplitSpec keeps template colons out of the parser path.
 func geckoTernary(pos Pos, cond, thenExpr, elseExpr Expr) Expr {
 	return &CallExpr{
-		expr: expr{node: node{pos: pos}},
+		expr:    expr{node: node{pos: pos}},
 		Fun:     NewName(pos, "_geckoTernary"),
 		ArgList: []Expr{cond, thenExpr, elseExpr},
 	}
@@ -1301,7 +1809,9 @@ func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 		"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin",
 		"_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg",
 		"_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs",
-		"_geckoPrint", "_geckoPrintln",
+		"_geckoPrint", "_geckoPrintln", "_geckoSprintln",
+		"_geckoWrappedError", "_geckoMakeError", "_geckoPrintError",
+		"_geckoPrintlnError",
 	} {
 		rewrites[helper] = helper + suffix
 	}
@@ -1368,8 +1878,73 @@ func _geckoInput(prompt ...any) string {
 	return _geckoStrings.TrimSpace(line)
 }
 
-func _geckoSprint(v any) string {
-	return _geckoHelperFmt.Sprint(v)
+// _geckoSprint is print in a string context: it formats exactly like
+// print (null renders as "null") and writes nothing. A writer argument
+// is a value here, not a destination: the role was decided by context.
+func _geckoSprint(args ...any) string {
+	_geckoNormalizePrintArgs(args)
+	return _geckoHelperFmt.Sprint(args...)
+}
+
+// _geckoSprintln is println in a string context, trailing newline and
+// operand spacing included, like fmt.Sprintln.
+func _geckoSprintln(args ...any) string {
+	_geckoNormalizePrintArgs(args)
+	return _geckoHelperFmt.Sprintln(args...)
+}
+
+// _geckoWrappedError is the error built by print/println in an error
+// context. causes keeps the chain errors.Is/As walk, like %w.
+type _geckoWrappedError struct {
+	msg    string
+	causes []error
+}
+
+func (e *_geckoWrappedError) Error() string { return e.msg }
+
+func (e *_geckoWrappedError) Unwrap() []error { return e.causes }
+
+// _geckoMakeError builds the error for print/println in an error
+// context. An argument that is itself an error is a cause, not a
+// value: it is appended to the message when the formatted text does
+// not already contain it, and kept in the chain. A nil error argument
+// is dropped, so passing a possibly-nil cause is safe either way.
+func _geckoMakeError(newline bool, args []any) error {
+	var values []any
+	var causes []error
+	for _, arg := range args {
+		if cause, ok := arg.(error); ok {
+			if cause != nil && !_geckoIsNil(cause) {
+				causes = append(causes, cause)
+			}
+			continue
+		}
+		values = append(values, arg)
+	}
+	_geckoNormalizePrintArgs(values)
+	msg := _geckoHelperFmt.Sprint(values...)
+	for _, cause := range causes {
+		text := cause.Error()
+		if msg == "" {
+			msg = text
+		} else if !_geckoStrings.Contains(msg, text) {
+			msg += ": " + text
+		}
+	}
+	if newline && !_geckoStrings.HasSuffix(msg, "\n") {
+		msg += "\n"
+	}
+	return &_geckoWrappedError{msg: msg, causes: causes}
+}
+
+//go:noinline
+func _geckoPrintError(args ...any) error {
+	return _geckoMakeError(false, args)
+}
+
+//go:noinline
+func _geckoPrintlnError(args ...any) error {
+	return _geckoMakeError(true, args)
 }
 
 // _geckoEvalArg is the identity. print/println/input arguments are
@@ -2778,4 +3353,3 @@ func geckoFoldCompoundAssign(f *File) {
 		return true
 	})
 }
-

@@ -260,8 +260,10 @@ want the behavior modeled instead of inventing a translation.
 
 ### Template strings replace formatting calls
 
-Use backtick strings with `${...}` instead of `fmt.Sprintf`/`fmt.Printf` for
-interpolation. Expressions, a ternary inside the expression, and nested
+Use backtick strings with `${...}` and `print`/`println` in context instead
+of the `fmt` formatting family: statement writes, string context formats
+without writing, error context builds an error with its cause
+(`` return print(`load ${name}`, err) ``, `throw print(...)`). Expressions, a ternary inside the expression, and nested
 templates are supported; plain backtick strings stay raw.
 
 ```gecko
@@ -429,7 +431,8 @@ Over-correction is as harmful as copying Go syntax. These compile unchanged
 once any imports are written as ES-style `from` imports:
 
 - `&http.Client{Timeout: ...}` and other external struct literals;
-- `fmt.Errorf("wrap: %w", err)` and other standard-library calls;
+- standard-library calls other than the `fmt` formatting family, which
+  `print`/`println` replace in every role;
 - `defer func() { ... }()` and plain `defer f()`;
 - `func init()` with no parameters or results;
 - template strings `` `hello ${name}` ``;

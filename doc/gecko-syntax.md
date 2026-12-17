@@ -103,12 +103,41 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   values — even when it is the only argument, so `println(w)` writes just
   the newline to `w`. To print a writer value itself, convert it first
   (for example `println(buf.String())`).
-- `quote(x)` renders a string with Go-style quoting and escaping; it is the
-  native replacement for `fmt.Sprintf("%q", x)` in diagnostics.
+- `quote(x)` renders a string with Go-style quoting and escaping, for
+  diagnostics.
+- `print` and `println` are the only formatting builtins a Gecko program
+  needs: where the value goes decides the role, so there is no separate
+  sprint/errorf family to import. As a statement they write (above). In a
+  string context they format without writing, and in an error context
+  they build an error whose message is the formatted text. `println`
+  adds the trailing newline in every role.
+
+  ```gecko
+  var label: string = print("item ", n)     // formats, writes nothing
+  var msg = println("line")                 // "line\n"
+  return print(`load ${quote(name)}`, err)  // error, err kept as cause
+  throw print("risky failed", err)          // catch receives the error
+  ```
+
+  The string role applies to a `string` result or assignment, an untyped
+  `var`, concatenation, and arguments whose parameter is declared
+  `string` in the same file. The error role applies to an `error`
+  result or assignment (including a slice element such as `errs[i]`)
+  and to `throw`. An argument that is itself an error is the cause: it
+  is appended to the message when the text does not already contain it
+  and kept in the chain, so `errors.Is`/`errors.As` keep working like
+  the `%w` verb. A nil cause is dropped. Where the destination type is
+  not spelled in the source, name it explicitly as the first argument:
+  `print(string, ...)` formats to a string and
+  `print(error, ..., cause)` builds an error. In the string and error
+  roles every argument is a value (or a cause); a writer first argument
+  is only a destination in statement position. As a statement, or in a
+  two-value assignment such as `var n, err = println(w, x)`, the call
+  keeps returning `(int, error)`.
 - `print` and `println` accept template strings. Backtick strings with
-  `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`. A plain
-  backtick string remains a raw string.
-- An interpolation may carry a `fmt` format spec after `:`, such as
+  `${...}` interpolate values. A plain backtick string remains a raw
+  string.
+- An interpolation may carry a format spec after `:`, such as
   `${n:04d}` or `${price:.2f}`. Flags, width, precision, verbs, argument
   indexes and dynamic width/precision are supported natively; no `fmt` import
   is needed in Gecko source.
@@ -531,10 +560,12 @@ println(`nested ${`hi ${name}`}`)          // nested hi Gecko
 println(`name = ${quote("Gecko")}`)        // name = "Gecko"
 ```
 
-A colon after the expression starts a format spec. The spec uses `fmt`'s
-grammar without the leading `%`, so every flag, width, precision and verb is
-available. Multiple specs in the same template are fused into one formatting
-pass. Literal `%` in the surrounding text is printed as-is.
+A colon after the expression starts a format spec. The spec uses the usual
+format grammar without the leading `%`, so every flag, width, precision and
+verb is available, including `#v` and `T` for the value and its type. The
+one verb with no template spelling is the error-wrap verb: pass the cause
+as a separate argument to `print` in an error context instead. Multiple
+specs in the same template are fused into one formatting pass. Literal `%` in the surrounding text is printed as-is.
 
 ```gecko
 var n = 42
@@ -551,8 +582,8 @@ println(`progress: 100% (${n:03d})`)        // progress: 100% (042)
 ```
 
 Dynamic width and precision are comma-separated expressions after the spec;
-they are consumed in the same order as `%*.*f` in `fmt`. Explicit argument
-indexes such as `${value:[1]d}` follow `fmt` rules too. A ternary colon or a
+they are consumed in the same order as `%*.*f`. Explicit argument
+indexes such as `${value:[1]d}` follow the same rules too. A ternary colon or a
 colon inside a slice, map or nested template is not a format spec; wrap the
 ternary in parentheses when formatting its result: `${(ok ? 1 : 0):04d}`.
 Malformed specs are compile errors with a Gecko source frame.
@@ -626,9 +657,13 @@ explicit, while `void` functions may state their lack of a result explicitly.
 or both; `catch` and `finally` are only valid after a `try` block.
 
 ```gecko
+import errors from "errors"
+
+var errZero = errors.New("zero")
+
 func risky(n: int) {
 	if (n == 0) {
-		throw "zero"
+		throw print("risky failed", errZero)
 	}
 	println(`valor: ${n}`)
 }
@@ -637,12 +672,17 @@ func main() {
 	try {
 		risky(0)
 	} catch (e) {
-		println(`erro: ${e}`)
+		println(`erro: ${e}`, errors.Is(e.(error), errZero))
 	} finally {
 		println("limpeza")
 	}
 }
 ```
+
+Throwing a formatted `print` raises an error value, so `catch` receives
+it with its cause chain intact. Returning an error instead of throwing
+is the same call in an `error` result position; use `throw` only where
+the flow is meant to unwind.
 
 The compiler lowers this to a function literal with `defer`/`recover`.
 Because that literal is an opaque expression region for the frontend,
