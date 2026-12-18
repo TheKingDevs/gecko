@@ -603,6 +603,20 @@ package main
 
 var err: error = error("failed", 42)
 EOF
+cat > "$fixtures/default-colon.gk" <<'EOF'
+package main
+
+func f(n: int): int {
+	switch (n) {
+	case 1: {
+		return 1
+	}
+	default: {
+		return 0
+	}
+	}
+}
+EOF
 cat > "$fixtures/untyped-param.gk" <<'EOF'
 package main
 
@@ -792,10 +806,6 @@ expect_parity template-first.gk
 expect_parity print.gk
 expect_parity error-throw.gk
 expect_parity template-spec.gk
-# No default-colon fixture yet: production rejects 'default:' (proven
-# by check-direct and the examples suite) while the migrated syntax
-# frontend still accepts the legacy colon. Restore it as
-# expect_invalid when that frontend rejects the colon too.
 
 expect_pending untyped-param.gk 'untyped parameter is not yet supported by this compiler frontend'
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
@@ -823,6 +833,7 @@ expect_invalid print-error-context.gk 'does not build an error'
 expect_invalid throw-print.gk 'throw print(...) is not supported'
 expect_invalid error-no-message.gk 'error(...) requires a message'
 expect_invalid error-cause-type.gk 'cause must be an error'
+expect_invalid default-colon.gk "'default:' is not Gecko syntax"
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2
