@@ -356,13 +356,19 @@ with an explicit `from "module"` clause:
 ```gecko
 import x from "y"                 // default import: x.Member(...)
 import { a, b } from "c"          // named imports: a(...), b(...)
+import { a as x } from "c"        // renamed named import: x(...)
 import a, { b, c } from "d"       // both forms in one statement
 import fmt from "fmt"             // local binding for the fmt package
 import alias from "path"          // local binding with any name
 ```
 
 A default import binds the module under a local name. Named imports bring
-specific exported names into the current namespace. When the module is a
+specific exported names into the current namespace, and `as` renames one
+locally (`import { Animal as Bicho } from "..."`), which is how two
+packages exporting one name, or a name colliding with a local
+declaration, are told apart. The renamed binding works everywhere the
+original would: calls, types, `new Bicho(...)` and
+`class Dog extends Bicho`. When the module is a
 dependency written in Go (installed by `gpm`), its exported names are the
 capitalized names that package declares; that is the declared module
 compatibility, not Gecko source syntax.
@@ -676,7 +682,9 @@ the file or be qualified.
 
 In common mode, a GkDoc type can supply an explicit type for a parameter,
 but no hint is required: top-level parameters are inferred from their bodies and
-call sites. In typed mode a GkDoc type must agree with the explicit annotation.
+call sites, including call sites fed by another package's function
+(`shout(lib.make("gato"))` infers the parameter from `make`'s declared
+result, and a result built from `lib.make(...)` infers the same way). In typed mode a GkDoc type must agree with the explicit annotation.
 Other tags and prose are preserved verbatim: `gecko fmt` keeps both comment
 forms as written and does not reformat their contents. Comments are always
 in English, across the whole repo, including the inherited

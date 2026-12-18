@@ -42,23 +42,24 @@ type parser struct {
 	geckoClasses          map[string]string // source class -> lowered type name
 	geckoClassInfo        map[string]*geckoClassInfo
 	geckoMethodResults    map[string]string
-	geckoNameMap          map[string]string  // source identifier -> lowered identifier
-	geckoExports          map[string]bool    // names named by export statements in this file
-	geckoPackageGlobals   map[string]bool    // top-level names declared in other files of the package
+	geckoNameMap          map[string]string             // source identifier -> lowered identifier
+	geckoExports          map[string]bool               // names named by export statements in this file
+	geckoPackageGlobals   map[string]bool               // top-level names declared in other files of the package
 	geckoGraph            *geckoPackageGraph            // package contract from the driver, or nil
 	geckoGraphs           map[string]*geckoPackageGraph // every package contract in the build, by import path
 	geckoImportPaths      map[string]string             // local package binding -> canonical import path
 	geckoNamedImportPaths map[string]string             // named import -> canonical import path
-	geckoConstDecls       map[Decl]bool      // declarations written with const, for immutability checks
-	geckoExportedFields   map[string]bool    // fields exposed by exported declarations
-	geckoFuncResult       bool               // parsing a function result list
-	geckoExpected         Expr               // expected type for shorthand literals
-	geckoReceiver         string             // current class method receiver
-	geckoParent           string             // current class parent type
-	geckoInCtor           bool               // parsing a constructor body
-	geckoNoArrowResult    int                // ':' after ')' belongs to the context, not an arrow result
-	geckoTryStack         []*geckoTryFrame   // enclosing functions, for try control flow
-	geckoTryCounter       int                // unique names for try lowering
+	geckoNamedImportOrig  map[string]string             // renamed named import local -> original name
+	geckoConstDecls       map[Decl]bool                 // declarations written with const, for immutability checks
+	geckoExportedFields   map[string]bool               // fields exposed by exported declarations
+	geckoFuncResult       bool                          // parsing a function result list
+	geckoExpected         Expr                          // expected type for shorthand literals
+	geckoReceiver         string                        // current class method receiver
+	geckoParent           string                        // current class parent type
+	geckoInCtor           bool                          // parsing a constructor body
+	geckoNoArrowResult    int                           // ':' after ')' belongs to the context, not an arrow result
+	geckoTryStack         []*geckoTryFrame              // enclosing functions, for try control flow
+	geckoTryCounter       int                           // unique names for try lowering
 	geckoTerminatingTry   map[*BlockStmt]bool
 	geckoGeneratedReturns map[*ReturnStmt]bool // try action returns, already assigned
 	gecko                 bool                 // source file uses the Gecko grammar

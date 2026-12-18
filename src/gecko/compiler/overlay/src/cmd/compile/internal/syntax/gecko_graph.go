@@ -77,9 +77,10 @@ type geckoGraphAlias struct {
 }
 
 type geckoGraphImport struct {
-	Name  string   `json:"name"`
-	Names []string `json:"names"`
-	Path  string   `json:"path"`
+	Name    string            `json:"name"`
+	Names   []string          `json:"names"`
+	Aliases map[string]string `json:"aliases"`
+	Path    string            `json:"path"`
 }
 
 type geckoPackageGraph struct {
@@ -237,6 +238,21 @@ func (g *geckoPackageGraph) importPathForBinding(binding string) string {
 	return ""
 }
 
+// originalForName is the exported name a named import of this
+// graph's package binds: itself, or the original of a renamed
+// import (import { Animal as Bicho } binds Bicho to Animal).
+func (g *geckoPackageGraph) originalForName(name string) string {
+	if g == nil {
+		return name
+	}
+	for _, imp := range g.Imports {
+		if original, ok := imp.Aliases[name]; ok && original != "" {
+			return original
+		}
+	}
+	return name
+}
+
 // importPathForName resolves a named import of this graph's package.
 func (g *geckoPackageGraph) importPathForName(name string) string {
 	if g == nil {
@@ -279,13 +295,14 @@ func (p *parser) geckoGraphClassIdentity(graph *geckoPackageGraph, written strin
 		return path + "#" + written[at+1:]
 	}
 	if path := graph.importPathForName(written); path != "" {
+		original := graph.originalForName(written)
 		if p.geckoGraph != nil && path == p.geckoGraph.Path {
-			if class := p.geckoGraph.byClass[written]; class != nil {
+			if class := p.geckoGraph.byClass[original]; class != nil {
 				return p.geckoGraph.classTypeName(class)
 			}
-			return geckoLowerFirst(written)
+			return geckoLowerFirst(original)
 		}
-		return path + "#" + written
+		return path + "#" + original
 	}
 	if graph == p.geckoGraph {
 		if class := graph.byClass[written]; class != nil {

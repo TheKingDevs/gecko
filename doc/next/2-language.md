@@ -98,8 +98,13 @@ import g, { Errorf } from "fmt"   // both in one statement
 ```
 
 A default import binds the module under a local name. Named imports bring
-specific exported names into scope. The two forms can be combined, repeated
-imports from the same module are allowed, and duplicate names are diagnosed.
+specific exported names into scope, and `as` renames one locally
+(`import { Animal as Bicho } from "..."`), for calls, types, construction
+and `extends`. The two forms can be combined, repeated imports from the
+same module are allowed, and duplicate names are diagnosed. Common-mode
+inference also reads imported contracts: a parameter or result fed by
+`lib.make(...)` or a named import infers its declared type instead of
+degrading to `any`.
 Imports without `from` (`import "path"`, `import alias "path"`) and grouped
 `import ( ... )` blocks are rejected with a file, line and column diagnostic.
 Use one ES-style import per module instead.

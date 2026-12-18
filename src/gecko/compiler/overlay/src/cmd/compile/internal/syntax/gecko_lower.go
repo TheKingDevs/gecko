@@ -655,10 +655,26 @@ func (p *parser) geckoImportDecls(list []Decl) []Decl {
 				continue
 			}
 			name := p.name()
+			local := name.Value
+			if p.tok == _Name && p.lit == "as" {
+				// import { Animal as Bicho }: the local binding is
+				// Bicho, the exported name stays Animal.
+				p.next()
+				if p.tok != _Name {
+					p.syntaxError("import alias requires an identifier after 'as': use import { name as local }")
+					p.advance(_Semi, _Rbrace)
+					continue
+				}
+				local = p.name().Value
+				if p.geckoNamedImportOrig == nil {
+					p.geckoNamedImportOrig = make(map[string]string)
+				}
+				p.geckoNamedImportOrig[local] = name.Value
+			}
 			if p.geckoNamedImports == nil {
 				p.geckoNamedImports = make(map[string]string)
 			}
-			p.geckoNamedImports[name.Value] = alias + "." + geckoTitle(name.Value)
+			p.geckoNamedImports[local] = alias + "." + geckoTitle(name.Value)
 			if p.tok != _Rbrace && !p.got(_Comma) {
 				p.syntaxError("expected , in import name list")
 				p.advance(_Semi, _Rbrace)
@@ -845,12 +861,14 @@ type geckoCommonFunc struct {
 }
 
 type geckoCommonCtx struct {
-	infos   []*geckoCommonFunc
-	byName  map[string]*geckoCommonFunc
-	funcs   map[string]string
-	globals map[string]string
-	classes *geckoClassTypes
-	methods map[string]string
+	infos      []*geckoCommonFunc
+	byName     map[string]*geckoCommonFunc
+	funcs      map[string]string
+	globals    map[string]string
+	classes    *geckoClassTypes
+	methods    map[string]string
+	pkgFuncs   map[string]string // qualifier.Name -> imported function type
+	pkgGlobals map[string]string // qualifier.Name -> imported global type
 }
 
 func geckoTypeString(x Expr) string {
@@ -951,11 +969,14 @@ func geckoFuncResult(typ string) string {
 	if !strings.HasPrefix(typ, "func(") {
 		return ""
 	}
-	end := strings.Index(typ, ")")
-	if end < 0 || end+1 >= len(typ) {
+	end := geckoMatchClose(typ[4:], '(', ')')
+	if end < 0 {
 		return ""
 	}
-	rest := strings.TrimSpace(typ[end+1:])
+	rest := strings.TrimSpace(typ[4+end+1:])
+	if rest == "" {
+		return ""
+	}
 	if strings.HasPrefix(rest, "(") {
 		return "any"
 	}
@@ -1031,9 +1052,36 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 			return "null"
 		}
 	case *SelectorExpr:
+		if ctx != nil {
+			if name, ok := x.X.(*Name); ok {
+				key := name.Value + "." + x.Sel.Value
+				if typ, ok := ctx.pkgFuncs[key]; ok {
+					return typ
+				}
+				if typ, ok := ctx.pkgGlobals[key]; ok {
+					return typ
+				}
+			}
+		}
 		return ""
 	case *CallExpr:
 		if sel, ok := x.Fun.(*SelectorExpr); ok && ctx != nil {
+			// A package call reads its contract from the package
+			// graph: lib.make(...) infers exactly like a local call,
+			// so a common-mode result or parameter fed by it keeps
+			// the declared type instead of falling back to any.
+			if name, ok := sel.X.(*Name); ok {
+				if typ, ok := ctx.pkgFuncs[name.Value+"."+sel.Sel.Value]; ok {
+					if result := geckoFuncResult(typ); geckoKnownType(result) {
+						return result
+					}
+				}
+				if typ, ok := ctx.pkgGlobals[name.Value+"."+sel.Sel.Value]; ok {
+					if result := geckoFuncResult(typ); geckoKnownType(result) {
+						return result
+					}
+				}
+			}
 			if typ, ok := ctx.methods[sel.Sel.Value]; ok && geckoKnownType(typ) {
 				return typ
 			}
@@ -1079,6 +1127,11 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 			if ctx != nil {
 				if callee, ok := ctx.byName[id.Value]; ok && geckoKnownType(callee.result) {
 					return callee.result
+				}
+				if typ, ok := ctx.funcs[id.Value]; ok {
+					if result := geckoFuncResult(typ); geckoKnownType(result) {
+						return result
+					}
 				}
 			}
 		}
@@ -2495,14 +2548,145 @@ func geckoRebuildFuncTypes(ctx *geckoCommonCtx) {
 	}
 }
 
+/**
+ * geckoCommonGraphContracts feeds common-mode inference the
+ * contracts of the rest of the package and of imported packages
+ * from their graphs: function and arrow-binding signatures,
+ * typed globals and class method results. A call through a
+ * package (lib.make(...)), a named import, a renamed import or a
+ * sibling file then infers the same type a local call would,
+ * instead of degrading the parameter or result it feeds to any.
+ * A contract the graph cannot spell stays unknown and inference
+ * does not guess.
+ */
+func (p *parser) geckoCommonGraphContracts(ctx *geckoCommonCtx) {
+	if ctx.methods == nil {
+		ctx.methods = make(map[string]string)
+	}
+	contract := func(graph *geckoPackageGraph, params, results []string) string {
+		var ps, rs []string
+		for _, param := range params {
+			ps = append(ps, p.geckoGraphTypeIn(graph, param))
+		}
+		for _, result := range results {
+			rs = append(rs, p.geckoGraphTypeIn(graph, result))
+		}
+		typ := "func(" + strings.Join(ps, ", ") + ")"
+		if len(rs) == 1 {
+			typ += " " + rs[0]
+		} else if len(rs) > 1 {
+			typ += " (" + strings.Join(rs, ", ") + ")"
+		}
+		return typ
+	}
+	collect := func(graph *geckoPackageGraph, qualifier string) {
+		if graph == nil {
+			return
+		}
+		for i := range graph.Funcs {
+			fn := &graph.Funcs[i]
+			name := p.geckoMemberSpelling(fn.Name, fn.Exported)
+			typ := contract(graph, fn.Params, fn.Results)
+			if qualifier == "" {
+				if _, dup := ctx.funcs[name]; !dup {
+					ctx.funcs[name] = typ
+				}
+			} else if fn.Exported {
+				// Inference runs before name rewriting, so the
+				// selector still carries the written spelling.
+				ctx.pkgFuncs[qualifier+"."+name] = typ
+				ctx.pkgFuncs[qualifier+"."+fn.Name] = typ
+			}
+		}
+		for i := range graph.Globals {
+			global := &graph.Globals[i]
+			name := p.geckoMemberSpelling(global.Name, global.Exported)
+			if len(global.Params) > 0 || len(global.Results) > 0 {
+				typ := contract(graph, global.Params, global.Results)
+				if qualifier == "" {
+					if _, dup := ctx.funcs[name]; !dup {
+						ctx.funcs[name] = typ
+					}
+				} else if global.Exported {
+					ctx.pkgFuncs[qualifier+"."+name] = typ
+					ctx.pkgFuncs[qualifier+"."+global.Name] = typ
+				}
+			} else if global.Type != "" && global.Type != "func" {
+				typ := p.geckoGraphTypeIn(graph, global.Type)
+				if qualifier == "" {
+					if _, dup := ctx.globals[name]; !dup && geckoKnownType(typ) {
+						ctx.globals[name] = typ
+					}
+				} else if global.Exported {
+					ctx.pkgGlobals[qualifier+"."+name] = typ
+					ctx.pkgGlobals[qualifier+"."+global.Name] = typ
+				}
+			}
+		}
+		for i := range graph.Classes {
+			class := &graph.Classes[i]
+			if qualifier != "" && !class.Exported {
+				continue
+			}
+			for _, method := range class.Methods {
+				if len(method.Results) != 1 {
+					continue
+				}
+				name := p.geckoMemberSpelling(method.Name, method.Exported)
+				typ := p.geckoGraphTypeIn(graph, method.Results[0])
+				if !geckoKnownType(typ) {
+					continue
+				}
+				for _, key := range []string{name, method.Name} {
+					if prev, dup := ctx.methods[key]; dup && prev != typ {
+						ctx.methods[key] = "any"
+					} else if !dup {
+						ctx.methods[key] = typ
+					}
+				}
+			}
+		}
+	}
+	collect(p.geckoGraph, "")
+	seenPath := make(map[string]bool)
+	for _, path := range p.geckoImportPaths {
+		if seenPath[path] {
+			continue
+		}
+		seenPath[path] = true
+		graph := p.geckoGraphs[path]
+		if graph == nil || graph == p.geckoGraph {
+			continue
+		}
+		qualifier := p.geckoQualifierForPath(path)
+		if qualifier == "" {
+			continue
+		}
+		collect(graph, qualifier)
+	}
+	// Named imports bind the contract under the local name,
+	// renamed or not.
+	for local, backing := range p.geckoNamedImports {
+		if typ, ok := ctx.pkgFuncs[backing]; ok {
+			ctx.funcs[local] = typ
+		}
+		if typ, ok := ctx.pkgGlobals[backing]; ok {
+			ctx.globals[local] = typ
+		}
+	}
+}
+
 func (p *parser) geckoInferCommonTypes(f *File) {
 	ctx := &geckoCommonCtx{
-		byName:  make(map[string]*geckoCommonFunc),
-		funcs:   make(map[string]string),
-		globals: make(map[string]string),
-		classes: p.geckoClassTypes(),
-		methods: p.geckoMethodResults,
+		byName:     make(map[string]*geckoCommonFunc),
+		funcs:      make(map[string]string),
+		globals:    make(map[string]string),
+		classes:    p.geckoClassTypes(),
+		methods:    p.geckoMethodResults,
+		pkgFuncs:   make(map[string]string),
+		pkgGlobals: make(map[string]string),
 	}
+	p.geckoCommonGraphContracts(ctx)
 	hasUntyped := false
 	for _, decl := range f.DeclList {
 		if vd, ok := decl.(*VarDecl); ok && len(vd.NameList) == 1 {
@@ -5910,8 +6094,12 @@ func (p *parser) geckoNewExpr(pos Pos) Expr {
 	if backing, ok := p.geckoNamedImports[name.Value]; ok {
 		parts := strings.Split(backing, ".")
 		if len(parts) == 2 {
+			original := name.Value
+			if orig, ok := p.geckoNamedImportOrig[name.Value]; ok {
+				original = orig
+			}
 			return geckoSelectNode(pos, NewName(pos, parts[0]),
-				geckoCtorName(geckoLowerFirst(name.Value)))
+				geckoCtorName(geckoLowerFirst(original)))
 		}
 	}
 	if _, ok := p.geckoClasses[name.Value]; ok {

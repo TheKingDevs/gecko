@@ -2171,6 +2171,7 @@ interface GkESImport {
 	pathToken: GkToken
 	def: string
 	names: []string
+	aliases: map[string]string
 	path: string
 	alias: string
 }
@@ -2220,28 +2221,53 @@ func gkESImportEnd(tokens: []GkToken, from: int): int {
 	return len(tokens)
 }
 
-// gkESImportNames - gk es import names.
-func gkESImportNames(tokens: []GkToken, left: []int, file: string, src: []byte): (_gkret0: []string, _gkret1: error) {
+/**
+ * gkESImportNames reads a named-import list: each entry is a name,
+ * optionally renamed with `as` (import { Animal as Bicho }), which
+ * is how two packages exporting one name, or a name that collides
+ * with a local declaration, are told apart. It returns the local
+ * binding names and, for renamed entries, local -> original.
+ */
+func gkESImportNames(tokens: []GkToken, left: []int, file: string, src: []byte): (_gkret0: []string, _gkret1: map[string]string, _gkret2: error) {
 	var names: []string = []string{}
-	var expectName: bool = true
-	var idx: int
-	for (_, idx = range left[1 : len(left)-1]) {
-		var tok: GkToken = tokens[idx]
+	var aliases: map[string]string = map[string]string{}
+	var idxs: []int = left[1 : len(left)-1]
+	var i: int = 0
+	for (i < len(idxs)) {
+		var tok: GkToken = tokens[idxs[i]]
 		if (tok.kind == gkTokenPunct && tok.text == ",") {
-			expectName = true
+			i++
 			continue
 		}
-		if (tok.kind != gkTokenIdent || !expectName || tok.text == "_") {
-			return null, gkESImportError(file, tok, src, `import name requires an identifier`)
+		if (tok.kind != gkTokenIdent || tok.text == "_" || tok.text == "as" || tok.text == "from") {
+			return null, null, gkESImportError(file, tok, src, `import name requires an identifier: use import { name } or import { name as local }`)
 		}
-		names = append(names, tok.text)
-		expectName = false
+		var original: string = tok.text
+		var local: string = original
+		i++
+		if (i < len(idxs) && tokens[idxs[i]].kind == gkTokenIdent && tokens[idxs[i]].text == "as") {
+			i++
+			if (i >= len(idxs) || tokens[idxs[i]].kind != gkTokenIdent || tokens[idxs[i]].text == "_" || tokens[idxs[i]].text == "as" || tokens[idxs[i]].text == "from") {
+				var at: GkToken = tok
+				if (i < len(idxs)) {
+					at = tokens[idxs[i]]
+				}
+				return null, null, gkESImportError(file, at, src, `import alias requires an identifier after 'as': use import { ${original} as local }`)
+			}
+			local = tokens[idxs[i]].text
+			i++
+			aliases[local] = original
+		}
+		names = append(names, local)
+		if (i < len(idxs) && !(tokens[idxs[i]].kind == gkTokenPunct && tokens[idxs[i]].text == ",")) {
+			return null, null, gkESImportError(file, tokens[idxs[i]], src, `expected ',' in import name list: use import { a, b as c }`)
+		}
 	}
 	if (len(names) == 0) {
 		var tok__gk2___: GkToken = tokens[left[0]]
-		return null, gkESImportError(file, tok__gk2___, src, `import name list cannot be empty`)
+		return null, null, gkESImportError(file, tok__gk2___, src, `import name list cannot be empty`)
 	}
-	return names, null
+	return names, aliases, null
 }
 
 /**
@@ -2304,7 +2330,7 @@ func gkParseESImports(tokens: []GkToken, file: string, src: []byte): (_gkret0: [
 			spec.def = tokens[left[0]].text
 		} else if ((len(left) >= 2 && gkIsPunctToken(tokens[left[0]], "{") &&
 			gkIsPunctToken(tokens[left[len(left)-1]], "}"))) {
-			spec.names, err = gkESImportNames(tokens, left, file, src)
+			spec.names, spec.aliases, err = gkESImportNames(tokens, left, file, src)
 			if (err != null) {
 				return null, err
 			}
@@ -2312,7 +2338,7 @@ func gkParseESImports(tokens: []GkToken, file: string, src: []byte): (_gkret0: [
 			gkIsPunctToken(tokens[left[1]], ",") && gkIsPunctToken(tokens[left[2]], "{") &&
 			gkIsPunctToken(tokens[left[len(left)-1]], "}"))) {
 			spec.def = tokens[left[0]].text
-			spec.names, err = gkESImportNames(tokens, left[2:], file, src)
+			spec.names, spec.aliases, err = gkESImportNames(tokens, left[2:], file, src)
 			if (err != null) {
 				return null, err
 			}
@@ -2688,7 +2714,11 @@ var ok: bool
 				return null, error(`duplicate import name ${quote(name__gk8)}`)
 			}
 			importNames[name__gk8] = true
-			var goName__gk3: string = spec.alias + "." + gkTitle(name__gk8)
+			var original__gk: string = name__gk8
+			if (spec.aliases != null && spec.aliases[name__gk8] != "") {
+				original__gk = spec.aliases[name__gk8]
+			}
+			var goName__gk3: string = spec.alias + "." + gkTitle(original__gk)
 			var err__gk5: error
 			if (err__gk5 = register(name__gk8, goName__gk3, "import "+name__gk8); err__gk5 != null) {
 				return null, err__gk5
@@ -3331,7 +3361,24 @@ func ValidateNullSafety(file: *File, siblings: []*File, imports: map[string][]*F
 			continue
 		}
 		var contract: *GkNullCheck = gkNullContract(pkgFiles)
-		c.imported[binding] = contract
+		var localBinding: string = binding
+		var sep: int = strings.Index(binding, "\x00")
+		if (sep > 0) {
+			// A renamed named import (import { make as criar }):
+			// the contract is keyed by the original name, the call
+			// site by the local one, so register the original
+			// contract under the local name too.
+			localBinding = binding[:sep]
+			var originalName: string = binding[sep+1:]
+			if (contract.funcs[originalName] != null && contract.funcs[localBinding] == null) {
+				contract.funcs[localBinding] = contract.funcs[originalName]
+			}
+			if (contract.globals[originalName] && !contract.globals[localBinding]) {
+				contract.globals[localBinding] = true
+				contract.globalCallResults[localBinding] = contract.globalCallResults[originalName]
+			}
+		}
+		c.imported[localBinding] = contract
 		// Methods and fields of imported classes guard accesses on
 		// values that came from the package, under the same
 		// ambiguity rules as same-package declarations.
@@ -11604,10 +11651,15 @@ func (m: *NameMap) PackageGraph(path: string, resolved: map[string]string): stri
 			if (names == null) {
 				names = []string{}
 			}
+			var aliases: map[string]string = spec.Aliases
+			if (aliases == null) {
+				aliases = map[string]string{}
+			}
 			imports = append(imports, map[string]any{
-				"name":  spec.Name,
-				"names": names,
-				"path":  canonical,
+				"name":    spec.Name,
+				"names":   names,
+				"aliases": aliases,
+				"path":    canonical,
 			})
 		}
 	}
@@ -11977,6 +12029,7 @@ func (m: *NameMap) ReverseNames(): map[string]string {
 interface ImportSpec {
 	Name: string
 	Names: []string
+	Aliases: map[string]string
 	Path: string
 }
 
@@ -11999,7 +12052,7 @@ func Imports(file: *File): []ImportSpec {
 		var spec: GkESImport
 		for (_, spec = range parsed) {
 			specs = append(specs, ImportSpec{
-				Name: spec.def, Names: spec.names, Path: spec.path,
+				Name: spec.def, Names: spec.names, Aliases: spec.aliases, Path: spec.path,
 			})
 		}
 	}

@@ -227,6 +227,8 @@ check_frontend_project_dir "$direct_dir/imported-class" \
 	"$direct_dir/imported-class/imported-class.out"
 check_frontend_project_dir "$direct_dir/cross-package-inheritance" \
 	"$direct_dir/cross-package-inheritance/cross-package-inheritance.out"
+check_frontend_project_dir "$direct_dir/import-alias-common" \
+	"$direct_dir/import-alias-common/import-alias-common.out"
 
 # Diagnostics speak in written names: a compiler error never shows a
 # lowered type, a generated constructor or helper, a staged path or
@@ -404,6 +406,24 @@ func main() { println(new Dog("cao")) }' \
 export class Animal { constructor(public kind: string) {} }
 export { kind }'
 
+check_diagnostic "import-alias-missing" \
+	'import alias requires an identifier after' \
+	'package main
+import { Animal as } from "gecko.local/diagnostic/lib"
+func main() { println(1) }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} }'
+check_diagnostic "import-alias-duplicate" \
+	'duplicate import name "Bicho"' \
+	'package main
+import { Animal as Bicho, make as Bicho } from "gecko.local/diagnostic/lib"
+func main() { println(1) }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} }
+export func make(): *Animal { return new Animal("cao") }'
+
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
 	project="$(dirname "$config")"
@@ -411,7 +431,7 @@ for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	# The cross-file hierarchy fixture needs the package graph only
 	# the real driver computes; it already ran through bin/gecko
 	# above. The direct compiler gate is same-file by design.
-	if [[ "$name" == "cross-file-inheritance" || "$name" == "cross-package-inheritance" ]]; then
+	if [[ "$name" == "cross-file-inheritance" || "$name" == "cross-package-inheritance" || "$name" == "import-alias-common" ]]; then
 		continue
 	fi
 	out="$project/$name.out"

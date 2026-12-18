@@ -323,10 +323,14 @@ func (h *geckoInherit) resolveLocalParent(info *geckoClassInfo) {
 		if backing, ok := p.geckoNamedImports[info.parentSource]; ok {
 			qualifier = strings.Split(backing, ".")[0]
 		}
+		original := info.parentSource
+		if orig, ok := p.geckoNamedImportOrig[info.parentSource]; ok {
+			original = orig
+		}
 		info.parentQual = qualifier
-		info.parent = path + "#" + info.parentSource
-		info.parentType = qualifier + "." + info.parentSource
-		info.parentEmbed = info.parentSource
+		info.parent = path + "#" + original
+		info.parentType = qualifier + "." + original
+		info.parentEmbed = original
 		return
 	}
 	// Unknown parent: keep the lowered spelling as the identity so
@@ -1481,7 +1485,11 @@ func (h *geckoInherit) classBySpelling(spelling string) *geckoClassInfo {
 		}
 	}
 	if path := h.p.geckoNamedImportPaths[spelling]; path != "" {
-		return h.classes[path+"#"+spelling]
+		original := spelling
+		if orig, ok := h.p.geckoNamedImportOrig[spelling]; ok {
+			original = orig
+		}
+		return h.classes[path+"#"+original]
 	}
 	return nil
 }
@@ -1507,7 +1515,11 @@ func (h *geckoInherit) ctorClass(name string) *geckoClassInfo {
 			return info
 		}
 		if path := h.p.geckoNamedImportPaths[source]; path != "" {
-			return h.classes[path+"#"+source]
+			original := source
+			if orig, ok := h.p.geckoNamedImportOrig[source]; ok {
+				original = orig
+			}
+			return h.classes[path+"#"+original]
 		}
 		return nil
 	}

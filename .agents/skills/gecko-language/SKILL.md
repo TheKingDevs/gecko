@@ -674,6 +674,7 @@ is rejected with `arrow requires a braced block: use => { ... }`. Anonymous
 ```gecko
 import x from "y"                  // default import: x.Member(...)
 import { a, b } from "c"           // named imports: a(...), b(...)
+import { a as x } from "c"         // renamed named import: x(...)
 import a, { b, c } from "d"        // both forms in one statement
 ```
 
