@@ -11,7 +11,7 @@ bin/gecko  --(staging: .gk unchanged; internal module files from lockfile)-->
         v
 bundled driver (libexec/gecko/goroot/bin/driver)
         |
-        +--> native Gecko stdlib (330 shipped packages,
+        +--> native Gecko stdlib (332 shipped packages,
         |    src/gecko/compiler/migrated-std.txt)
         +--> Go dependencies (.go sources) next to .gk sources
         |
@@ -97,7 +97,7 @@ CLI, gpm or user code.
 
 ## Standard library migration state
 
-The stdlib shipped in the distribution is Gecko: **330 packages** listed
+The stdlib shipped in the distribution is Gecko: **332 packages** listed
 in `src/gecko/compiler/migrated-std.txt` are written in native Gecko
 syntax — practically the whole public standard library plus all of
 `internal/*`. Migration continues package by package into `cmd/*`

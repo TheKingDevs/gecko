@@ -73,3 +73,17 @@ including unknown fields and `main`/`outDir` confinement.
 whose cases were all filtered no longer counts itself on top of its
 cases, so a filter matching nothing reports the real case total and
 still exits non-zero.
+
+### cgo {#cgo}
+
+A Gecko package can now import `"C"` with `CGO_ENABLED=1`: the driver
+translates the `.gk` cgo file for the cgo tool, preserving the C
+preamble, `#cgo` directives, `//export` functions and line numbers, so
+diagnostics still name the `.gk` file. Classes, arrow functions,
+try/catch, null-safety operators, named imports and inferred function
+signatures are not supported inside the cgo file itself yet; the error
+names the construct, and that code belongs in a non-cgo `.gk` file of
+the same package. Migrated standard packages with cgo files (`net`,
+`plugin`, and now `os/user`, which ships in the distribution) work with
+cgo on and off. Builds still default to `CGO_ENABLED=0`, so no C
+compiler is required unless a package opts in.

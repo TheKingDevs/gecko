@@ -1361,6 +1361,10 @@ func (b *Builder) cgoRunActionID(a *Action, cover bool) cache.ActionID {
 
 	fmt.Fprintf(h, "cgo %q\n", b.toolID("cgo"))
 
+	// Gecko cgo files reach the cgo tool through the translator in
+	// gecko_cgo.go; its version is part of the cached output identity.
+	fmt.Fprintf(h, "geckocgo %s\n", geckoCgoTranslatorVersion)
+
 	/**
 	 * cgo mixes the import path into its generated symbol names
 	 * (_cgo_<hash>_Cfunc_*), so the generated files are only valid
@@ -4072,9 +4076,21 @@ func (b *Builder) execCgo(a *Action, sh *Shell, objdir string, cgoflags, cgofile
 		cgoflags = append(cgoflags, "-exportheader="+objdir+"_cgo_install.h")
 	}
 
+	// Gecko cgo files are translated to Go source in the object
+	// directory first: the cgo tool only accepts .go inputs. The
+	// trimpath pairs map the translated paths back to the .gk paths
+	// in the //line directives cgo generates.
+	cgofiles, geckoTrimpath, err := b.translateGeckoCgoFiles(a, objdir, cgofiles)
+	if err != nil {
+		return err
+	}
+
 	// Rewrite overlaid paths in cgo files.
 	// cgo adds //line and #line pragmas in generated files with these paths.
 	var trimpath []string
+	for _, pair := range geckoTrimpath {
+		trimpath = append(trimpath, pair[0]+"=>"+pair[1])
+	}
 	for i := range cgofiles {
 		path := mkAbs(p.Dir, cgofiles[i])
 		if fsys.Replaced(path) {
