@@ -1,0 +1,520 @@
+/** Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * Command gecko-lsp is a minimal Language Server for Gecko sources.
+ *
+ * It gives any editor or client that speaks LSP real Gecko highlighting:
+ * the client asks for semantic tokens and this server classifies Gecko
+ * keywords, types, declarations, strings, numbers and comments. It does
+ * not type-check code; use `gecko fmt` and `gecko build` for that.
+ */
+package main
+
+import bufio from "bufio"
+import json from "encoding/json"
+import io from "io"
+import os from "os"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
+import utf8 from "unicode/utf8"
+
+// Semantic token type indices, matching the legend advertised by initialize.
+const tokTypeType: uint32 = 1
+const tokTypeClass: uint32 = 2
+const tokTypeInterface: uint32 = 4
+const tokTypeVariable: uint32 = 8
+const tokTypeProperty: uint32 = 9
+const tokTypeFunction: uint32 = 12
+const tokTypeKeyword: uint32 = 15
+const tokTypeComment: uint32 = 17
+const tokTypeString: uint32 = 18
+const tokTypeNumber: uint32 = 19
+const tokTypeOperator: uint32 = 21
+
+var tokenTypes: []string = []string{
+	"namespace", "type", "class", "enum", "interface", "struct",
+	"typeParameter", "parameter", "variable", "property", "enumMember",
+	"event", "function", "method", "macro", "keyword", "modifier",
+	"comment", "string", "number", "regexp", "operator", "decorator",
+}
+
+var tokenModifiers: []string = []string{"declaration", "definition", "readonly", "static"}
+
+var keywords: map[string]bool = map[string]bool{
+	"break": true, "case": true, "catch": true, "class": true, "const": true,
+	"constructor": true, "continue": true, "default": true, "defer": true,
+	"else": true, "export": true, "extends": true, "false": true,
+	"finally": true, "for": true, "from": true, "func": true, "go": true, "if": true,
+	"import": true, "interface": true, "new": true, "null": true,
+	"package": true, "private": true, "protected": true, "public": true,
+	"range": true, "readonly": true, "return": true, "select": true,
+	"super": true, "switch": true, "this": true, "throw": true,
+	"true": true, "try": true, "type": true, "var": true, "while": true,
+}
+
+var builtinTypes: map[string]bool = map[string]bool{
+	"any": true, "bool": true, "boolean": true, "byte": true, "error": true,
+	"float": true, "float64": true, "int": true, "Int": true, "number": true,
+	"Number": true, "rune": true, "string": true, "String": true,
+	"Boolean": true, "Any": true, "Byte": true,
+}
+
+var builtinFuncs: map[string]bool = map[string]bool{
+	"append": true, "input": true, "len": true, "make": true,
+	"panic": true, "print": true, "println": true, "quote": true,
+}
+
+interface Token {
+	line: uint32
+	col: uint32
+	length: uint32
+	typ: uint32
+}
+
+interface Document {
+	text: string
+}
+
+interface Server {
+	mu: sync.Mutex
+	docs: map[string]*Document
+}
+
+interface RpcRequest {
+	JSONRPC: string `json:"jsonrpc"`
+	ID: json.RawMessage `json:"id"`
+	Method: string `json:"method"`
+	Params: json.RawMessage `json:"params"`
+}
+
+interface RpcResponse {
+	JSONRPC: string `json:"jsonrpc"`
+	ID: json.RawMessage `json:"id"`
+	Result: json.RawMessage `json:"result"`
+	Error: *RpcError `json:"error,omitempty"`
+}
+
+interface RpcError {
+	Code: int `json:"code"`
+	Message: string `json:"message"`
+}
+
+interface TextDocumentItem {
+	URI: string `json:"uri"`
+	Text: string `json:"text"`
+}
+
+interface ContentChange {
+	Text: string `json:"text"`
+}
+
+interface DidChangeParams {
+	TextDocument: TextDocumentItem `json:"textDocument"`
+	ContentChanges: []ContentChange `json:"contentChanges"`
+}
+
+interface DidOpenParams {
+	TextDocument: TextDocumentItem `json:"textDocument"`
+}
+
+interface SemanticTokensParams {
+	TextDocument: TextDocumentItem `json:"textDocument"`
+}
+
+func main() {
+	var server: *Server = &Server{docs: make(map[string]*Document)}
+	var reader: *bufio.Reader = bufio.NewReader(os.Stdin)
+	for () {
+		var length: int
+		var err: error
+		length, err = readHeader(reader)
+		if (err == io.EOF) {
+			return
+		}
+		if (err != null) {
+			println(os.Stderr, `gecko-lsp: ${err}`)
+			return
+		}
+		var body: []byte = make([]byte, length)
+		var readErr: error
+		_, readErr = io.ReadFull(reader, body)
+		if (readErr != null) {
+			println(os.Stderr, `gecko-lsp: ${readErr}`)
+			return
+		}
+		var req: RpcRequest
+		var jsonErr: error = json.Unmarshal(body, &req)
+		if (jsonErr != null) {
+			println(os.Stderr, `gecko-lsp: invalid JSON: ${jsonErr}`)
+			continue
+		}
+		if (len(req.ID) == 0) {
+			server.handleNotification(req.Method, req.Params)
+			continue
+		}
+		var result: any
+		var rpcErr: *RpcError
+		result, rpcErr = server.handleRequest(req.Method, req.Params)
+		var raw: json.RawMessage = json.RawMessage("null")
+		if (rpcErr == null) {
+			var encoded: []byte
+			var encodeErr: error
+			encoded, encodeErr = json.Marshal(result)
+			if (encodeErr == null) {
+				raw = encoded
+			}
+		}
+		writeResponse(RpcResponse{JSONRPC: "2.0", ID: req.ID, Result: raw, Error: rpcErr})
+		if (req.Method == "exit") {
+			return
+		}
+	}
+}
+
+func readHeader(reader: *bufio.Reader): (length: int, err: error) {
+	length = -1
+	for () {
+		var line: string
+		var err: error
+		line, err = reader.ReadString('\n')
+		if (err != null) {
+			return 0, err
+		}
+		line = strings.TrimSpace(line)
+		if (line == "") {
+			break
+		}
+		if (strings.HasPrefix(strings.ToLower(line), "content-length:")) {
+			var value: string = strings.TrimSpace(line[len("content-length:"):])
+			var parseErr: error
+			length, parseErr = strconv.Atoi(value)
+			if (parseErr != null) {
+				return 0, error(`invalid Content-Length ${quote(value)}`)
+			}
+		}
+	}
+	if (length < 0) {
+		return 0, error("missing Content-Length header")
+	}
+	return length, null
+}
+
+func writeResponse(resp: RpcResponse) {
+	var body: []byte
+	var err: error
+	body, err = json.Marshal(resp)
+	if (err != null) {
+		return
+	}
+	print(`Content-Length: ${len(body)}` + "\r\n\r\n")
+	print(string(body))
+}
+
+func (server: *Server) handleNotification(method: string, params: json.RawMessage) {
+	switch (method) {
+	case "textDocument/didOpen": {
+		var p: DidOpenParams
+		if (json.Unmarshal(params, &p) == null) {
+			server.setDocument(p.TextDocument.URI, p.TextDocument.Text)
+		}
+	}
+	case "textDocument/didChange": {
+		var p: DidChangeParams
+		if (json.Unmarshal(params, &p) == null && len(p.ContentChanges) > 0) {
+			server.setDocument(p.TextDocument.URI, p.ContentChanges[len(p.ContentChanges)-1].Text)
+		}
+	}
+	case "textDocument/didClose": {
+		var p: SemanticTokensParams
+		if (json.Unmarshal(params, &p) == null) {
+			server.mu.Lock()
+			delete(server.docs, p.TextDocument.URI)
+			server.mu.Unlock()
+		}
+	}
+	}
+}
+
+func (server: *Server) setDocument(uri: string, text: string) {
+	server.mu.Lock()
+	server.docs[uri] = &Document{text: text}
+	server.mu.Unlock()
+}
+
+func (server: *Server) handleRequest(method: string, params: json.RawMessage): (result: any, rpcErr: *RpcError) {
+	switch (method) {
+	case "initialize": {
+		return map[string]any{
+			"capabilities": map[string]any{
+				"textDocumentSync": 1,
+				"semanticTokensProvider": map[string]any{
+					"legend": map[string]any{
+						"tokenTypes": tokenTypes,
+						"tokenModifiers": tokenModifiers,
+					},
+					"full": true,
+					"range": false,
+				},
+			},
+			"serverInfo": map[string]any{
+				"name": "gecko-lsp",
+				"version": "1.0.0",
+			},
+		}, null
+	}
+	case "shutdown", "exit": {
+		return null, null
+	}
+	case "textDocument/semanticTokens/full": {
+		var p: SemanticTokensParams
+		if (json.Unmarshal(params, &p) != null) {
+			return null, &RpcError{Code: -32602, Message: "invalid params"}
+		}
+		server.mu.Lock()
+		var doc: *Document = server.docs[p.TextDocument.URI]
+		var text: string = ""
+		if (doc != null) {
+			text = doc.text
+		}
+		server.mu.Unlock()
+		return map[string]any{"data": encodeTokens(lex(text))}, null
+	}
+	default {
+		return null, null
+	}
+	}
+}
+
+/**
+ * lex scans Gecko source and returns semantic tokens in source order.
+ * Columns and lengths are UTF-16 code units, as LSP requires.
+ */
+func lex(src: string): []Token {
+	var tokens: []Token
+	var i: int = 0
+	var line: uint32 = 0
+	var col: uint32 = 0
+	var prevKeyword: string = ""
+	var add: func(tokenLine uint32, tokenCol uint32, length int, typ uint32) = func(tokenLine: uint32, tokenCol: uint32, length: int, typ: uint32) {
+		tokens = append(tokens, Token{line: tokenLine, col: tokenCol, length: uint32(length), typ: typ})
+	}
+	while (i < len(src)) {
+		var c: byte = src[i]
+		if (c == '\n') {
+			i++
+			line++
+			col = 0
+			continue
+		}
+		if (c == '\r' || c == ' ' || c == '\t') {
+			i++
+			col++
+			continue
+		}
+		var startLine: uint32 = line
+		var startCol: uint32 = col
+		if (c == '/' && i+1 < len(src) && src[i+1] == '/') {
+			i += 2
+			col += 2
+			while (i < len(src) && src[i] != '\n') {
+				var size: int
+				_, size = utf8.DecodeRuneInString(src[i:])
+				i += size
+				col++
+			}
+			add(startLine, startCol, int(col-startCol), tokTypeComment)
+			continue
+		}
+		if (c == '/' && i+1 < len(src) && src[i+1] == '*') {
+			i += 2
+			col += 2
+			var segLine: uint32 = line
+			var segCol: uint32 = col
+			while (i < len(src)) {
+				if (i+1 < len(src) && src[i] == '*' && src[i+1] == '/') {
+					i += 2
+					col += 2
+					break
+				}
+				if (src[i] == '\n') {
+					if (col > segCol) {
+						add(segLine, segCol, int(col-segCol), tokTypeComment)
+					}
+					i++
+					line++
+					col = 0
+					segLine = line
+					segCol = col
+					continue
+				}
+				var size: int
+				_, size = utf8.DecodeRuneInString(src[i:])
+				i += size
+				col++
+			}
+			if (col > segCol) {
+				add(segLine, segCol, int(col-segCol), tokTypeComment)
+			}
+			continue
+		}
+		if (c == '"' || c == '\'' || c == '`') {
+			var quoteByte: byte = c
+			i++
+			col++
+			var segLine: uint32 = line
+			var segCol: uint32 = col
+			var multiline: bool = false
+			while (i < len(src)) {
+				if (quoteByte != '`' && src[i] == '\\' && i+1 < len(src)) {
+					i += 2
+					col += 2
+					continue
+				}
+				if (src[i] == quoteByte) {
+					break
+				}
+				if (src[i] == '\n' && quoteByte != '`') {
+					break
+				}
+				if (src[i] == '\n') {
+					if (col > segCol) {
+						add(segLine, segCol, int(col-segCol), tokTypeString)
+					}
+					i++
+					line++
+					col = 0
+					segLine = line
+					segCol = col
+					multiline = true
+					continue
+				}
+				var size: int
+				_, size = utf8.DecodeRuneInString(src[i:])
+				i += size
+				col++
+			}
+			if (i < len(src) && src[i] == quoteByte) {
+				i++
+				col++
+			}
+			if (multiline) {
+				if (col > segCol) {
+					add(segLine, segCol, int(col-segCol), tokTypeString)
+				}
+			} else if (col > startCol) {
+				add(startLine, startCol, int(col-startCol), tokTypeString)
+			}
+			continue
+		}
+		if (c >= '0' && c <= '9') {
+			while (i < len(src) && isIdentByte(src[i])) {
+				i++
+				col++
+			}
+			add(startLine, startCol, int(col-startCol), tokTypeNumber)
+			continue
+		}
+		if (isIdentStart(c)) {
+			var wordStart: int = i
+			while (i < len(src) && isIdentByte(src[i])) {
+				i++
+				col++
+			}
+			var word: string = src[wordStart:i]
+			var typ: uint32 = tokTypeVariable
+			switch () {
+			case keywords[word]: {
+				typ = tokTypeKeyword
+				prevKeyword = word
+			}
+			case builtinTypes[word]: {
+				typ = tokTypeType
+			}
+			case builtinFuncs[word]: {
+				typ = tokTypeFunction
+			}
+			case prevKeyword == "class" || prevKeyword == "new": {
+				typ = tokTypeClass
+			}
+			case prevKeyword == "interface": {
+				typ = tokTypeInterface
+			}
+			case nextNonSpace(src, i) == '(': {
+				typ = tokTypeFunction
+			}
+			case nextNonSpace(src, i) == ':': {
+				typ = tokTypeProperty
+			}
+			}
+			if (typ != tokTypeKeyword) {
+				prevKeyword = ""
+			}
+			add(startLine, startCol, utf16Len(word), typ)
+			continue
+		}
+		if (strings.ContainsRune("+-*/%=<>!&|^~?:", rune(c))) {
+			i++
+			col++
+			add(startLine, startCol, 1, tokTypeOperator)
+			continue
+		}
+		i++
+		col++
+	}
+	return tokens
+}
+
+func utf16Len(s: string): int {
+	var n: int = 0
+	var r: rune
+	for (r of s) {
+		if (r > 0xffff) {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func isIdentStart(c: byte): bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+func isIdentByte(c: byte): bool {
+	return isIdentStart(c) || c >= '0' && c <= '9'
+}
+
+func nextNonSpace(src: string, i: int): byte {
+	while (i < len(src)) {
+		switch (src[i]) {
+		case ' ', '\t', '\r', '\n': {
+			i++
+		}
+		default {
+			return src[i]
+		}
+		}
+	}
+	return 0
+}
+
+func encodeTokens(tokens: []Token): []uint32 {
+	var data: []uint32 = make([]uint32, 0, len(tokens)*5)
+	var prevLine: uint32 = 0
+	var prevCol: uint32 = 0
+	var token: Token
+	for (token of tokens) {
+		var deltaCol: uint32 = token.col
+		if (token.line == prevLine) {
+			deltaCol = token.col - prevCol
+		}
+		data = append(data, token.line-prevLine, deltaCol, token.length, token.typ, 0)
+		prevLine = token.line
+		prevCol = token.col
+	}
+	return data
+}

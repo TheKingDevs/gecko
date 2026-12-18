@@ -10,7 +10,7 @@ remain the source of truth for correctness.
 ## Build
 
 ```sh
-go build -o bin/gecko-lsp tools/gecko-lsp/main.go
+gecko build -o bin/gecko-lsp tools/gecko-lsp
 ```
 
 The server speaks JSON-RPC 2.0 over stdio, so any LSP client can launch
@@ -28,7 +28,7 @@ Create a `.replit` file at the repository root with this configuration
 (it is not tracked in the repository):
 
 ```toml
-onBoot = "test -x bin/gecko-lsp || (mkdir -p bin && go build -o bin/gecko-lsp tools/gecko-lsp/main.go)"
+onBoot = "test -x bin/gecko-lsp || (mkdir -p bin && gecko build -o bin/gecko-lsp tools/gecko-lsp)"
 
 [languages.gecko]
 pattern = "**/*.gk"
