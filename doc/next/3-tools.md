@@ -1,5 +1,15 @@
 ## Tools {#tools}
 
+### gecko-lsp {#gecko-lsp}
+
+The distribution now ships `bin/gecko-lsp`, the Gecko language server,
+next to `bin/gecko` and `bin/gpm`. It speaks JSON-RPC 2.0 over stdio and
+provides semantic-token syntax highlighting for `.gk` files in any editor
+with an LSP client. It does not type-check code; `gecko fmt` and
+`gecko build` remain the source of truth for correctness. Unknown
+requests now answer with the standard JSON-RPC method-not-found error,
+and the `exit` notification terminates the server.
+
 ### gpm {#gpm}
 
 `gpm add` and `gpm install` now use a compact progress report: a progress line,

@@ -10,6 +10,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 root="$(cd .. && pwd)"
 gecko="$root/bin/gecko"
 gpm="$root/bin/gpm"
+lsp="$root/bin/gecko-lsp"
 
 die() {
 	printf 'examples: %s\n' "$*" >&2
@@ -18,6 +19,7 @@ die() {
 
 [[ -x "$gecko" ]] || die "run 'make build' first"
 [[ -x "$gpm" ]] || die "run 'make build' first"
+[[ -x "$lsp" ]] || die "run 'make build' first (bin/gecko-lsp missing)"
 
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/gecko-examples-XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
@@ -875,6 +877,61 @@ PY
 	[[ $status -eq 0 ]] || die "gecko is slower than go in the parity benchmark"
 }
 
+# The shipped language server answers initialize with a semantic-token
+# provider, returns tokens for an opened document, rejects unknown
+# methods with -32601 and terminates on the exit notification.
+check_lsp() {
+	python3 - "$lsp" <<'PYEOF' || die "gecko-lsp JSON-RPC smoke failed"
+import json
+import subprocess
+import sys
+
+proc = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+def send(obj):
+    body = json.dumps(obj).encode()
+    proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    proc.stdin.flush()
+
+def recv():
+    headers = {}
+    while True:
+        line = proc.stdout.readline().decode().strip()
+        if not line:
+            break
+        key, value = line.split(":", 1)
+        headers[key.strip().lower()] = value.strip()
+    return json.loads(proc.stdout.read(int(headers["content-length"])))
+
+send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+init = recv()
+caps = init["result"]["capabilities"]
+assert init["result"]["serverInfo"]["name"] == "gecko-lsp", init
+assert caps["semanticTokensProvider"]["full"] is True, caps
+assert "keyword" in caps["semanticTokensProvider"]["legend"]["tokenTypes"], caps
+
+send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+    "textDocument": {"uri": "file:///tmp/main.gk",
+                     "text": "package main\n\nfunc main() {\n\tprintln(\"oi\")\n}\n"}}})
+send({"jsonrpc": "2.0", "id": 2, "method": "textDocument/semanticTokens/full",
+      "params": {"textDocument": {"uri": "file:///tmp/main.gk"}}})
+tokens = recv()["result"]["data"]
+assert len(tokens) >= 5 and len(tokens) % 5 == 0, tokens
+# First token is the `package` keyword: deltaLine 0, deltaCol 0, len 7, type 15.
+assert tokens[:5] == [0, 0, 7, 15, 0], tokens[:5]
+
+send({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {}})
+unknown = recv()
+assert unknown["error"]["code"] == -32601, unknown
+
+send({"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
+assert recv()["result"] is None
+send({"jsonrpc": "2.0", "method": "exit"})
+# The exit notification alone must terminate the server (no EOF needed).
+assert proc.wait(timeout=10) == 0
+PYEOF
+}
+
 # Paired examples live in typed/ (explicit types) and common/ (inference);
 # examples with mandatory type syntax stay at the root as common_*.gk.
 # Expected output is shared in expected/.
@@ -975,5 +1032,6 @@ check_invalid throw-null 'main.gk:7:8 throw null is not supported: throw an erro
 check_invalid slice-compare 'main.gk:9:10 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
 check_invalid missing-method 'main.gk:14:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
 check_invalid_manifest_type
+check_lsp
 
 echo "examples: ok"

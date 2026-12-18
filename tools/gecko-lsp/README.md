@@ -7,7 +7,12 @@ client that supports LSP semantic tokens**.
 It does not parse or type-check Gecko code. `gecko fmt` and `gecko build`
 remain the source of truth for correctness.
 
-## Build
+## Where to get it
+
+`gecko-lsp` ships in the Gecko distribution as `bin/gecko-lsp` (next to
+`bin/gecko` and `bin/gpm`), so an installed distribution needs no extra
+build. From a source checkout, `make build` also produces `bin/gecko-lsp`,
+or build it directly:
 
 ```sh
 gecko build -o bin/gecko-lsp tools/gecko-lsp

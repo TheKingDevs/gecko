@@ -15,7 +15,8 @@
 # Target selection: GECKO_DIST_OS / GECKO_DIST_ARCH default to the host.
 # A cross distribution (for example GECKO_DIST_OS=windows
 # GECKO_DIST_ARCH=amd64) is built entirely from the host: the host tools
-# compile bin/gecko and bin/gpm for the target first, then the bundled
+# compile bin/gecko, bin/gpm and bin/gecko-lsp for the target first, then
+# the bundled
 # driver and pkg/tool binaries are rebuilt for the target and swapped in.
 # GECKO_DIST_DIR overrides the output directory (default dist/gecko).
 #
@@ -197,7 +198,10 @@ Install by unpacking this directory anywhere and putting `bin/` on PATH.
 No Go installation is required: `gecko build` compiles `.gk` sources
 directly to a native executable with the bundled Gecko toolchain in
 `libexec/gecko`, and Go module dependencies are resolved by `gpm` and the
-bundled module driver.
+bundled module driver. `bin/gecko-lsp` is the Gecko language server for
+editors: it provides semantic-token syntax highlighting for `.gk` files
+(it does not type-check; `gecko fmt` and `gecko build` do that). Point
+your editor's LSP client at `bin/gecko-lsp` for the `gecko` language.
 
 ## Verify the download
 

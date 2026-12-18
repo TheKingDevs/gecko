@@ -23,6 +23,7 @@
   bridge fallback.
 - End users do **not** need Go installed. `make dist` produces the
   self-contained distribution in `dist/gecko` (`bin/gecko`, `bin/gpm`,
+  `bin/gecko-lsp` for editor semantic-token highlighting, and
   `libexec/gecko/goroot` with the patched compiler/driver and stdlib).
   Only the internal bootstrap/packaging step may use Go.
 - Go module compatibility is a feature: dependencies resolved by `gpm` keep
@@ -47,8 +48,8 @@
 
 ## Build and test
 
-- `make build` → `bin/gecko` + `bin/gpm`, compiled from `.gk` by a
-  bootstrap Gecko: `GKBOOTSTRAP` (distribution dir, toolchain root or
+- `make build` → `bin/gecko` + `bin/gpm` + `bin/gecko-lsp`, compiled
+  from `.gk` by a bootstrap Gecko: `GKBOOTSTRAP` (distribution dir, toolchain root or
   driver binary), else `dist/gecko` in the checkout, else the
   distribution is built first. No Go is used in this step. For user
   builds, `bin/gecko` finds the toolchain in `dist/gecko` or the

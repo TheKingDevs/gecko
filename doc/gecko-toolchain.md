@@ -26,7 +26,9 @@ native executable
   and there is no transpilation fallback. The frontend in
   `src/cmd/gecko/internal/gkfrontend` provides diagnostics, formatting and validation only.
 - End users do not need Go installed. The distribution built by `make dist`
-  is self-contained: `bin/gecko`, `bin/gpm`, and `libexec/gecko/goroot`
+  is self-contained: `bin/gecko`, `bin/gpm`, `bin/gecko-lsp` (the
+  semantic-token language server from `tools/gecko-lsp`, highlighting
+  only) and `libexec/gecko/goroot`
   (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`).
   The driver registers only its internal `build` command: there is no
   `fix`/`vet`/`doc`/`tool`/`mod`/`work`/`telemetry` surface in it
@@ -72,11 +74,12 @@ materialize migrated stdlib: .gk packages from
 src/gecko/compiler/migrated-std.txt replace stock .go in the goroot
         |
         v
-bootstrap driver compiles src/cmd/gecko/gkmain + src/cmd/gpm
-(.gk directly to bin/gecko and bin/gpm, no lowering step)
+bootstrap driver compiles src/cmd/gecko/gkmain + src/cmd/gpm +
+tools/gecko-lsp (.gk directly to bin/gecko, bin/gpm and
+bin/gecko-lsp, no lowering step)
         |
         v
-dist/gecko  (bin/gecko, bin/gpm, libexec/gecko/goroot)
+dist/gecko  (bin/gecko, bin/gpm, bin/gecko-lsp, libexec/gecko/goroot)
 self-contained, relocatable, no Go required for users
 ```
 

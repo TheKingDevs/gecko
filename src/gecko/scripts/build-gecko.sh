@@ -3,8 +3,9 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 #
-# Build the Gecko CLI and gpm with Gecko itself. Their sources live in
-# src/cmd/... and are written in Gecko (.gk); the bootstrap toolchain's
+# Build the Gecko CLI, gpm and gecko-lsp with Gecko itself. Their sources
+# live in src/cmd/... and tools/gecko-lsp and are written in Gecko (.gk);
+# the bootstrap toolchain's
 # bundled driver compiles them directly to native executables. No Go
 # source is generated and no Go installation is used in this step.
 #
@@ -78,6 +79,8 @@ for pkg in gkcli gkfrontend gktoolchain project sourcefs; do
 	cp -R "$project_root/src/cmd/gecko/internal/$pkg" "$work_dir/cmd/gecko/internal/$pkg"
 done
 cp -R "$project_root/src/cmd/gpm" "$work_dir/cmd/gpm"
+mkdir -p "$work_dir/cmd/gecko-lsp"
+cp "$project_root/tools/gecko-lsp/main.gk" "$work_dir/cmd/gecko-lsp/main.gk"
 
 # Bootstrap module prefix is gecko/; package directories mirror src/cmd/.
 # The go directive tracks the pinned reference version, like the
@@ -105,6 +108,8 @@ fi
 cd "$work_dir"
 env "${final_env[@]}" "$driver" build -trimpath -ldflags='-s -w' -o "$output_dir/gecko$output_suffix" ./cmd/gecko/gkmain
 env "${final_env[@]}" "$driver" build -trimpath -ldflags='-s -w' -o "$output_dir/gpm$output_suffix" ./cmd/gpm
+env "${final_env[@]}" "$driver" build -trimpath -ldflags='-s -w' -o "$output_dir/gecko-lsp$output_suffix" ./cmd/gecko-lsp
 
 echo "gecko: built $output_dir/gecko$output_suffix"
 echo "gpm: built $output_dir/gpm$output_suffix"
+echo "gecko-lsp: built $output_dir/gecko-lsp$output_suffix"

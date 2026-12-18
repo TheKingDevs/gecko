@@ -22,7 +22,7 @@ help:
 	@echo ""
 	@echo "$(BOLD)$(DARK)Available targets:$(RESET)"
 	@echo ""
-	@echo "  $(CYAN)build$(RESET)        $(DARK)- Build gecko and gpm (v1.0.0) into bin/$(RESET)"
+	@echo "  $(CYAN)build$(RESET)        $(DARK)- Build gecko, gpm and gecko-lsp (v1.0.0) into bin/$(RESET)"
 	@echo "  $(CYAN)bootstrap$(RESET)    $(DARK)- Build the pinned reference tree for a clean checkout$(RESET)"
 	@echo "  $(CYAN)dist$(RESET)         $(DARK)- Build the self-contained distribution (GECKO_DIST_OS/ARCH cross-build it)$(RESET)"
 	@echo "  $(CYAN)dist-archive$(RESET) $(DARK)- Package dist/gecko as a checksummed release archive (VERSION=v1.0.0)$(RESET)"
