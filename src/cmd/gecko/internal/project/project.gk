@@ -9,10 +9,12 @@
  */
 package project
 
+import bytes from "bytes"
 import sha256 from "crypto/sha256"
 import hex from "encoding/hex"
 import json from "encoding/json"
 import errors from "errors"
+import io from "io"
 import os from "os"
 import filepath from "path/filepath"
 import sort from "sort"
@@ -165,8 +167,8 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 		data, err = os.ReadFile(path)
 		if (err == null) {
 			var cfg: Config
-			if (err = json.Unmarshal(data, &cfg); err != null) {
-				return "", null, error(`invalid ${path}`, err)
+			if (err = decodeManifest(data, path, &cfg); err != null) {
+				return "", null, err
 			}
 			if (err = NormalizeType(&cfg.Type, path); err != null) {
 				return "", null, err
@@ -192,6 +194,53 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 		dir = parent
 	}
 	return "", null, error("gecko.json not found; run 'gpm init' to create a Gecko project")
+}
+
+/**
+ * decodeManifest parses gecko.json strictly: it must be a JSON object
+ * (not null, a list or a scalar) carrying the essential "name" and
+ * "main" fields, and unknown fields are rejected instead of silently
+ * ignored so a typo cannot change what a build does. "type" stays
+ * optional and defaults to "common" in NormalizeType.
+ */
+func decodeManifest(data: []byte, path: string, cfg: *Config): error {
+	var trimmed: string = strings.TrimSpace(string(data))
+	if (trimmed == "") {
+		return error(`invalid ${path}: manifest is empty; write a JSON object with "name" and "main", or run 'gpm init'`)
+	}
+	if (!strings.HasPrefix(trimmed, "{")) {
+		var shown: string = trimmed
+		if (len(shown) > 40) {
+			shown = shown[:40] + "..."
+		}
+		return error(`invalid ${path}: manifest must be a JSON object with "name" and "main", got ${quote(shown)}`)
+	}
+	var decoder: *json.Decoder = json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var err: error
+	if (err = decoder.Decode(cfg); err != null) {
+		var msg: string = err.Error()
+		if (strings.Contains(msg, "unknown field")) {
+			return error(`invalid ${path}: ${msg}; known fields are "name", "version", "description", "main", "type", "outDir", "source", "alias", "scripts", "dependencies" and "devDependencies"`)
+		}
+		msg = strings.ReplaceAll(msg, "Go struct field ", "field ")
+		msg = strings.ReplaceAll(msg, "Config.", "")
+		msg = strings.ReplaceAll(msg, "SourceConfig.", "source.")
+		return error(`invalid ${path}: ${msg}`)
+	}
+	var extra: any
+	if (err = decoder.Decode(&extra); err != io.EOF) {
+		return error(`invalid ${path}: unexpected data after the manifest object`)
+	}
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	if (cfg.Name == "") {
+		return error(`invalid ${path}: manifest has no "name"; add a project name, as in {"name": "my-app", "main": "main.gk"}`)
+	}
+	cfg.Main = strings.TrimSpace(cfg.Main)
+	if (cfg.Main == "") {
+		return error(`invalid ${path}: manifest has no "main"; add the entry file, as in {"name": ${quote(cfg.Name)}, "main": "main.gk"}`)
+	}
+	return null
 }
 
 func NormalizeType(typ: *string, path: string): error {

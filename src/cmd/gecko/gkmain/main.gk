@@ -17,33 +17,49 @@ import project from "gecko/cmd/gecko/internal/project"
  */
 func main() {
 	if (len(os.Args) < 2) {
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
 	var command = os.Args[1]
 	var args = os.Args[2:]
-	if (command == "help" || command == "-h" || command == "--help") {
-		if (len(args) > 0) {
-			if (!printCommandHelp(args[0])) {
+	if (command == "help" || isHelpFlag(command)) {
+		if (len(args) > 1) {
+			println(os.Stderr, `gecko: help takes at most one command, got ${quote(args[1])}`)
+			os.Exit(2)
+		}
+		if (len(args) == 1) {
+			var topic: string = args[0]
+			if (isHelpFlag(topic)) {
+				topic = "help"
+			}
+			if (!printCommandHelp(topic)) {
 				println(os.Stderr, `gecko: no help for ${quote(args[0])}`)
 				os.Exit(2)
 			}
 			return
 		}
-		usage()
+		usage(os.Stdout)
 		return
 	}
-	if (helpRequested(command, args) && printCommandHelp(command)) {
+	if (command == "--version" || command == "-v") {
+		command = "version"
+	}
+	// env and version take no flags of their own, so a lone help flag is
+	// answered here; the other commands parse flags themselves, which
+	// keeps a help flag used as a flag value or after '--' (program
+	// arguments for run) from being mistaken for a help request.
+	if ((command == "env" || command == "version") && len(args) == 1 && isHelpFlag(args[0])) {
+		printCommandHelp(command)
 		return
 	}
 	var service = build.New()
 	var err: error
 	switch (command) {
 	case "version": {
-		err = service.Version()
+		err = service.Version(args)
 	}
 	case "env": {
-		err = service.Env()
+		err = service.Env(args)
 	}
 	case "build": {
 		err = service.Build(args, false)
@@ -60,22 +76,38 @@ func main() {
 	default {
 		println(os.Stderr, `gecko: unknown command ${quote(command)}`)
 		println(os.Stderr)
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
 	}
+	if (err == build.ErrHelp) {
+		printCommandHelp(command)
+		return
+	}
 	if (err != null) {
+		// A program run by 'gecko run' already printed its own output;
+		// only its exit code is propagated, with no extra line.
+		var exitErr: *build.ExitError
+		var ok: bool
+		if (exitErr, ok = err.(*build.ExitError); ok) {
+			os.Exit(exitErr.Code)
+		}
 		println(os.Stderr, frontend.ErrorPrefix(), err)
 		os.Exit(1)
 	}
+}
+
+// isHelpFlag reports whether arg is a help flag spelling.
+func isHelpFlag(arg: string): bool {
+	return arg == "-h" || arg == "-help" || arg == "--help"
 }
 
 /**
  * Prints the gecko usage text: title with the version, command list and
  * instructions to run `gecko <command> --help`.
  */
-func usage() {
-	var color = helpColorEnabled(os.Stderr)
+func usage(file: *os.File) {
+	var color = helpColorEnabled(file)
 	var title: string = helpPaint(color, "\x1b[1m\x1b[36m", "Gecko " + project.DefaultVersion)
 	var dim: func(s: string): string = func(s: string): string {
 		return helpPaint(color, "\x1b[2m", s)
@@ -89,13 +121,13 @@ func usage() {
 	var flag: func(s: string): string = func(s: string): string {
 		return helpPaint(color, "\x1b[36m", s)
 	}
-	print(os.Stderr, `${title} ${dim("— Gecko is a compiler for Gecko source code.")}
+	print(file, `${title} ${dim("— Gecko is a compiler for Gecko source code.")}
 
 ${section("Usage:")}
   gecko <command> [options] [paths]
 
 ${section("Commands:")}
-  ${cmd("build")}      Compile .gk sources into a native binary or library.
+  ${cmd("build")}      Compile .gk sources into a native binary.
   ${cmd("run")}        Build and run the main package.
   ${cmd("test")}       Run the project tests (*.test.gk).
   ${cmd("fmt")}        Format .gk sources with the Gecko frontend.
@@ -150,27 +182,6 @@ func helpPaint(color: bool, code: string, text: string): string {
 		return text
 	}
 	return code + text + "\x1b[0m"
-}
-
-/**
- * Returns true when some argument is `-h` or `--help`. For the `run`
- * command, help flags after the first position (i > 0) are ignored: they
- * are treated as paths, not as help requests.
- * @param { string } command - running command (`run`, `build`, ...).
- * @param { []string } args - arguments after the command.
- */
-func helpRequested(command: string, args: []string): bool {
-	var i: int
-	var arg: string
-	for (i, arg = range args) {
-		if (arg == "-h" || arg == "--help") {
-			if (command == "run" && i > 0) {
-				continue
-			}
-			return true
-		}
-	}
-	return false
 }
 
 /**
@@ -340,23 +351,28 @@ Options:
   -arch ARCH      Target architecture.
   -module path    Module path for the generated build.
 
-With no paths, gecko uses the "main" entry from gecko.json. If gecko.json sets
-"outDir", the binary is written there instead of bin/; -o overrides both. A
-gecko-lock.json file, when present, supplies the dependencies to compile against.
+gecko build produces a native binary and needs a main package (package
+main with func main). With no paths, gecko uses the "main" entry from
+gecko.json. If gecko.json sets "outDir", the binary is written there
+instead of bin/; -o overrides both. A gecko-lock.json file, when
+present, supplies the dependencies to compile against.
 `)
 	}
 	case "run": {
 		return (`gecko run — build and run the main package.
 
 Usage:
-  gecko run [options] [paths...]
+  gecko run [options] [path] [-- program-args...]
 
 Options:
+  -o out          Also keep the built binary at this path.
   -os OS          Target operating system.
   -arch ARCH      Target architecture.
   -module path    Module path for the generated build.
 
-With no paths, gecko uses the "main" entry from gecko.json.
+With no path, gecko uses the "main" entry from gecko.json. Everything
+after '--' is passed to the program as its arguments, and the program
+exit code becomes the gecko exit code.
 `)
 	}
 	case "test": {
@@ -415,6 +431,8 @@ Prints the GK-prefixed variables and the backing toolchain values they map to.
 
 Usage:
   gecko version
+  gecko --version
+  gecko -v
 
 Prints: gecko v<version> (<os>/<arch>)
 `)

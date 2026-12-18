@@ -28,10 +28,29 @@ import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
 interface Service {
 }
 
+/**
+ * ExitError carries the exit code of a program run by 'gecko run'. The
+ * program already printed its own output, so the composition root
+ * exits with Code and prints nothing extra.
+ */
+interface ExitError {
+	Code: int
+}
+
+func (e: *ExitError) Error(): string {
+	return `exit status ${e.Code}`
+}
+
 interface SourceUnit {
 	path: string
 	data: []byte
 	file: *frontend.File
+}
+
+// FormattedFile is one validated, formatted source awaiting output.
+interface FormattedFile {
+	path: string
+	formatted: []byte
 }
 
 /**
@@ -42,17 +61,25 @@ func New(): *Service {
 	return &Service{}
 }
 
-// Prints `gecko v<version> (<os>/<arch>)`; works without gecko.json.
-func (s: *Service) Version(): error {
+// Version prints `gecko v<version> (<os>/<arch>)`; works without gecko.json.
+func (s: *Service) Version(args: []string): error {
+	if (len(args) > 0) {
+		return error(`version takes no arguments, got ${quote(args[0])}; run 'gecko version --help'`)
+	}
 	println(`gecko v${project.DefaultVersion} (${runtime.GOOS}/${runtime.GOARCH})`)
 	return null
 }
 
 /**
- * Prints the mapping of the `GK*` variables and the backing-tool values
- * they map to (`GKOS`, `GKARCH`, `GKTOOLCHAIN`, ...).
+ * Env prints the mapping of the `GK*` variables and the backing-tool
+ * values they map to (`GKOS`, `GKARCH`, `GKTOOLCHAIN`, ...). GKOS and
+ * GKARCH fall back to the host values only when unset, so each name is
+ * printed exactly once with one value.
  */
-func (s: *Service) Env(): error {
+func (s: *Service) Env(args: []string): error {
+	if (len(args) > 0) {
+		return error(`env takes no arguments, got ${quote(args[0])}; run 'gecko env --help'`)
+	}
 	var tc, err = toolchain.FindToolchain()
 	if (err != null) {
 		return err
@@ -61,25 +88,33 @@ func (s: *Service) Env(): error {
 	println(`GKROOT=${tc.Root}`)
 	println(`GKTOOLCHAIN=${tc.Driver}`)
 	println(`GKVERSION=${tc.Version}`)
+	var printed: map[string]bool = map[string]bool{}
 	var name: string
 	for (name of toolchain.SortedEnvNames()) {
 		var value: string
 		var ok: bool
 		if (value, ok = os.LookupEnv(name); ok) {
+			if (value == "" && (name == "GKOS" || name == "GKARCH")) {
+				continue
+			}
 			println(`${name}=${value} -> ${toolchain.Mapping(name)}=${value}`)
+			printed[name] = true
 		}
 	}
 	var name__gk2: string
 	for (name__gk2 of toolchain.SortedConfigEnvNames(toolchain.DefaultGKEnvironment())) {
-		var already: bool
-		if (_, already = os.LookupEnv(name__gk2); already) {
+		if (printed[name__gk2]) {
 			continue
 		}
 		var value__gk2: string = toolchain.DefaultGKEnvironment()[name__gk2]
 		println(`${name__gk2}=${value__gk2} -> ${toolchain.Mapping(name__gk2)}=${value__gk2} (gecko defaults)`)
 	}
-	println(`GKOS=${runtime.GOOS}`)
-	println(`GKARCH=${runtime.GOARCH}`)
+	if (!printed["GKOS"]) {
+		println(`GKOS=${runtime.GOOS}`)
+	}
+	if (!printed["GKARCH"]) {
+		println(`GKARCH=${runtime.GOARCH}`)
+	}
 	return null
 }
 
@@ -91,10 +126,9 @@ func (s: *Service) Env(): error {
  */
 func (s: *Service) Fmt(args: []string): error {
 	var flags: *flag.FlagSet = flag.NewFlagSet("fmt", flag.ContinueOnError)
-	flags.Usage = func() {}
 	var writeFlag: *bool = flags.Bool("w", false, "write formatted source back to disk")
 	var err: error
-	if (err = flags.Parse(args); err != null) {
+	if (err = parseFlags(flags, args, map[string]bool{"w": false}); err != null) {
 		return err
 	}
 	var inputs: []string = flags.Args()
@@ -113,6 +147,12 @@ func (s: *Service) Fmt(args: []string): error {
 	if (len(files) == 0) {
 		return error(`no ${project.SourceExtension} files found`)
 	}
+	/**
+	 * Validate and format every file before writing any of them, so a
+	 * file that is not Gecko source (garbage, binary, no package
+	 * clause) fails the whole run and -w leaves every file untouched.
+	 */
+	var outputs: []FormattedFile = []FormattedFile{}
 	var path: string
 	for (path of files) {
 		var data: []byte
@@ -120,52 +160,58 @@ func (s: *Service) Fmt(args: []string): error {
 		if (err__gk2 != null) {
 			return err__gk2
 		}
+		if (err__gk2 = validateFmtSource(data, path); err__gk2 != null) {
+			return err__gk2
+		}
 		var file: *frontend.File
 		file, err__gk2 = frontend.Parse(data, path)
 		if (err__gk2 != null) {
 			return err__gk2
 		}
-		var formatted: []byte = frontend.Print(data, file)
-		if (*writeFlag) {
-			var info: os.FileInfo
-			info, err__gk2 = os.Lstat(path)
-			if (err__gk2 != null) {
-				return err__gk2
-			}
-			if (info.Mode()&os.ModeSymlink != 0) {
-				return error(`refusing to format through symlink ${path}`)
-			}
-			/**
-			 * Write via a sibling temp file + rename so a crash cannot
-			 * truncate the source, and keep the original permissions.
-			 */
-			var tmp: *os.File
-			tmp, err__gk2 = os.CreateTemp(filepath.Dir(path), ".gecko-fmt-")
-			if (err__gk2 != null) {
-				return err__gk2
-			}
-			var tmpName: string = tmp.Name()
-			if (_, err__gk2 = tmp.Write(formatted); err__gk2 != null) {
-				tmp.Close()
-				os.Remove(tmpName)
-				return err__gk2
-			}
-			if (err__gk2 = tmp.Chmod(info.Mode().Perm()); err__gk2 != null) {
-				tmp.Close()
-				os.Remove(tmpName)
-				return err__gk2
-			}
-			if (err__gk2 = tmp.Close(); err__gk2 != null) {
-				os.Remove(tmpName)
-				return err__gk2
-			}
-			if (err__gk2 = os.Rename(tmpName, path); err__gk2 != null) {
-				os.Remove(tmpName)
-				return err__gk2
-			}
+		outputs = append(outputs, FormattedFile{path: path, formatted: frontend.Print(data, file)})
+	}
+	var output: FormattedFile
+	for (output of outputs) {
+		if (!*writeFlag) {
+			print(string(output.formatted))
 			continue
 		}
-		print(string(formatted))
+		var info: os.FileInfo
+		info, err__gk2 = os.Lstat(output.path)
+		if (err__gk2 != null) {
+			return err__gk2
+		}
+		if (info.Mode()&os.ModeSymlink != 0) {
+			return error(`refusing to format through symlink ${output.path}`)
+		}
+		/**
+		 * Write via a sibling temp file + rename so a crash cannot
+		 * truncate the source, and keep the original permissions.
+		 */
+		var tmp: *os.File
+		tmp, err__gk2 = os.CreateTemp(filepath.Dir(output.path), ".gecko-fmt-")
+		if (err__gk2 != null) {
+			return err__gk2
+		}
+		var tmpName: string = tmp.Name()
+		if (_, err__gk2 = tmp.Write(output.formatted); err__gk2 != null) {
+			tmp.Close()
+			os.Remove(tmpName)
+			return err__gk2
+		}
+		if (err__gk2 = tmp.Chmod(info.Mode().Perm()); err__gk2 != null) {
+			tmp.Close()
+			os.Remove(tmpName)
+			return err__gk2
+		}
+		if (err__gk2 = tmp.Close(); err__gk2 != null) {
+			os.Remove(tmpName)
+			return err__gk2
+		}
+		if (err__gk2 = os.Rename(tmpName, output.path); err__gk2 != null) {
+			os.Remove(tmpName)
+			return err__gk2
+		}
 	}
 	return null
 }
@@ -181,17 +227,48 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	if (doRun) {
 		command = "run"
 	}
+	/**
+	 * For run, everything after the first '--' belongs to the program,
+	 * verbatim: flags, paths and further '--' separators included.
+	 */
+	var programArgs: []string = []string{}
+	if (doRun) {
+		var i: int = 0
+		for (i = 0; i < len(args); i++) {
+			if (args[i] == "--") {
+				programArgs = args[i+1:]
+				args = args[:i]
+				break
+			}
+			// A '--' used as a flag value is not the separator.
+			switch (args[i]) {
+			case "-o", "-module", "-os", "-arch",
+				"--o", "--module", "--os", "--arch": {
+				i++
+			}
+			}
+		}
+	}
 	var flags: *flag.FlagSet = flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.Usage = func() {}
 	var outputFlag: *string = flags.String("o", "", "output binary path")
 	var moduleFlag: *string = flags.String("module", "", "module path for the generated build")
 	var osFlag: *string = flags.String("os", "", "target operating system (GKOS)")
 	var archFlag: *string = flags.String("arch", "", "target architecture (GKARCH)")
 	var err: error
-	if (err = flags.Parse(args); err != null) {
+	if (err = parseFlags(flags, args, map[string]bool{"o": true, "module": true, "os": true, "arch": true}); err != null) {
 		return err
 	}
+	if (doRun) {
+		if (err = checkRunnableTarget(*osFlag, *archFlag); err != null) {
+			return err
+		}
+	}
 	var inputs: []string = flags.Args()
+	if (doRun && len(inputs) > 0) {
+		if (err = checkRunInputs(inputs); err != null) {
+			return err
+		}
+	}
 	var load: *ProjectLoad
 	load, err = loadProject()
 	if (err != null) {
@@ -201,17 +278,6 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	var cfg: *project.Config = load.cfg
 	var sourceRoot: string = load.sourceRoot
 	var importBase: string = load.importBase
-	/**
-	 * "." (or the project directory itself) is the default project build,
-	 * not an explicit target selection.
-	 */
-	if (len(inputs) == 1) {
-		var inputAbs: string
-		var inputErr: error
-		inputAbs, inputErr = filepath.Abs(inputs[0])
-		if (inputErr == null && (inputs[0] == "." || inputAbs == filepath.Dir(configPath))) {
-		}
-	}
 	if (len(inputs) == 0) {
 		if (sourceRoot != "") {
 			inputs = []string{sourceRoot}
@@ -225,11 +291,7 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 			 * imports join during staging; 'gecko run .' still builds
 			 * the whole tree and an explicit file stays one file.
 			 */
-			var mainFile: string = project.MainFile
-			if (cfg.Main != "") {
-				mainFile = filepath.FromSlash(cfg.Main)
-			}
-			inputs = packageSiblingFiles(filepath.Join(filepath.Dir(configPath), mainFile))
+			inputs = packageSiblingFiles(filepath.Join(filepath.Dir(configPath), filepath.FromSlash(cfg.Main)))
 		}
 	}
 	var aliases: map[string][]string = project.AliasDirs(importBase, cfg)
@@ -256,16 +318,19 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		return err
 	}
 	defer staged.cleanup()
+	if (err = checkMainFunction(staged.units); err != null) {
+		return err
+	}
 	var mainDirs: []string
 	mainDirs, err = sourcefs.FindMainDirs(staged.work)
 	if (err != null) {
 		return err
 	}
-	if (doRun && len(mainDirs) != 1) {
-		return error(`gecko run requires exactly one main package, found ${len(mainDirs)}`)
-	}
 	if (len(mainDirs) > 1) {
-		return error(`found ${len(mainDirs)} main packages; build one explicit path at a time`)
+		return error(`found ${len(mainDirs)} main packages; ${command} one explicit path at a time`)
+	}
+	if (doRun && len(mainDirs) == 0) {
+		return error(`run requires a main package (package main with func main); the staged sources have none`)
 	}
 	var output: string = *outputFlag
 	if (len(mainDirs) == 1) {
@@ -297,14 +362,22 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		return err
 	}
 	if (driverCode != 0) {
-		var translated: string = frontend.TranslateDiagnostics(driverOutput, staged.diag)
-		if (translated == "") {
-			return error(`build failed`)
-		}
-		return error(translated)
+		return driverError(driverOutput, staged.diag)
 	}
 	if (strings.TrimSpace(driverOutput) != "") {
-		println(os.Stderr, frontend.TranslateDiagnostics(driverOutput, staged.diag))
+		println(os.Stderr, translateDriverOutput(driverOutput, staged.diag))
+	}
+	if (len(mainDirs) == 0) {
+		/**
+		 * The packages compiled, but a library build produces no
+		 * artifact: say so as an error instead of a silent success
+		 * with nothing written, whether or not -o named a file.
+		 */
+		var packages: string = stagedPackageNames(staged.units)
+		if (*outputFlag != "") {
+			return error(`no main package found (staged: ${packages}), so -o ${quote(*outputFlag)} was not written: 'gecko build' produces a native binary from package main with func main; library packages are used by importing them from a program`)
+		}
+		return error(`no main package found (staged: ${packages}): 'gecko build' produces a native binary from package main with func main and writes nothing for library packages; import the library from a program, or point "main" in gecko.json at the program entry`)
 	}
 	if (doRun) {
 		// The produced program must not inherit compiler-driver context.
@@ -313,14 +386,189 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		if (err != null) {
 			return err
 		}
-		return toolchain.RunBinary(output, runEnv)
+		var code: int
+		code, err = toolchain.RunBinary(output, runEnv, programArgs)
+		if (err != null) {
+			return err
+		}
+		if (code != 0) {
+			return &ExitError{Code: code}
+		}
+		return null
 	}
-	if (len(mainDirs) == 1) {
-		println(os.Stderr, `gecko: built ${output}`)
-	} else {
-		println(os.Stderr, "gecko: build completed")
+	println(os.Stderr, `gecko: built ${output}`)
+	return null
+}
+
+/**
+ * checkRunInputs teaches the '--' separator when a run argument is not
+ * an existing path: without it, program arguments used to be treated
+ * as source paths and failed with a bare stat error.
+ */
+func checkRunInputs(inputs: []string): error {
+	var input: string
+	for (input of inputs) {
+		var err: error
+		if (_, err = os.Stat(input); err != null) {
+			if (len(inputs) == 1) {
+				return error(`run: path ${quote(input)} does not exist; if ${quote(input)} is an argument for the program, pass it after '--', as in 'gecko run -- ${input}'`)
+			}
+			return error(`run: ${quote(input)} is not an existing path; program arguments go after '--', as in 'gecko run ${inputs[0]} -- ${input}'`)
+		}
 	}
 	return null
+}
+
+/**
+ * checkRunnableTarget rejects a cross-compiled run before building:
+ * a binary for another OS or architecture cannot execute here. An
+ * unknown target name is left to the driver, whose diagnostic is
+ * translated to GKOS/GKARCH terms.
+ */
+func checkRunnableTarget(osFlag: string, archFlag: string): error {
+	var targetOS: string = osFlag
+	if (targetOS == "") {
+		targetOS = os.Getenv("GKOS")
+	}
+	if (targetOS == "") {
+		targetOS = runtime.GOOS
+	}
+	var targetArch: string = archFlag
+	if (targetArch == "") {
+		targetArch = os.Getenv("GKARCH")
+	}
+	if (targetArch == "") {
+		targetArch = runtime.GOARCH
+	}
+	if (targetOS == runtime.GOOS && targetArch == runtime.GOARCH) {
+		return null
+	}
+	if (!isKnownTargetOS(targetOS) || !isKnownTargetArch(targetArch)) {
+		return null
+	}
+	return error(`run cannot execute a ${targetOS}/${targetArch} binary on ${runtime.GOOS}/${runtime.GOARCH}: use 'gecko build -os ${targetOS} -arch ${targetArch}' to cross-compile it, or drop -os/-arch and unset GKOS/GKARCH to run on this machine`)
+}
+
+func isKnownTargetOS(name: string): bool {
+	switch (name) {
+	case "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos",
+		"ios", "js", "linux", "netbsd", "openbsd", "plan9", "solaris",
+		"wasip1", "windows", "zos": {
+		return true
+	}
+	}
+	return false
+}
+
+func isKnownTargetArch(name: string): bool {
+	switch (name) {
+	case "386", "amd64", "arm", "arm64", "loong64", "mips", "mipsle",
+		"mips64", "mips64le", "ppc64", "ppc64le", "riscv64", "s390x", "wasm": {
+		return true
+	}
+	}
+	return false
+}
+
+/**
+ * checkMainFunction reports a package main without a usable func main
+ * in Gecko terms, instead of leaking the runtime symbol the linker
+ * would name. A directory with no package main at all is not an error
+ * here: the caller decides what a library build means.
+ */
+func checkMainFunction(units: []SourceUnit): error {
+	var mainDirs: map[string]bool = map[string]bool{}
+	var withMain: map[string]bool = map[string]bool{}
+	var unit: SourceUnit
+	for (unit of units) {
+		if (frontend.PackageName(unit.file) != "main") {
+			continue
+		}
+		var dir: string = filepath.Dir(unit.path)
+		mainDirs[dir] = true
+		var decl: frontend.FuncDecl
+		for (decl of frontend.FuncDecls(unit.file)) {
+			if (decl.Name != "main" || decl.Receiver) {
+				continue
+			}
+			if (decl.Params != 0 || decl.Results) {
+				return error(`func main in ${unit.path} must take no parameters and return nothing: use 'func main() { ... }'`)
+			}
+			withMain[dir] = true
+		}
+	}
+	var dir: string
+	for (dir in mainDirs) {
+		if (!withMain[dir]) {
+			return error(`package main in ${dir} has no func main: add 'func main() { ... }' to the main package`)
+		}
+	}
+	return null
+}
+
+// stagedPackageNames lists the distinct package names staged, for
+// diagnostics that explain what was compiled instead of a binary.
+func stagedPackageNames(units: []SourceUnit): string {
+	var seen: map[string]bool = map[string]bool{}
+	var names: []string = []string{}
+	var unit: SourceUnit
+	for (unit of units) {
+		var name: string = frontend.PackageName(unit.file)
+		if (name == "") {
+			name = "(no package clause)"
+		}
+		if (!seen[name]) {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	if (len(names) == 0) {
+		return "no packages"
+	}
+	return strings.Join(names, ", ")
+}
+
+/**
+ * translateDriverOutput renders driver diagnostics in Gecko terms:
+ * GKOS/GKARCH instead of the backing GOOS/GOARCH spelling, no raw
+ * driver prefix, and no runtime symbol for a missing func main.
+ */
+func translateDriverOutput(output: string, ctx: frontend.DiagContext): string {
+	var translated: string = frontend.TranslateDiagnostics(output, ctx)
+	var lines: []string = strings.Split(translated, "\n")
+	var i: int
+	for (i = 0; i < len(lines); i++) {
+		var line: string = lines[i]
+		if (strings.Contains(line, "unsupported GOOS/GOARCH pair")) {
+			var pair: string = ""
+			var fields: []string = strings.Fields(line)
+			var field: string
+			for (field of fields) {
+				if (strings.Contains(field, "/")) {
+					pair = field
+				}
+			}
+			lines[i] = `unsupported GKOS/GKARCH pair ${quote(pair)}: use a supported target such as linux/amd64, darwin/arm64 or windows/amd64 (set GKOS/GKARCH or -os/-arch)`
+			continue
+		}
+		if (strings.Contains(line, "main_main") || strings.Contains(line, "function main is undeclared")) {
+			lines[i] = "package main has no func main: add 'func main() { ... }' to the main package"
+			continue
+		}
+		line = strings.TrimPrefix(line, "go: ")
+		line = strings.ReplaceAll(line, "build constraints exclude all Go files", "build constraints exclude all Gecko files for this GKOS/GKARCH target")
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n")
+}
+
+// driverError turns a failed driver run into the error the user sees.
+func driverError(output: string, ctx: frontend.DiagContext): error {
+	var translated: string = translateDriverOutput(output, ctx)
+	if (strings.TrimSpace(translated) == "") {
+		return error(`build failed`)
+	}
+	return error(translated)
 }
 
 /**
@@ -375,6 +623,23 @@ func loadProject(): (_gkret0: *ProjectLoad, _gkret1: error) {
 	configPath, cfg, err = project.FindConfig(cwd)
 	if (err != null) {
 		return null, err
+	}
+	/**
+	 * The declared main entry must exist, always: building whatever
+	 * package main happens to sit at the root while "main" points at a
+	 * missing file silently compiles the wrong program.
+	 */
+	var mainPath: string = filepath.Join(filepath.Dir(configPath), filepath.FromSlash(cfg.Main))
+	var mainInfo: os.FileInfo
+	mainInfo, err = os.Stat(mainPath)
+	if (err != null) {
+		if (errors.Is(err, os.ErrNotExist)) {
+			return null, error(`"main" in ${configPath} points at ${quote(cfg.Main)}, which does not exist: create the file or fix "main" in gecko.json`)
+		}
+		return null, error(`cannot read "main" entry ${quote(cfg.Main)} declared in ${configPath}`, err)
+	}
+	if (mainInfo.IsDir() || !strings.HasSuffix(cfg.Main, project.SourceExtension)) {
+		return null, error(`"main" in ${configPath} must be a ${project.SourceExtension} file, got ${quote(cfg.Main)}`)
 	}
 	var sourceRoot: string = project.SourceRootAbs(configPath, cfg)
 	/**
@@ -1096,4 +1361,4 @@ func importedPackageFiles(resolved: string, modulePath: string, load: *ProjectLo
 	return null
 }
 
-export { Build, Env, Fmt, New, Version }
+export { Build, Env, ErrHelp, ExitError, Fmt, New, Version }

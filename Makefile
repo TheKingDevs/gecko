@@ -401,6 +401,36 @@ smoke: build
 		rm -rf "$$tmpdir"; \
 		exit $$status
 
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking CLI and gpm usage regressions...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gecko-usage-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/proj" "$$tmpdir/mylib"; \
+		printf 'package mylib\n\nfunc Hello() string { return "sibling-ok" }\n' > "$$tmpdir/mylib/mylib.gk"; \
+		(cd "$$tmpdir/proj" && \
+			"$(abspath $(GPM))" init -y >/dev/null && \
+			test -f main.gk && \
+			"$(abspath $(GPM))" list | grep -q 'no packages installed' && \
+			"$(abspath $(GPM))" add mylib=../mylib >/dev/null && \
+			rm -rf .gecko && \
+			"$(abspath $(GPM))" install >/dev/null && \
+			"$(abspath $(GPM))" verify >/dev/null && \
+			python3 -c 'import json; p="gecko.json"; d=json.load(open(p)); d["scripts"]={"fail":"exit 7","echoargs":"printf \"%s\\n\" \"$$@\""}; json.dump(d,open(p,"w"))' && \
+			"$(abspath $(GPM))" run echoargs -- a -h | grep -qx 'a' && \
+			"$(abspath $(GPM))" run fail; test $$? -eq 7 && \
+			"$(abspath $(GPM))" add 'mylib=' 2>/dev/null; test $$? -eq 2 && \
+			printf 'keep\n' > .gecko/keep && \
+			"$(abspath $(GPM))" clean --bogus 2>/dev/null; test $$? -eq 2 && \
+			test -f .gecko/keep && \
+			printf 'not gecko at all {{{\n' > bad.gk && \
+			! "$(abspath $(GECKO))" fmt bad.gk >/dev/null 2>&1 && \
+			! "$(abspath $(GECKO))" fmt -w bad.gk >/dev/null 2>&1 && \
+			grep -qx 'not gecko at all {{{' bad.gk && rm bad.gk && \
+			printf 'package main\n\nimport os from "os"\n\nfunc main(): void {\n\tprintln(os.Args[1])\n\tos.Exit(7)\n}\n' > main.gk && \
+			"$(abspath $(GECKO))" run -- hello; test $$? -eq 7 && \
+			test "$$(GKOS=windows "$(abspath $(GECKO))" env | grep -c '^GKOS=')" = 1); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+
 # Install the whole distribution under ~/.local: bin/gecko finds its
 # toolchain in ../libexec relative to itself, so copying only the two
 # binaries would install a CLI that cannot build anything.

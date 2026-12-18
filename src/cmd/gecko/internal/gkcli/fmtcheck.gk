@@ -1,0 +1,382 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * Source validation for 'gecko fmt'. The frontend parser is deliberately
+ * tolerant of raw top-level text (it formats the inherited compatible
+ * subset), so fmt validates the file shape itself before formatting:
+ * text, a package clause first, and only declarations at the top level.
+ * Without this, garbage, binary or empty files formatted "successfully"
+ * and -w wrote them back.
+ */
+package build
+
+import strings from "strings"
+import utf8 from "unicode/utf8"
+
+interface FmtToken {
+	text: string
+	kind: string
+	line: int
+}
+
+/**
+ * validateFmtSource rejects data that is not Gecko source text: invalid
+ * UTF-8 or control bytes, a missing or misplaced package clause, and
+ * top-level text that does not start a declaration.
+ */
+func validateFmtSource(data: []byte, path: string): error {
+	if (!utf8.Valid(data)) {
+		return error(`${path}: not valid UTF-8 text; 'gecko fmt' only formats Gecko source files`)
+	}
+	var line: int = 1
+	var i: int = 0
+	for (i = 0; i < len(data); i++) {
+		var b: byte = data[i]
+		if (b == '\n') {
+			line++
+			continue
+		}
+		if ((b < 0x20 && b != '\t' && b != '\r' && b != '\f') || b == 0x7f) {
+			return error(`${path}:${line}: control byte in source; 'gecko fmt' only formats Gecko source text`)
+		}
+	}
+	var tokens: []FmtToken
+	var err: error
+	tokens, err = tokenizeFmtSource(data, path)
+	if (err != null) {
+		return err
+	}
+	return checkFmtDeclarations(tokens, path)
+}
+
+func isFmtIdentStart(b: byte): bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b >= 0x80
+}
+
+func isFmtIdentPart(b: byte): bool {
+	return isFmtIdentStart(b) || b >= '0' && b <= '9'
+}
+
+/**
+ * tokenizeFmtSource splits source into the tokens the declaration check
+ * needs: identifiers, numbers, strings, punctuation, comments and
+ * newlines. String and comment contents never produce tokens.
+ */
+func tokenizeFmtSource(data: []byte, path: string): (_gkret0: []FmtToken, _gkret1: error) {
+	var tokens: []FmtToken = []FmtToken{}
+	var line: int = 1
+	var i: int = 0
+	// A byte order mark and a shebang line are not declarations.
+	if (len(data) >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf) {
+		i = 3
+	}
+	if (i+1 < len(data) && data[i] == '#' && data[i+1] == '!') {
+		for (i < len(data) && data[i] != '\n') {
+			i++
+		}
+	}
+	for (i < len(data)) {
+		var b: byte = data[i]
+		if (b == '\n') {
+			tokens = append(tokens, FmtToken{text: "\n", kind: "newline", line: line})
+			line++
+			i++
+			continue
+		}
+		if (b == ' ' || b == '\t' || b == '\r' || b == '\f') {
+			i++
+			continue
+		}
+		if (b == '/' && i+1 < len(data) && data[i+1] == '/') {
+			var start: int = i
+			for (i < len(data) && data[i] != '\n') {
+				i++
+			}
+			tokens = append(tokens, FmtToken{text: string(data[start:i]), kind: "comment", line: line})
+			continue
+		}
+		if (b == '/' && i+1 < len(data) && data[i+1] == '*') {
+			var startLine: int = line
+			i = i + 2
+			var closed: bool = false
+			for (i < len(data)) {
+				if (data[i] == '\n') {
+					line++
+				}
+				if (data[i] == '*' && i+1 < len(data) && data[i+1] == '/') {
+					i = i + 2
+					closed = true
+					break
+				}
+				i++
+			}
+			if (!closed) {
+				return null, error(`${path}:${startLine}: unterminated block comment`)
+			}
+			tokens = append(tokens, FmtToken{text: "/* */", kind: "comment", line: startLine})
+			continue
+		}
+		if (b == '"' || b == '\'' || b == '`') {
+			var startLine: int = line
+			var quoteByte: byte = b
+			i++
+			var closed: bool = false
+			for (i < len(data)) {
+				var c: byte = data[i]
+				if (c == '\\' && quoteByte != '`') {
+					i = i + 2
+					continue
+				}
+				if (c == '\n') {
+					if (quoteByte != '`') {
+						break
+					}
+					line++
+				}
+				i++
+				if (c == quoteByte) {
+					closed = true
+					break
+				}
+			}
+			if (!closed) {
+				return null, error(`${path}:${startLine}: unterminated string literal`)
+			}
+			tokens = append(tokens, FmtToken{text: "string", kind: "string", line: startLine})
+			continue
+		}
+		if (isFmtIdentStart(b)) {
+			var start: int = i
+			for (i < len(data) && isFmtIdentPart(data[i])) {
+				i++
+			}
+			tokens = append(tokens, FmtToken{text: string(data[start:i]), kind: "ident", line: line})
+			continue
+		}
+		if (b >= '0' && b <= '9') {
+			var start: int = i
+			for (i < len(data) && (isFmtIdentPart(data[i]) || data[i] == '.')) {
+				i++
+			}
+			tokens = append(tokens, FmtToken{text: string(data[start:i]), kind: "number", line: line})
+			continue
+		}
+		var rest: string = string(data[i:])
+		var punct: string = rest[:1]
+		var op: string
+		for (op of []string{"...", "?.", "??", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "=>", "->", "<<", ">>", ":="}) {
+			if (strings.HasPrefix(rest, op)) {
+				punct = op
+				break
+			}
+		}
+		tokens = append(tokens, FmtToken{text: punct, kind: "punct", line: line})
+		i = i + len(punct)
+	}
+	return tokens, null
+}
+
+func isFmtDeclKeyword(text: string): bool {
+	switch (text) {
+	case "package", "import", "func", "export", "interface", "class", "var", "const", "type": {
+		return true
+	}
+	}
+	return false
+}
+
+// isFmtContinuation reports whether a token continues the declaration
+// before it, so a newline next to it does not end the declaration.
+func isFmtContinuation(tok: FmtToken): bool {
+	if (tok.kind == "ident") {
+		switch (tok.text) {
+		case "from", "extends", "implements", "in", "of", "is", "as": {
+			return true
+		}
+		}
+		return false
+	}
+	if (tok.kind != "punct") {
+		return false
+	}
+	switch (tok.text) {
+	case ".", "?.", ",", "?", ":", "=", ":=", "+", "-", "*", "/", "%",
+		"==", "!=", "<", ">", "<=", ">=", "&&", "||", "??", "&", "|", "^",
+		"<<", ">>", "=>", "->", "(", "[", "{", "!": {
+		return true
+	}
+	}
+	return false
+}
+
+// nextFmtSignificant returns the index of the next token that is not a
+// comment or newline, or -1 at the end of the file.
+func nextFmtSignificant(tokens: []FmtToken, from: int): int {
+	var i: int = from
+	for (i < len(tokens)) {
+		if (tokens[i].kind != "comment" && tokens[i].kind != "newline") {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+/**
+ * checkFmtDeclarations walks the top level of the file: the package
+ * clause first, then one declaration after another. A declaration ends
+ * at its closing brace, at a semicolon, or (for import/var/const/type)
+ * at a newline that is not a continuation. Anything else at the top
+ * level is reported instead of being formatted as if it were code.
+ */
+func checkFmtDeclarations(tokens: []FmtToken, path: string): error {
+	var seenPackage: bool = false
+	var expectingDecl: bool = true
+	var declKind: string = ""
+	var braceDepth: int = 0
+	var parenDepth: int = 0
+	var bracketDepth: int = 0
+	var braceOpened: bool = false
+	var prev: FmtToken
+	var hasPrev: bool = false
+	var i: int = 0
+	for (i = 0; i < len(tokens); i++) {
+		var tok: FmtToken = tokens[i]
+		if (tok.kind == "comment") {
+			continue
+		}
+		if (tok.kind == "punct" && (tok.text == "@" || tok.text == "#")) {
+			return error(`${path}:${tok.line}: unexpected ${quote(tok.text)}; this is not Gecko source`)
+		}
+		if (expectingDecl) {
+			if (tok.kind == "newline" || tok.text == ";") {
+				continue
+			}
+			if (tok.kind != "ident" || !isFmtDeclKeyword(tok.text)) {
+				if (!seenPackage) {
+					return error(`${path}:${tok.line}: expected 'package <name>' at the start of the file, found ${quote(tok.text)}`)
+				}
+				return error(`${path}:${tok.line}: expected a declaration (func, var, const, type, interface, class, import or export), found ${quote(tok.text)}`)
+			}
+			if (tok.text == "package") {
+				if (seenPackage) {
+					return error(`${path}:${tok.line}: unexpected 'package'; a file has one package clause, at the top`)
+				}
+				var nameIdx: int = nextFmtSignificant(tokens, i+1)
+				if (nameIdx < 0 || tokens[nameIdx].kind != "ident" || isFmtDeclKeyword(tokens[nameIdx].text)) {
+					return error(`${path}:${tok.line}: expected a package name after 'package', as in 'package main'`)
+				}
+				// Only a comment or semicolon may follow the name on
+				// its line.
+				var j: int = nameIdx + 1
+				for (j < len(tokens) && tokens[j].kind != "newline") {
+					if (tokens[j].text == ";") {
+						j++
+						break
+					}
+					if (tokens[j].kind != "comment") {
+						return error(`${path}:${tokens[j].line}: unexpected ${quote(tokens[j].text)} after the package clause`)
+					}
+					j++
+				}
+				seenPackage = true
+				i = j - 1
+				prev = tokens[nameIdx]
+				hasPrev = true
+				continue
+			}
+			if (!seenPackage) {
+				return error(`${path}:${tok.line}: expected 'package <name>' at the start of the file, found ${quote(tok.text)}`)
+			}
+			declKind = tok.text
+			if (declKind == "export") {
+				var nextIdx: int = nextFmtSignificant(tokens, i+1)
+				if (nextIdx >= 0 && tokens[nextIdx].kind == "ident") {
+					switch (tokens[nextIdx].text) {
+					case "var", "const", "type", "import": {
+						declKind = tokens[nextIdx].text
+					}
+					}
+				}
+			}
+			expectingDecl = false
+			braceOpened = false
+			prev = tok
+			hasPrev = true
+			continue
+		}
+		if (tok.kind == "newline") {
+			if (braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 && hasPrev && !isFmtContinuation(prev)) {
+				switch (declKind) {
+				case "import", "var", "const", "type": {
+					var nextIdx: int = nextFmtSignificant(tokens, i+1)
+					if (nextIdx < 0 || !isFmtContinuation(tokens[nextIdx])) {
+						expectingDecl = true
+					}
+				}
+				}
+			}
+			continue
+		}
+		switch (tok.text) {
+		case "{": {
+			if (braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 && declKind != "import") {
+				braceOpened = true
+			}
+			braceDepth++
+		}
+		case "}": {
+			braceDepth--
+			if (braceDepth < 0) {
+				return error(`${path}:${tok.line}: unexpected '}'`)
+			}
+			if (braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 && braceOpened) {
+				var nextIdx: int = nextFmtSignificant(tokens, i+1)
+				if (nextIdx < 0 || tokens[nextIdx].line != tok.line || !isFmtContinuation(tokens[nextIdx])) {
+					// A continuation on the next line (a selector or
+					// operator) still belongs to this declaration.
+					if (nextIdx < 0 || !isFmtContinuation(tokens[nextIdx])) {
+						expectingDecl = true
+						braceOpened = false
+					}
+				}
+			}
+		}
+		case "(": {
+			parenDepth++
+		}
+		case ")": {
+			parenDepth--
+			if (parenDepth < 0) {
+				return error(`${path}:${tok.line}: unexpected ')'`)
+			}
+		}
+		case "[": {
+			bracketDepth++
+		}
+		case "]": {
+			bracketDepth--
+			if (bracketDepth < 0) {
+				return error(`${path}:${tok.line}: unexpected ']'`)
+			}
+		}
+		case ";": {
+			if (braceDepth == 0 && parenDepth == 0 && bracketDepth == 0) {
+				expectingDecl = true
+				braceOpened = false
+			}
+		}
+		}
+		prev = tok
+		hasPrev = true
+	}
+	if (!seenPackage) {
+		return error(`${path}:1: expected 'package <name>' at the start of the file; the file is empty or only comments`)
+	}
+	if (braceDepth != 0 || parenDepth != 0 || bracketDepth != 0) {
+		return error(`${path}: unbalanced delimiters; a declaration is not closed`)
+	}
+	return null
+}

@@ -1,0 +1,80 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * Flag parsing shared by every gecko command: one error, printed once
+ * by the caller, and flags only before the first path.
+ */
+package build
+
+import flag from "flag"
+import io from "io"
+import strings from "strings"
+
+/**
+ * ErrHelp is returned when a command is asked for help (-h, -help or
+ * --help); the composition root prints that command's help and exits 0.
+ */
+var ErrHelp: error = error("help requested")
+
+/**
+ * parseFlags parses args with flags, where valueFlags names the flags
+ * that consume the following argument. The flag package's own output
+ * is discarded so its error is reported exactly once, by the caller.
+ * A flag after the first path is an error naming the flag instead of
+ * being treated as a path; '--' ends flag parsing, so a path may
+ * still start with a dash after it.
+ */
+func parseFlags(flags: *flag.FlagSet, args: []string, valueFlags: map[string]bool): error {
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	var seenPath: bool = false
+	var i: int = 0
+	for (i = 0; i < len(args); i++) {
+		var arg: string = args[i]
+		if (arg == "--") {
+			break
+		}
+		if (len(arg) < 2 || arg[0] != '-') {
+			seenPath = true
+			continue
+		}
+		var name: string = strings.TrimLeft(arg, "-")
+		var hasValue: bool = false
+		var eq: int = strings.Index(name, "=")
+		if (eq >= 0) {
+			hasValue = true
+			name = name[:eq]
+		}
+		if (name == "h" || name == "help") {
+			if (seenPath) {
+				return error(`${flags.Name()}: flag ${arg} must come before paths; move it before the first path, or run 'gecko ${flags.Name()} --help'`)
+			}
+			continue
+		}
+		var takesValue: bool
+		var known: bool
+		if (takesValue, known = valueFlags[name]; !known) {
+			// A boolean flag is registered with takesValue false, so
+			// presence in the map is what marks a flag as known.
+			return error(`flag provided but not defined: -${name}; run 'gecko ${flags.Name()} --help'`)
+		}
+		if (seenPath) {
+			return error(`${flags.Name()}: flag ${arg} must come before paths; move it before the first path`)
+		}
+		if (takesValue && !hasValue) {
+			// The next argument is this flag's value, even when it
+			// starts with a dash; flag.Parse reports a missing one.
+			i++
+		}
+	}
+	var err: error
+	if (err = flags.Parse(args); err != null) {
+		if (err == flag.ErrHelp) {
+			return ErrHelp
+		}
+		return error(`${err.Error()}; run 'gecko ${flags.Name()} --help'`)
+	}
+	return null
+}
