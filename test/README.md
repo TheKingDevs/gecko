@@ -8,5 +8,5 @@ toolchain tree. They are not part of `make test` and there is no
 The supported validation entry points for this repository are listed in
 `doc/gecko-toolchain.md` (gates table) and in `CONTRIBUTING.md`. New
 language behavior is covered by the examples suite in
-`src/gecko/examples/` (`check.sh`) and by package tests next to the code
+`examples/` (`check.sh`) and by package tests next to the code
 they exercise.

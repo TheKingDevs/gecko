@@ -46,7 +46,7 @@ accept `module`, `module@version` and `module@latest`. Dependencies are locked i
 Run `make test` before submitting a change and `make build-cross` when the
 change affects portability. Toolchain/stdlib changes should also pass
 `make dist`, `make check-direct`, `make security-check`, `make env-check`,
-`src/gecko/examples/check.sh` and `src/gecko/scripts/migrate-check.sh all`
+`examples/check.sh` and `src/gecko/scripts/migrate-check.sh all`
 (see the gates table in `doc/gecko-toolchain.md`). End users never need Go
 installed; Go is used only by the internal bootstrap/packaging step.
 

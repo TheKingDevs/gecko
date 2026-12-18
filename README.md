@@ -19,7 +19,7 @@ instalar e sem Go na máquina de quem compila ou de quem executa.
   a partir de qualquer máquina com a distribuição instalada.
 
 [English version](README-EN.md) ·
-[Exemplos](src/gecko/examples) ·
+[Exemplos](examples) ·
 [Diagramas](diagrams) ·
 [Arquitetura](doc/gecko-toolchain.md) ·
 [Sintaxe](doc/gecko-syntax.md) ·
@@ -121,9 +121,9 @@ faixa do Go nas fixtures do CI. Rode você mesmo: `python3 bench/perf.py`.
 
 ## Exemplos
 
-[`src/gecko/examples`](src/gecko/examples) — cada exemplo existe em
-[`common/`](src/gecko/examples/common) (inferido) e
-[`typed/`](src/gecko/examples/typed) (explícito), com saída esperada em
+[`examples`](examples) — cada exemplo existe em
+[`common/`](examples/common) (inferido) e
+[`typed/`](examples/typed) (explícito), com saída esperada em
 `expected/` e a suíte inteira validada por `check.sh`:
 
 - **Linguagem:** classes, herança, interfaces, generics, closures,

@@ -8,7 +8,7 @@ description: "MUST use for every Gecko task: creating, editing, reviewing, runni
 Skill version 1.5.0 (2026-12-12). Language facts are verified against
 `doc/gecko-syntax.md`, `doc/next/2-language.md`,
 `src/cmd/gecko/internal/gkfrontend/frontend.gk`,
-`src/gecko/examples/*.gk` and `src/gecko/examples/check.sh`; CLI facts against
+`examples/*.gk` and `examples/check.sh`; CLI facts against
 `src/cmd/gecko/gkmain/main.gk`, `src/cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
 v1.0.0 (`examples: ok`).
 

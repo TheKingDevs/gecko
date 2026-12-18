@@ -21,7 +21,7 @@ machine of whoever builds or runs it.
   targets, from any machine with the distribution installed.
 
 [Versão em português](README.md) ·
-[Examples](src/gecko/examples) ·
+[Examples](examples) ·
 [Diagrams](diagrams) ·
 [Architecture](doc/gecko-toolchain.md) ·
 [Syntax](doc/gecko-syntax.md) ·
@@ -122,9 +122,9 @@ on the CI fixtures. Run it yourself: `python3 bench/perf.py`.
 
 ## Examples
 
-[`src/gecko/examples`](src/gecko/examples) — every example exists in
-[`common/`](src/gecko/examples/common) (inferred) and
-[`typed/`](src/gecko/examples/typed) (explicit), with expected output in
+[`examples`](examples) — every example exists in
+[`common/`](examples/common) (inferred) and
+[`typed/`](examples/typed) (explicit), with expected output in
 `expected/` and the whole suite validated by `check.sh`:
 
 - **Language:** classes, inheritance, interfaces, generics, closures,

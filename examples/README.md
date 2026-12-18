@@ -65,8 +65,8 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `collections.gk` | slices, arrays, mapas, `make`, `append`, `copy`, `delete`, `len`, `cap`, `range`, `sort` |
 | `strings.gk` | strings, raw strings, runas, concatenação, `strings`, `strconv` |
 | `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
-| `interfaces.gk` † | `interface` com campos `:`, receivers com `:` (obrigatório), métodos com resultado, ponteiros, `Stringer`, `export Point` (campos inclusos) e `export` de método |
-| `native_interface.gk` † | `interface` nativa, tipos `String`/`Number`, `export User` (campos inclusos) |
+| `interfaces.gk` † | `interface` com campos `:`, receivers com `:` (obrigatório), métodos com resultado, ponteiros, `Stringer`, `export { Point, String }` em bloco (campos inclusos) |
+| `native_interface.gk` † | `interface` nativa, tipos `String`/`Number`, `export { User }` em bloco (campos inclusos) |
 | `classes.gk` | `class`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método inferido, campos inferidos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, herança de campos e métodos, com GkDoc `@param` no construtor de `typed/` |
 | `generics.gk` † | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
@@ -78,7 +78,7 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
-| `visibility.gk` | privado por padrão, `export name` e `export { ... }` com múltiplos nomes |
+| `visibility.gk` | privado por padrão, `export { ... }` em bloco e declarações nascendo exportando (`export const`) |
 | `keywords.gk` | nomes comuns reutilizáveis (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
 | `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
@@ -135,7 +135,7 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid_interface_name.gk` | interface com nome não PascalCase |
 | `invalid_parent_class_name.gk` | pai de `extends` com nome não PascalCase |
 | `invalid_export.gk` | lista de `export` vazia |
-| `invalid_export_interface_field.gk` | campo de interface exportado diretamente (use `export User`) |
+| `invalid_export_interface_field.gk` | campo de interface exportado diretamente (use `export { User }`) |
 | `invalid_func_literal.gk` | condição sem parênteses dentro de literal de função |
 | `invalid_method.gk` | condição sem parênteses dentro de método de classe |
 | `invalid_range_short_decl.gk` | `:=` no cabeçalho de `range` |

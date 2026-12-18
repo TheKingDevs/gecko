@@ -522,18 +522,18 @@ examples=(
 for spec in "${examples[@]}"; do
 	name="${spec%%:*}"
 	expected="${spec#*:}"
-	project="$root/src/gecko/examples/$name"
+	project="$root/examples/$name"
 	if [[ "$name" == "alias-only" ]]; then
 		tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-direct-alias-only.XXXXXX")"
 		cleanup_temps+=("$tmp")
 		mkdir -p "$tmp/project/lib"
 		cp -R "$project/." "$tmp/project/"
-		cp "$root/src/gecko/examples/lib/greet.gk" "$tmp/project/lib/greet.gk"
+		cp "$root/examples/lib/greet.gk" "$tmp/project/lib/greet.gk"
 		project="$tmp/project"
 	fi
 	printf '=== examples/%s/\n' "$name"
 	if ! run_direct "$project" \
-		"$root/src/gecko/examples/expected/$expected"; then
+		"$root/examples/expected/$expected"; then
 		fail=1
 	fi
 done
@@ -542,7 +542,7 @@ done
 # real name, proving alias precedence is not a general import rewrite.
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-direct-alias-control.XXXXXX")"
 cleanup_temps+=("$tmp")
-cp -R "$root/src/gecko/examples/alias-collision/." "$tmp/project/"
+cp -R "$root/examples/alias-collision/." "$tmp/project/"
 python3 - "$tmp/project/gecko.json" <<'PY'
 import json
 import sys
@@ -556,16 +556,16 @@ with open(path, "w", encoding="utf-8") as out:
 PY
 printf '=== alias control (no alias)\n'
 if ! run_direct "$tmp/project" \
-	"$root/src/gecko/examples/expected/alias_collision_plain.txt"; then
+	"$root/examples/expected/alias_collision_plain.txt"; then
 	fail=1
 fi
 
 # Named imports must also resolve in type positions, not only expressions.
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-direct-named-types.XXXXXX")"
 cleanup_temps+=("$tmp")
-cp -R "$root/src/gecko/examples/source-imports/." "$tmp/project/"
+cp -R "$root/examples/source-imports/." "$tmp/project/"
 mkdir -p "$tmp/project/lib"
-cp "$root/src/gecko/examples/lib/greet.gk" "$tmp/project/lib/greet.gk"
+cp "$root/examples/lib/greet.gk" "$tmp/project/lib/greet.gk"
 cp "$tmp/project/dep_main.gk" "$tmp/project/src/cmd/app/main.gk"
 python3 - "$tmp/project/gecko.json" <<'PY'
 import json
@@ -579,7 +579,7 @@ with open(path, "w", encoding="utf-8") as out:
 PY
 printf '=== named import types\n'
 if ! run_direct "$tmp/project" \
-	"$root/src/gecko/examples/expected/source_imports_dep.txt"; then
+	"$root/examples/expected/source_imports_dep.txt"; then
 	fail=1
 fi
 
@@ -593,7 +593,7 @@ fi
 printf '=== -os/-arch override\n'
 if ! run_direct -build-only \
 	-os linux -arch arm64 -o "$tmp/cross.bin" \
-	"$root/src/gecko/examples/source-imports" || [[ ! -s "$tmp/cross.bin" ]]; then
+	"$root/examples/source-imports" || [[ ! -s "$tmp/cross.bin" ]]; then
 	fail=1
 fi
 

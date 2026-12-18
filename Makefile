@@ -145,7 +145,7 @@ smoke: build
 		exit 1; \
 	fi
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Running the example suite...$(RESET)"
-	@src/gecko/examples/check.sh
+	@examples/check.sh
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy manifest sections...$(RESET)"
 	@test "$$($(GPM) version)" = "gpm v1.0.0 (linux/amd64)" || $$($(GPM) version) | grep -q "^gpm v1.0.0 ("
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-version-smoke-$$$$"; \

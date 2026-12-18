@@ -56,7 +56,7 @@
 - `make dist` → self-contained distribution in `dist/gecko`. Verify it with
   a PATH that has no `go` before claiming users do not need Go.
 - `make test` = `build` + `smoke`. `make security-check` runs the security
-  regressions. `src/gecko/examples/check.sh` runs every example and compares output.
+  regressions. `examples/check.sh` runs every example and compares output.
 - `bin/`, `dist/`, `pkg/`, `.gecko/` and `.bootstrap/` are gitignored
   artifacts — rebuild instead of debugging stale binaries.
 - `src/all.bash` / `src/run.bash` are the Go-derived toolchain harness and

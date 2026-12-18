@@ -119,11 +119,12 @@ All custom Gecko project code lives under `src/`:
 | `src/gecko/compiler/overlay` | compiler frontend source, mirroring GOROOT paths |
 | `src/gecko/compiler/migrated-std.txt` | stdlib packages shipped as native Gecko |
 | `src/gecko/scripts` | build, distribution and check scripts |
-| `src/gecko/examples` | examples, exercised by `examples/check.sh` |
+| `examples` | examples, exercised by `examples/check.sh` |
 
 Note: the rest of `src/cmd/gecko/` is the inherited driver tree, not the
 Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
-`compiler/`, `scripts/` and `examples/`.
+`compiler/` and `scripts/`. The examples live at the repo root, in
+`examples/`.
 
 ## Gates
 
@@ -136,7 +137,7 @@ Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 | `make test-check` | `gecko test` fixtures (pass/fail/throw/filter/timeout) |
 | `make std-test` | inherited std `*_test.gk` subset through the distribution |
 | `make env-check` | every `GK*` variable against the distribution |
-| `src/gecko/examples/check.sh` | every example builds and prints the expected output |
+| `examples/check.sh` | every example builds and prints the expected output |
 | `src/gecko/scripts/migrate-check.sh all` | every migrated package case |
 
 ## Bootstrap boundary
