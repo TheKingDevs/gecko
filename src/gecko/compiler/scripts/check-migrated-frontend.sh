@@ -6,7 +6,8 @@
 # The migrated syntax package is the language core moving out of the
 # overlay in slices: scanner, tokens and the while loop first, then
 # typed declarations, parenthesized headers and ES imports, then
-# null-safety lowering, then templates and print/error/throw.
+# null-safety lowering, then templates and print/error/throw, then
+# try/catch/finally with its control-flow frame.
 # This gate
 # builds a compile tool whose syntax package is the migrated one and
 # runs both compilers over the same programs:
@@ -565,6 +566,278 @@ func main() {
 	}
 }
 EOF
+cat > "$fixtures/try-catch-blank.gk" <<'EOF'
+package main
+
+var total: int
+
+func main() {
+	try {
+		throw "zero"
+	} catch (_) {
+		total++
+	} finally {
+		total++
+	}
+	try {
+		total++
+	} finally {
+		total++
+	}
+}
+EOF
+cat > "$fixtures/try-return.gk" <<'EOF'
+package main
+
+func fromTry(): int {
+	try {
+		return 1
+	} finally {
+		println("try finally")
+	}
+}
+
+func fromCatch(): int {
+	try {
+		throw "boom"
+	} catch (e) {
+		println(e)
+		return 2
+	} finally {
+		println("catch finally")
+	}
+}
+
+func fromFinally(): int {
+	try {
+		throw "boom"
+	} finally {
+		return 3
+	}
+}
+
+func pair(): (int, string) {
+	try {
+		return 7, "seven"
+	} finally {
+		println("pair finally")
+	}
+}
+
+func named(): (out: int) {
+	try {
+		throw "boom"
+	} catch (e) {
+		out = 4
+		return
+	} finally {
+		println("named finally")
+	}
+}
+
+func trace(n: int): void {
+	try {
+		if (n == 0) {
+			return
+		}
+		println(n)
+	} finally {
+		println("trace finally")
+	}
+}
+
+var literal = func(): int {
+	try {
+		return 5
+	} finally {
+		println("literal finally")
+	}
+}
+
+func main() {
+	var n, s = pair()
+	println(fromTry(), fromCatch(), fromFinally(), n, s, named(), literal())
+	trace(0)
+}
+EOF
+cat > "$fixtures/try-loop.gk" <<'EOF'
+package main
+
+var total: int
+
+func main() {
+	var i: int = 0
+	for (i = 0; i < 5; i++) {
+		try {
+			if (i == 1) {
+				continue
+			}
+			if (i == 3) {
+				break
+			}
+			total += i
+		} catch (e) {
+			println(e)
+		} finally {
+			total++
+		}
+	}
+outer:
+	for (i = 0; i < 3; i++) {
+		var j: int = 0
+		for (j = 0; j < 3; j++) {
+			try {
+				if (j == 1) {
+					break outer
+				}
+				total += j
+			} finally {
+				total++
+			}
+		}
+	}
+	switch (2) {
+	case 2: {
+		try {
+			total++
+			break
+		} finally {
+			total++
+		}
+		total += 100
+	}
+	default {
+		total += 100
+	}
+	}
+	try {
+		switch (1) {
+		case 1: {
+			total++
+			fallthrough
+		}
+		case 2: {
+			total++
+		}
+		default {
+			total += 100
+		}
+		}
+	} finally {
+		total++
+	}
+}
+EOF
+cat > "$fixtures/try-nested.gk" <<'EOF'
+package main
+
+func nested(): string {
+	try {
+		try {
+			throw "inner"
+		} catch (e) {
+			if (e != null) {
+				throw `again: ${e}`
+			}
+			return "unreachable"
+		} finally {
+			println("inner finally")
+		}
+	} catch (e) {
+		println(e)
+		return "outer-catch"
+	} finally {
+		println("outer finally")
+	}
+}
+
+var total: int
+
+func main() {
+	println(nested())
+	try {
+		try {
+			println("inner")
+		} finally {
+			if (total == 0) {
+				throw "from-finally"
+			}
+		}
+	} catch (e) {
+		println(e)
+	}
+}
+EOF
+cat > "$fixtures/try-goto.gk" <<'EOF'
+package main
+
+var total: int
+
+func main() {
+	try {
+		goto inside
+		total += 100
+	inside:
+		total++
+	} finally {
+		total++
+	}
+	try {
+		goto done
+	} finally {
+		total++
+	}
+	total += 100
+done:
+	total++
+}
+EOF
+cat > "$fixtures/try-goto-cross.gk" <<'EOF'
+package main
+
+func main() {
+	try {
+		goto done
+	} catch (e) {
+		println(e)
+	done:
+		println("done")
+	}
+}
+EOF
+cat > "$fixtures/try-fallthrough.gk" <<'EOF'
+package main
+
+func main() {
+	switch (1) {
+	case 1: {
+		try {
+			fallthrough
+		} finally {
+			println("finally")
+		}
+	}
+	default {
+		println("default")
+	}
+	}
+}
+EOF
+cat > "$fixtures/try-void-return.gk" <<'EOF'
+package main
+
+func f(): void {
+	try {
+		return 1
+	} finally {
+		println("finally")
+	}
+}
+
+func main() {
+	f()
+}
+EOF
 cat > "$fixtures/template-empty.gk" <<'EOF'
 package main
 
@@ -806,12 +1079,17 @@ expect_parity template-first.gk
 expect_parity print.gk
 expect_parity error-throw.gk
 expect_parity template-spec.gk
+expect_parity try-catch.gk
+expect_parity try-catch-blank.gk
+expect_parity try-return.gk
+expect_parity try-loop.gk
+expect_parity try-nested.gk
+expect_parity try-goto.gk
 
 expect_pending untyped-param.gk 'untyped parameter is not yet supported by this compiler frontend'
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
 expect_pending export.gk 'export declarations are not yet supported by this compiler frontend'
 expect_pending bare-loop-var.gk 'undefined: i'
-expect_pending try-catch.gk 'try/catch is not yet supported by this compiler frontend'
 
 expect_invalid while-noparens.gk 'while requires parentheses'
 expect_invalid while-empty.gk 'while requires a condition'
@@ -834,6 +1112,9 @@ expect_invalid throw-print.gk 'throw print(...) is not supported'
 expect_invalid error-no-message.gk 'error(...) requires a message'
 expect_invalid error-cause-type.gk 'cause must be an error'
 expect_invalid default-colon.gk "'default:' is not Gecko syntax"
+expect_invalid try-goto-cross.gk 'goto done crosses a try clause boundary'
+expect_invalid try-fallthrough.gk 'fallthrough inside try is not supported'
+expect_invalid try-void-return.gk 'too many return values'
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2

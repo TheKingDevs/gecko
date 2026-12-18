@@ -52,6 +52,10 @@ interface Parser {
 	geckoFuncResult: boolean // parsing a function result list
 	geckoUseRuntime: boolean // Gecko null-safety helpers are needed
 	geckoUseFmt: boolean // Gecko templates/print calls need fmt
+	geckoTryStack: []*GeckoTryFrame // enclosing functions, for try control flow
+	geckoTryCounter: int // unique names for try lowering
+	geckoTerminatingTry: map[*BlockStmt]boolean
+	geckoGeneratedReturns: map[*ReturnStmt]boolean // try action returns, already assigned
 	top: boolean   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -124,6 +128,10 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.geckoFuncResult = false
 	p.geckoUseRuntime = false
 	p.geckoUseFmt = false
+	p.geckoTryStack = null
+	p.geckoTryCounter = 0
+	p.geckoTerminatingTry = null
+	p.geckoGeneratedReturns = null
 	p.base = file
 	p.first = null
 	p.errcnt = 0
@@ -1245,7 +1253,10 @@ func (p: *Parser) funcDeclOrNil(): *FuncDecl {
 		p.advance(_Lbrace, _Semi)
 	}
 	if (p.scanner.tok == _Lbrace) {
+		var frame = p.geckoPushTryFrame(f.Type)
 		f.Body = p.funcBody()
+		p.geckoPopTryFrame()
+		p.geckoFinishTryFrame(frame, f.Body)
 	}
 	return f
 }
@@ -1514,7 +1525,10 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 			var f = new(FuncLit)
 			f.expr.node.pos = pos
 			f.Type = ftyp
+			var frame = p.geckoPushTryFrame(ftyp)
 			f.Body = p.funcBody()
+			p.geckoPopTryFrame()
+			p.geckoFinishTryFrame(frame, f.Body)
 			p.xnest--
 			return f
 		}
@@ -3378,6 +3392,64 @@ func geckoClosure(pos: Pos, body: []Stmt): Expr {
 	lit.Type = ft
 	lit.Body = block
 	return geckoCallNode(pos, lit, null)
+}
+
+// geckoBlockNode builds a block statement at pos holding list.
+func geckoBlockNode(pos: Pos, list: []Stmt): *BlockStmt {
+	var block = new(BlockStmt)
+	block.stmt.node.pos = pos
+	block.List = list
+	block.Rbrace = pos
+	return block
+}
+
+/**
+ * geckoVoidClosure wraps statements in an immediately invoked func()
+ * with no results. It is the AST shape try/catch/finally lowering
+ * runs its clauses in, so defer/recover give finally and catch their
+ * every-exit-path meaning.
+ */
+func geckoVoidClosure(pos: Pos, body: []Stmt): Expr {
+	var ft = new(FuncType)
+	ft.expr.node.pos = pos
+	var lit = new(FuncLit)
+	lit.expr.node.pos = pos
+	lit.Type = ft
+	lit.Body = geckoBlockNode(pos, body)
+	return geckoCallNode(pos, lit, null)
+}
+
+func geckoBinaryNode(pos: Pos, op: Operator, x: Expr, y: Expr): Expr {
+	var o = new(Operation)
+	o.expr.node.pos = pos
+	o.Op = op
+	o.X = x
+	o.Y = y
+	return o
+}
+
+func geckoUnaryNode(pos: Pos, op: Operator, x: Expr): Expr {
+	var o = new(Operation)
+	o.expr.node.pos = pos
+	o.Op = op
+	o.X = x
+	return o
+}
+
+func geckoAssignNode(pos: Pos, lhs: Expr, rhs: Expr): *AssignStmt {
+	var s = new(AssignStmt)
+	s.simpleStmt.stmt.node.pos = pos
+	s.Lhs = lhs
+	s.Rhs = rhs
+	return s
+}
+
+func geckoDeferNode(pos: Pos, call: Expr): *CallStmt {
+	var s = new(CallStmt)
+	s.stmt.node.pos = pos
+	s.Tok = Defer
+	s.Call = call
+	return s
 }
 
 func geckoDefineV(pos: Pos, x: Expr): *AssignStmt {
@@ -6127,6 +6199,793 @@ func (p: *Parser) geckoThrowStmt(): Stmt {
 	return s
 }
 
+/**
+ * A GeckoTryFrame is one enclosing function (declaration or literal)
+ * whose body is being parsed. A return inside a try clause cannot
+ * return from the try closure directly: it assigns the function's
+ * named results, records an action and returns from the closure, and
+ * the statement after the try performs the real return once catch and
+ * finally have run. The frame owns the result fields so the transform
+ * can name them. Class methods, constructors and arrows have not
+ * moved to this frontend yet, so there is no constructor frame here;
+ * an unannotated result is not inferred here either (see
+ * geckoEnsureResults).
+ */
+interface GeckoTryFrame {
+	ft: *FuncType
+	known: boolean // results were annotated, even when void
+	named: boolean // every annotated result already had a name
+	id: int
+}
+
+func (p: *Parser) geckoPushTryFrame(ft: *FuncType): *GeckoTryFrame {
+	p.geckoTryCounter++
+	var frame = new(GeckoTryFrame)
+	frame.ft = ft
+	frame.id = p.geckoTryCounter
+	if (ft != null) {
+		// An annotated void result is an empty list; no annotation
+		// at all leaves the list null.
+		frame.known = ft.ResultList != null
+		frame.named = frame.known
+		var field: *Field
+		for (_, field = range ft.ResultList) {
+			if (field == null || field.Name == null || field.Name.Value == "_") {
+				frame.named = false
+			}
+		}
+	}
+	p.geckoTryStack = append(p.geckoTryStack, frame)
+	return frame
+}
+
+func (p: *Parser) geckoPopTryFrame() {
+	if (len(p.geckoTryStack) > 0) {
+		p.geckoTryStack = p.geckoTryStack[:len(p.geckoTryStack)-1]
+	}
+}
+
+func (p: *Parser) geckoCurrentTryFrame(): *GeckoTryFrame {
+	if (len(p.geckoTryStack) == 0) {
+		return null
+	}
+	return p.geckoTryStack[len(p.geckoTryStack)-1]
+}
+
+/**
+ * geckoEnsureResults names the frame's result fields and returns
+ * their names for a return inside try with the given value
+ * expressions. Arity mismatches are diagnosed here, in the same
+ * terms the compiler uses for a return outside try, instead of
+ * leaking the closure's void signature.
+ */
+func (f: *GeckoTryFrame) geckoEnsureResults(p: *Parser, exprs: []Expr, pos: Pos): []string {
+	if (!f.known) {
+		/**
+		 * No annotated result: a valueless return needs no names,
+		 * but a value would need the result type inferred from
+		 * the body, which this frontend does not do yet. Naming
+		 * an any result instead would silently change the
+		 * function's signature, so say so.
+		 */
+		if (len(exprs) > 0) {
+			p.errorAt(pos, "returning a value from try in a function without an annotated result is not yet supported by this compiler frontend")
+		}
+		return null
+	}
+	if (len(f.ft.ResultList) == 0) {
+		// Annotated void: a value returned from try must not be
+		// dropped in silence.
+		if (len(exprs) > 0) {
+			p.errorAt(pos, "too many return values")
+		}
+		return null
+	}
+	if (len(exprs) == 0) {
+		if (!f.named) {
+			p.errorAt(pos, "not enough return values")
+		}
+	} else if (len(exprs) != len(f.ft.ResultList) && !(len(exprs) == 1 && len(f.ft.ResultList) > 1)) {
+		if (len(exprs) > len(f.ft.ResultList)) {
+			p.errorAt(pos, "too many return values")
+		} else {
+			p.errorAt(pos, "not enough return values")
+		}
+	}
+	var names: []string
+	{
+		var i: int
+		for (i = 0; i < len(f.ft.ResultList); i++) {
+			var field = f.ft.ResultList[i]
+			if (field == null) {
+				// A result field lost to an earlier syntax
+				// error: keep the arity, name nothing.
+				names = append(names, "_geckoRet"+strconv.Itoa(f.id)+"_"+strconv.Itoa(i))
+				continue
+			}
+			if (field.Name == null || field.Name.Value == "_") {
+				field.Name = NewName(pos, "_geckoRet"+strconv.Itoa(f.id)+"_"+strconv.Itoa(i))
+			}
+			names = append(names, field.Name.Value)
+		}
+	}
+	return names
+}
+
+/**
+ * geckoFinishTryFrame appends the naked return the compiler's
+ * missing-return analysis cannot see through a terminating try. A
+ * body ending in panic or an ordinary return needs no appended
+ * return, and neither does a void or unannotated function.
+ */
+func (p: *Parser) geckoFinishTryFrame(frame: *GeckoTryFrame, body: *BlockStmt) {
+	if (frame == null || frame.ft == null || body == null) {
+		return
+	}
+	if (len(frame.ft.ResultList) == 0 || len(body.List) == 0) {
+		return
+	}
+	{
+		var _, ok = body.List[len(body.List)-1].(*ReturnStmt)
+		if (ok) {
+			return
+		}
+	}
+	if (p.geckoStmtListTerminates(body.List) && p.geckoStmtListNeedsTryReturn(body.List)) {
+		var i: int
+		for (i = 0; i < len(frame.ft.ResultList); i++) {
+			var field = frame.ft.ResultList[i]
+			if (field != null && (field.Name == null || field.Name.Value == "_")) {
+				field.Name = NewName(body.Rbrace, "_geckoRet"+strconv.Itoa(frame.id)+"_"+strconv.Itoa(i))
+			}
+		}
+		body.List = append(body.List, geckoReturn(body.Rbrace, null))
+	}
+}
+
+// geckoStmtListTerminates reports whether a statement list certainly
+// returns or throws, conservatively: only shapes the try lowering
+// itself produces or plainly sees are counted.
+func (p: *Parser) geckoStmtListTerminates(list: []Stmt): boolean {
+	var stmt: Stmt
+	for (_, stmt = range list) {
+		if (p.geckoStmtTerminates(stmt)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p: *Parser) geckoStmtTerminates(stmt: Stmt): boolean {
+	{
+		var _, ok = stmt.(*ReturnStmt)
+		if (ok) {
+			return true
+		}
+	}
+	{
+		var s, ok = stmt.(*ExprStmt)
+		if (ok) {
+			var call, isCall = s.X.(*CallExpr)
+			if (isCall) {
+				var id, isName = call.Fun.(*Name)
+				if (isName && (id.Value == "panic" || id.Value == "_geckoThrow")) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	{
+		var s, ok = stmt.(*BlockStmt)
+		if (ok) {
+			if (p.geckoTerminatingTry[s]) {
+				return true
+			}
+			return p.geckoStmtListTerminates(s.List)
+		}
+	}
+	{
+		var s, ok = stmt.(*IfStmt)
+		if (ok) {
+			if (s.Else == null) {
+				return false
+			}
+			return p.geckoStmtListTerminates(s.Then.List) && p.geckoStmtTerminates(s.Else)
+		}
+	}
+	{
+		var s, ok = stmt.(*LabeledStmt)
+		if (ok) {
+			return p.geckoStmtTerminates(s.Stmt)
+		}
+	}
+	{
+		var s, ok = stmt.(*SwitchStmt)
+		if (ok) {
+			var hasDefault = false
+			var clause: *CaseClause
+			for (_, clause = range s.Body) {
+				if (clause.Cases == null) {
+					hasDefault = true
+				}
+				if (!p.geckoStmtListTerminates(clause.Body)) {
+					return false
+				}
+			}
+			return hasDefault && len(s.Body) > 0
+		}
+	}
+	return false
+}
+
+/**
+ * geckoStmtListNeedsTryReturn reports whether the list's termination
+ * depends on a terminating try, which the compiler's own
+ * missing-return analysis cannot see through the closure.
+ */
+func (p: *Parser) geckoStmtListNeedsTryReturn(list: []Stmt): boolean {
+	var stmt: Stmt
+	for (_, stmt = range list) {
+		if (p.geckoStmtTerminates(stmt) && p.geckoStmtNeedsTryReturn(stmt)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p: *Parser) geckoStmtNeedsTryReturn(stmt: Stmt): boolean {
+	{
+		var s, ok = stmt.(*BlockStmt)
+		if (ok) {
+			if (p.geckoTerminatingTry[s]) {
+				return true
+			}
+			return p.geckoStmtListNeedsTryReturn(s.List)
+		}
+	}
+	{
+		var s, ok = stmt.(*IfStmt)
+		if (ok) {
+			return s.Else != null && (p.geckoStmtListNeedsTryReturn(s.Then.List) || p.geckoStmtNeedsTryReturn(s.Else))
+		}
+	}
+	{
+		var s, ok = stmt.(*LabeledStmt)
+		if (ok) {
+			return p.geckoStmtNeedsTryReturn(s.Stmt)
+		}
+	}
+	{
+		var s, ok = stmt.(*SwitchStmt)
+		if (ok) {
+			var clause: *CaseClause
+			for (_, clause = range s.Body) {
+				if (p.geckoStmtListNeedsTryReturn(clause.Body)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+interface GeckoTryScope {
+	kind: string // for, switch, select or block
+	label: string
+}
+
+interface GeckoTryAction {
+	code: int
+	stmt: Stmt // executed after the try closure: return, break, continue or goto
+}
+
+/**
+ * A GeckoTryTransform rewrites the control flow that escapes one try
+ * statement. An escaping return/break/continue/goto becomes: assign
+ * the results (for return), record the action, return from the
+ * closure. The generated block after the closure then performs the
+ * recorded action in the enclosing function, loop or switch, after
+ * catch and finally ran. Branches whose target is inside the same
+ * clause, and everything inside a nested function literal, are left
+ * alone; a nested try has already rewritten its own escapes into
+ * actions this transform then sees.
+ */
+interface GeckoTryTransform {
+	p: *Parser
+	frame: *GeckoTryFrame
+	actionName: string
+	finallyName: string
+	actions: []*GeckoTryAction
+	partLabels: map[string]boolean
+	otherLabels: map[string]boolean
+	inFinally: boolean
+	finallyEscaped: boolean
+}
+
+func geckoIntLit(pos: Pos, value: int): Expr {
+	var lit = new(BasicLit)
+	lit.expr.node.pos = pos
+	lit.Value = strconv.Itoa(value)
+	lit.Kind = IntLit
+	return lit
+}
+
+func (t: *GeckoTryTransform) escape(pos: Pos, pre: []Stmt, stmt: Stmt): Stmt {
+	var action = new(GeckoTryAction)
+	action.code = len(t.actions) + 1
+	action.stmt = stmt
+	t.actions = append(t.actions, action)
+	var list: []Stmt
+	list = append(list, pre...)
+	if (t.inFinally) {
+		t.finallyEscaped = true
+		list = append(list, geckoAssignNode(pos, NewName(pos, t.finallyName), NewName(pos, "true")))
+	}
+	list = append(list,
+		geckoAssignNode(pos, NewName(pos, t.actionName), geckoIntLit(pos, action.code)),
+		geckoReturn(pos, null))
+	return geckoBlockNode(pos, list)
+}
+
+func (t: *GeckoTryTransform) transformReturn(s: *ReturnStmt): Stmt {
+	var pos = s.Pos()
+	if (t.p.geckoGeneratedReturns[s]) {
+		// The action return of a nested try: its results were
+		// already assigned there, so this try only records the
+		// escape again.
+		return t.escape(pos, null, s)
+	}
+	var exprs: []Expr
+	if (s.Results != null) {
+		var list, ok = s.Results.(*ListExpr)
+		if (ok) {
+			exprs = list.ElemList
+		} else {
+			exprs = []Expr{s.Results}
+		}
+	}
+	if (t.frame == null) {
+		t.p.errorAt(pos, "return inside try outside a function")
+		return t.escape(pos, null, geckoReturn(pos, null))
+	}
+	var names = t.frame.geckoEnsureResults(t.p, exprs, pos)
+	var pre: []Stmt
+	if (len(exprs) == 1 && len(names) > 1) {
+		// One call returning every result: assign them together.
+		var lhs = new(ListExpr)
+		lhs.expr.node.pos = pos
+		var name: string
+		for (_, name = range names) {
+			lhs.ElemList = append(lhs.ElemList, NewName(pos, name))
+		}
+		pre = append(pre, geckoAssignNode(pos, lhs, exprs[0]))
+	} else {
+		var i: int
+		for (i = 0; i < len(exprs) && i < len(names); i++) {
+			pre = append(pre, geckoAssignNode(pos, NewName(pos, names[i]), exprs[i]))
+		}
+	}
+	return t.escape(pos, pre, geckoReturn(pos, null))
+}
+
+// geckoTryFindLabel reports whether a scope in this clause carries
+// label, of the given kind when kind is not empty.
+func geckoTryFindLabel(scopes: []GeckoTryScope, label: string, kind: string): boolean {
+	var scope: GeckoTryScope
+	for (_, scope = range scopes) {
+		if (scope.label == label && (kind == "" || scope.kind == kind)) {
+			return true
+		}
+	}
+	return false
+}
+
+func geckoTryHasKind(scopes: []GeckoTryScope, kinds: ...string): boolean {
+	var scope: GeckoTryScope
+	for (_, scope = range scopes) {
+		var kind: string
+		for (_, kind = range kinds) {
+			if (scope.kind == kind) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t: *GeckoTryTransform) transformBranch(s: *BranchStmt, scopes: []GeckoTryScope): Stmt {
+	var pos = s.Pos()
+	var label = ""
+	if (s.Label != null) {
+		label = s.Label.Value
+	}
+	switch (s.Tok) {
+	case _Break: {
+		if (label != "" && geckoTryFindLabel(scopes, label, "")) {
+			return s
+		}
+		if (label == "" && geckoTryHasKind(scopes, "for", "switch", "select")) {
+			return s
+		}
+	}
+	case _Continue: {
+		if (label != "" && geckoTryFindLabel(scopes, label, "for")) {
+			return s
+		}
+		if (label == "" && geckoTryHasKind(scopes, "for")) {
+			return s
+		}
+	}
+	case _Goto: {
+		if (t.partLabels[label]) {
+			return s
+		}
+		if (t.otherLabels[label]) {
+			t.p.errorAt(pos, "goto "+label+" crosses a try clause boundary")
+			var empty = new(EmptyStmt)
+			empty.simpleStmt.stmt.node.pos = pos
+			return t.escape(pos, null, empty)
+		}
+	}
+	case _Fallthrough: {
+		if (geckoTryHasKind(scopes, "switch")) {
+			return s
+		}
+		t.p.errorAt(pos, "fallthrough inside try is not supported")
+		var empty = new(EmptyStmt)
+		empty.simpleStmt.stmt.node.pos = pos
+		return t.escape(pos, null, empty)
+	}
+	default {
+		return s
+	}
+	}
+	// The branch target is outside this clause: perform the same
+	// branch after the closure, once catch and finally have run.
+	var branch = new(BranchStmt)
+	branch.stmt.node.pos = pos
+	branch.Tok = s.Tok
+	branch.Label = s.Label
+	return t.escape(pos, null, branch)
+}
+
+func (t: *GeckoTryTransform) transformList(list: []Stmt, scopes: []GeckoTryScope): []Stmt {
+	var i: int
+	for (i = 0; i < len(list); i++) {
+		list[i] = t.transformStmt(list[i], scopes, "")
+	}
+	return list
+}
+
+func geckoTryInnerScopes(scopes: []GeckoTryScope, kind: string, label: string): []GeckoTryScope {
+	var inner: []GeckoTryScope
+	inner = append(inner, scopes...)
+	var scope: GeckoTryScope
+	scope.kind = kind
+	scope.label = label
+	inner = append(inner, scope)
+	return inner
+}
+
+func (t: *GeckoTryTransform) transformStmt(stmt: Stmt, scopes: []GeckoTryScope, label: string): Stmt {
+	{
+		var s, ok = stmt.(*ReturnStmt)
+		if (ok) {
+			return t.transformReturn(s)
+		}
+	}
+	{
+		var s, ok = stmt.(*BranchStmt)
+		if (ok) {
+			return t.transformBranch(s, scopes)
+		}
+	}
+	{
+		var s, ok = stmt.(*BlockStmt)
+		if (ok) {
+			var inner = scopes
+			if (label != "") {
+				inner = geckoTryInnerScopes(scopes, "block", label)
+			}
+			s.List = t.transformList(s.List, inner)
+			return s
+		}
+	}
+	{
+		var s, ok = stmt.(*IfStmt)
+		if (ok) {
+			s.Then.List = t.transformList(s.Then.List, scopes)
+			if (s.Else != null) {
+				s.Else = t.transformStmt(s.Else, scopes, "")
+			}
+			return s
+		}
+	}
+	{
+		var s, ok = stmt.(*ForStmt)
+		if (ok) {
+			s.Body.List = t.transformList(s.Body.List, geckoTryInnerScopes(scopes, "for", label))
+			return s
+		}
+	}
+	{
+		var s, ok = stmt.(*SwitchStmt)
+		if (ok) {
+			var inner = geckoTryInnerScopes(scopes, "switch", label)
+			var clause: *CaseClause
+			for (_, clause = range s.Body) {
+				clause.Body = t.transformList(clause.Body, inner)
+			}
+			return s
+		}
+	}
+	{
+		var s, ok = stmt.(*SelectStmt)
+		if (ok) {
+			var inner = geckoTryInnerScopes(scopes, "select", label)
+			var clause: *CommClause
+			for (_, clause = range s.Body) {
+				clause.Body = t.transformList(clause.Body, inner)
+			}
+			return s
+		}
+	}
+	{
+		var s, ok = stmt.(*LabeledStmt)
+		if (ok) {
+			s.Stmt = t.transformStmt(s.Stmt, scopes, s.Label.Value)
+			return s
+		}
+	}
+	// Anything else (including a nested function literal, whose
+	// returns and branches are its own) is left alone.
+	return stmt
+}
+
+/**
+ * geckoCollectLabels lists the labels defined in one try clause,
+ * without descending into nested function literals: a goto may jump
+ * within its clause, but never into or out of another clause.
+ */
+func geckoCollectLabels(list: []Stmt, labels: map[string]boolean) {
+	var stmt: Stmt
+	for (_, stmt = range list) {
+		{
+			var s, ok = stmt.(*LabeledStmt)
+			if (ok) {
+				labels[s.Label.Value] = true
+				geckoCollectLabels([]Stmt{s.Stmt}, labels)
+				continue
+			}
+		}
+		{
+			var s, ok = stmt.(*BlockStmt)
+			if (ok) {
+				geckoCollectLabels(s.List, labels)
+				continue
+			}
+		}
+		{
+			var s, ok = stmt.(*IfStmt)
+			if (ok) {
+				geckoCollectLabels(s.Then.List, labels)
+				if (s.Else != null) {
+					geckoCollectLabels([]Stmt{s.Else}, labels)
+				}
+				continue
+			}
+		}
+		{
+			var s, ok = stmt.(*ForStmt)
+			if (ok) {
+				geckoCollectLabels(s.Body.List, labels)
+				continue
+			}
+		}
+		{
+			var s, ok = stmt.(*SwitchStmt)
+			if (ok) {
+				var clause: *CaseClause
+				for (_, clause = range s.Body) {
+					geckoCollectLabels(clause.Body, labels)
+				}
+				continue
+			}
+		}
+		{
+			var s, ok = stmt.(*SelectStmt)
+			if (ok) {
+				var clause: *CommClause
+				for (_, clause = range s.Body) {
+					geckoCollectLabels(clause.Body, labels)
+				}
+			}
+		}
+	}
+}
+
+/**
+ * geckoTransformPart rewrites one clause of a try statement. Labels
+ * defined in the other clauses are remembered so a goto into them is
+ * diagnosed instead of crossing the closure boundary in silence.
+ */
+func (t: *GeckoTryTransform) geckoTransformPart(list: []Stmt, labels: map[string]boolean, inFinally: boolean): []Stmt {
+	var part = make(map[string]boolean)
+	geckoCollectLabels(list, part)
+	var other = make(map[string]boolean)
+	var label: string
+	for (label, _ = range labels) {
+		if (!part[label]) {
+			other[label] = true
+		}
+	}
+	t.partLabels = part
+	t.otherLabels = other
+	t.inFinally = inFinally
+	return t.transformList(list, null)
+}
+
+/**
+ * geckoTryStmt lowers try/catch/finally to a deferred-recover
+ * closure. The catch defer is registered after the finally defer so
+ * recover runs before cleanup on LIFO defer order. Control flow
+ * escaping the clause (return, break, continue, goto) is rewritten
+ * by GeckoTryTransform into an action performed after the closure,
+ * so finally runs on every exit path and no branch ever crosses the
+ * closure boundary. A throw inside catch or finally is an ordinary
+ * panic out of the deferred closure and propagates; only an escape
+ * recorded by the transform replaces an exception still in flight.
+ */
+func (p: *Parser) geckoTryStmt(): Stmt {
+	var pos = p.pos()
+	p.next() // try
+	var body = p.blockStmt("try clause")
+
+	var catchBody: *BlockStmt
+	var catchName = ""
+	if (p.scanner.tok == _Name && p.scanner.lit == "catch") {
+		p.next()
+		p.want(_Lparen)
+		if (p.scanner.tok != _Name) {
+			p.syntaxError("expected catch variable")
+		} else {
+			catchName = p.name().Value
+			if (catchName == "_") {
+				// catch (_) binds nothing the clause can name.
+				catchName = "_geckoErr"
+			}
+		}
+		p.want(_Rparen)
+		catchBody = p.blockStmt("catch clause")
+	}
+
+	var finallyBody: *BlockStmt
+	if (p.scanner.tok == _Name && p.scanner.lit == "finally") {
+		p.next()
+		finallyBody = p.blockStmt("finally clause")
+	}
+
+	// Termination is read from the clauses as written, before the
+	// transform rewrites their returns into closure escapes.
+	var terminating = p.geckoStmtListTerminates(body.List) && (catchBody == null || p.geckoStmtListTerminates(catchBody.List))
+	if (finallyBody != null && p.geckoStmtListTerminates(finallyBody.List)) {
+		terminating = true
+	}
+
+	p.geckoTryCounter++
+	var id = strconv.Itoa(p.geckoTryCounter)
+	var transform = new(GeckoTryTransform)
+	transform.p = p
+	transform.frame = p.geckoCurrentTryFrame()
+	transform.actionName = "_geckoTryAction" + id
+	transform.finallyName = "_geckoTryFinally" + id
+
+	var labels = make(map[string]boolean)
+	geckoCollectLabels(body.List, labels)
+	if (catchBody != null) {
+		geckoCollectLabels(catchBody.List, labels)
+	}
+	if (finallyBody != null) {
+		geckoCollectLabels(finallyBody.List, labels)
+	}
+	body.List = transform.geckoTransformPart(body.List, labels, false)
+	if (catchBody != null) {
+		catchBody.List = transform.geckoTransformPart(catchBody.List, labels, false)
+	}
+	if (finallyBody != null) {
+		finallyBody.List = transform.geckoTransformPart(finallyBody.List, labels, true)
+	}
+	transform.inFinally = false
+
+	var list: []Stmt
+	if (finallyBody != null) {
+		list = append(list, geckoDeferNode(pos, geckoVoidClosure(pos, finallyBody.List)))
+	}
+	if (catchBody != null) {
+		if (catchName == "") {
+			catchName = "_geckoErr"
+		}
+		var ifStmt = new(IfStmt)
+		ifStmt.stmt.node.pos = pos
+		ifStmt.Init = geckoDefineNode(pos, catchName, geckoCallNode(pos, NewName(pos, "recover"), null))
+		ifStmt.Cond = geckoBinaryNode(pos, Neq, NewName(pos, catchName), NewName(pos, "nil"))
+		ifStmt.Then = catchBody
+		list = append(list, geckoDeferNode(pos, geckoVoidClosure(pos, []Stmt{ifStmt})))
+	}
+	list = append(list, body.List...)
+
+	var call = new(ExprStmt)
+	call.simpleStmt.stmt.node.pos = pos
+	call.X = geckoVoidClosure(pos, list)
+	if (len(transform.actions) == 0 && !terminating) {
+		return call
+	}
+
+	var block: []Stmt
+	if (len(transform.actions) > 0) {
+		// A terminating try with no escape still needs the block
+		// below for its terminating mark, but no action variable:
+		// defining one would be declared and not used.
+		block = append(block, geckoDefineNode(pos, transform.actionName, geckoIntLit(pos, 0)))
+	}
+	if (transform.finallyEscaped) {
+		block = append(block, geckoDefineNode(pos, transform.finallyName, NewName(pos, "false")))
+		/**
+		 * A return/break/continue in finally replaces an
+		 * exception in flight. The wrapper recovers it only
+		 * when the finally clause itself escaped; a throw
+		 * from finally still propagates.
+		 */
+		var panicStmt = new(ExprStmt)
+		panicStmt.simpleStmt.stmt.node.pos = pos
+		panicStmt.X = geckoCallNode(pos, NewName(pos, "panic"), []Expr{NewName(pos, "_geckoTryPanic"+id)})
+		var ifStmt = new(IfStmt)
+		ifStmt.stmt.node.pos = pos
+		ifStmt.Init = geckoDefineNode(pos, "_geckoTryPanic"+id, geckoCallNode(pos, NewName(pos, "recover"), null))
+		ifStmt.Cond = geckoBinaryNode(pos, AndAnd,
+			geckoBinaryNode(pos, Neq, NewName(pos, "_geckoTryPanic"+id), NewName(pos, "nil")),
+			geckoUnaryNode(pos, Not, NewName(pos, transform.finallyName)))
+		ifStmt.Then = geckoBlockNode(pos, []Stmt{panicStmt})
+		var wrapped = new(ExprStmt)
+		wrapped.simpleStmt.stmt.node.pos = pos
+		wrapped.X = geckoVoidClosure(pos, []Stmt{
+			geckoDeferNode(pos, geckoVoidClosure(pos, []Stmt{ifStmt})),
+			call,
+		})
+		block = append(block, wrapped)
+	} else {
+		block = append(block, call)
+	}
+	{
+		var action: *GeckoTryAction
+		for (_, action = range transform.actions) {
+			var ret, ok = action.stmt.(*ReturnStmt)
+			if (ok) {
+				// An enclosing try must not assign these
+				// results a second time.
+				if (p.geckoGeneratedReturns == null) {
+					p.geckoGeneratedReturns = make(map[*ReturnStmt]boolean)
+				}
+				p.geckoGeneratedReturns[ret] = true
+			}
+			var ifStmt = new(IfStmt)
+			ifStmt.stmt.node.pos = pos
+			ifStmt.Cond = geckoBinaryNode(pos, Eql, NewName(pos, transform.actionName), geckoIntLit(pos, action.code))
+			ifStmt.Then = geckoBlockNode(pos, []Stmt{action.stmt})
+			block = append(block, ifStmt)
+		}
+	}
+	var result = geckoBlockNode(pos, block)
+	if (terminating) {
+		if (p.geckoTerminatingTry == null) {
+			p.geckoTerminatingTry = make(map[*BlockStmt]boolean)
+		}
+		p.geckoTerminatingTry[result] = true
+	}
+	return result
+}
+
 // emphasize returns a string representation of x, with (top-level)
 // binary expressions emphasized by enclosing them in parentheses.
 func emphasize(x: Expr): string {
@@ -6311,10 +7170,10 @@ func (p: *Parser) stmtOrNil(): Stmt {
 		return p.geckoThrowStmt()
 	}
 	if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "try") {
-		// try/catch/finally lowering has not moved to this frontend yet.
-		p.syntaxError("try/catch is not yet supported by this compiler frontend")
-		p.next()
-		return p.blockStmt("try clause")
+		// Gecko try/catch/finally is lowered to a deferred-recover
+		// closure; see geckoTryStmt.
+		p.clearPragma()
+		return p.geckoTryStmt()
 	}
 	// Most statements (assignments) start with an identifier;
 	// look for it first before doing anything more expensive.
