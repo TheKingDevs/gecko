@@ -45,7 +45,6 @@ import io from "io"
 import big from "math/big"
 import net from "net"
 import url from "net/url"
-import reflect from "reflect"
 import strconv from "strconv"
 import time from "time"
 import unicode from "unicode"
@@ -87,7 +86,7 @@ export ParsePKIXPublicKey
 func ParsePKIXPublicKey(derBytes: []byte): (pub: any, err: error) {
 	var pki: PublicKeyInfo
 	var rest: []byte
-	rest, err = unmarshalPublicKeyInfo(derBytes, &pki)
+	rest, err = asn1.Unmarshal(derBytes, &pki)
 	if (err != null) {
 		var _, probeErr = asn1.Unmarshal(derBytes, &Pkcs1PublicKey{})
 		if (probeErr == null) {
@@ -208,7 +207,7 @@ func MarshalPKIXPublicKey(pub: any): (der: []byte, err: error) {
 			BitLength: 8 * len(publicKeyBytes),
 		},
 	}
-	var ret, _ = marshalPkixPublicKey(publicKey)
+	var ret, _ = asn1.Marshal(publicKey)
 	return ret, null
 }
 
@@ -218,12 +217,7 @@ func MarshalPKIXPublicKey(pub: any): (der: []byte, err: error) {
 /**
  * Migration note: shape name is PascalCase and renamed from
  * certificate, which would collide with the exported Certificate
- * shape; it lowers to the unexported asn1Certificate type. Its
- * TBSCertificate field carries asn1 struct tags, which have no
- * native Gecko spelling, so marshaling and unmarshaling go through
- * the reflect.StructOf twin type below, whose TBSCertificate field
- * is the tagged twin of TbsCertificate; the DER encoding and the
- * asn1 errors are unchanged.
+ * shape; it lowers to the unexported asn1Certificate type.
  */
 
 interface Asn1Certificate {
@@ -234,130 +228,21 @@ interface Asn1Certificate {
 
 /**
  * Migration note: shape name is PascalCase; it lowers to the
- * unexported tbsCertificate type, as before the migration. Struct
- * tags have no native Gecko spelling, so the asn1 tags on Version,
- * UniqueId, SubjectUniqueId and Extensions are carried by the
- * reflect.StructOf twin type below; marshaling and unmarshaling go
- * through that twin, so the DER encoding and the asn1 errors are
- * unchanged.
+ * unexported tbsCertificate type, as before the migration.
  */
 
 interface TbsCertificate {
 	Raw: asn1.RawContent
-	Version: int
+	Version: int `asn1:"optional,explicit,default:0,tag:0"`
 	SerialNumber: *big.Int
 	SignatureAlgorithm: pkix.AlgorithmIdentifier
 	Issuer: asn1.RawValue
 	Validity: Validity
 	Subject: asn1.RawValue
 	PublicKey: PublicKeyInfo
-	UniqueId: asn1.BitString
-	SubjectUniqueId: asn1.BitString
-	Extensions: []pkix.Extension
-}
-
-/**
- * Migration note: tbsCertificateTaggedType is the tagged twin of
- * TbsCertificate described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var tbsCertificateTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
-	{Name: "Version", Type: reflect.TypeOf(0), Tag: "asn1:\"optional,explicit,default:0,tag:0\""},
-	{Name: "SerialNumber", Type: reflect.TypeOf((*big.Int)(null))},
-	{Name: "SignatureAlgorithm", Type: algorithmIdentifierTaggedType},
-	{Name: "Issuer", Type: reflect.TypeOf(asn1.RawValue{})},
-	{Name: "Validity", Type: reflect.TypeOf(Validity{})},
-	{Name: "Subject", Type: reflect.TypeOf(asn1.RawValue{})},
-	{Name: "PublicKey", Type: publicKeyInfoTaggedType},
-	{Name: "UniqueId", Type: reflect.TypeOf(asn1.BitString{}), Tag: "asn1:\"optional,tag:1\""},
-	{Name: "SubjectUniqueId", Type: reflect.TypeOf(asn1.BitString{}), Tag: "asn1:\"optional,tag:2\""},
-	{Name: "Extensions", Type: reflect.SliceOf(extensionTaggedType), Tag: "asn1:\"omitempty,optional,explicit,tag:3\""},
-})
-
-func tbsCertificateValue(tbs: TbsCertificate): reflect.Value {
-	var v = reflect.New(tbsCertificateTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(tbs.Raw))
-	v.Field(1).Set(reflect.ValueOf(tbs.Version))
-	v.Field(2).Set(reflect.ValueOf(tbs.SerialNumber))
-	v.Field(3).Set(algorithmIdentifierValue(tbs.SignatureAlgorithm))
-	v.Field(4).Set(reflect.ValueOf(tbs.Issuer))
-	v.Field(5).Set(reflect.ValueOf(tbs.Validity))
-	v.Field(6).Set(reflect.ValueOf(tbs.Subject))
-	v.Field(7).Set(publicKeyInfoValue(tbs.PublicKey))
-	v.Field(8).Set(reflect.ValueOf(tbs.UniqueId))
-	v.Field(9).Set(reflect.ValueOf(tbs.SubjectUniqueId))
-	v.Field(10).Set(extensionsValue(tbs.Extensions))
-	return v
-}
-
-func tbsCertificateFromValue(v: reflect.Value): TbsCertificate {
-	var tbs: TbsCertificate
-	tbs.Raw = v.Field(0).Interface().(asn1.RawContent)
-	tbs.Version = v.Field(1).Interface().(int)
-	tbs.SerialNumber = v.Field(2).Interface().(*big.Int)
-	tbs.SignatureAlgorithm = algorithmIdentifierFromValue(v.Field(3))
-	tbs.Issuer = v.Field(4).Interface().(asn1.RawValue)
-	tbs.Validity = v.Field(5).Interface().(Validity)
-	tbs.Subject = v.Field(6).Interface().(asn1.RawValue)
-	tbs.PublicKey = publicKeyInfoFromValue(v.Field(7))
-	tbs.UniqueId = v.Field(8).Interface().(asn1.BitString)
-	tbs.SubjectUniqueId = v.Field(9).Interface().(asn1.BitString)
-	tbs.Extensions = extensionsFromValue(v.Field(10))
-	return tbs
-}
-
-func marshalTbsCertificate(tbs: TbsCertificate): (der: []byte, err: error) {
-	return asn1.Marshal(tbsCertificateValue(tbs).Interface())
-}
-
-func unmarshalTbsCertificate(der: []byte, tbs: *TbsCertificate): (rest: []byte, err: error) {
-	var v = tbsCertificateValue(*tbs)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*tbs) = tbsCertificateFromValue(v)
-	return rest, err
-}
-
-/**
- * Migration note: asn1CertificateTaggedType is the tagged twin of
- * Asn1Certificate described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var asn1CertificateTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "TBSCertificate", Type: tbsCertificateTaggedType},
-	{Name: "SignatureAlgorithm", Type: algorithmIdentifierTaggedType},
-	{Name: "SignatureValue", Type: reflect.TypeOf(asn1.BitString{})},
-})
-
-func asn1CertificateValue(cert: Asn1Certificate): reflect.Value {
-	var v = reflect.New(asn1CertificateTaggedType).Elem()
-	v.Field(0).Set(tbsCertificateValue(cert.TBSCertificate))
-	v.Field(1).Set(algorithmIdentifierValue(cert.SignatureAlgorithm))
-	v.Field(2).Set(reflect.ValueOf(cert.SignatureValue))
-	return v
-}
-
-func asn1CertificateFromValue(v: reflect.Value): Asn1Certificate {
-	var cert: Asn1Certificate
-	cert.TBSCertificate = tbsCertificateFromValue(v.Field(0))
-	cert.SignatureAlgorithm = algorithmIdentifierFromValue(v.Field(1))
-	cert.SignatureValue = v.Field(2).Interface().(asn1.BitString)
-	return cert
-}
-
-func marshalAsn1Certificate(cert: Asn1Certificate): (der: []byte, err: error) {
-	return asn1.Marshal(asn1CertificateValue(cert).Interface())
-}
-
-func unmarshalAsn1Certificate(der: []byte, cert: *Asn1Certificate): (rest: []byte, err: error) {
-	var v = asn1CertificateValue(*cert)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*cert) = asn1CertificateFromValue(v)
-	return rest, err
+	UniqueId: asn1.BitString `asn1:"optional,tag:1"`
+	SubjectUniqueId: asn1.BitString `asn1:"optional,tag:2"`
+	Extensions: []pkix.Extension `asn1:"omitempty,optional,explicit,tag:3"`
 }
 
 // Migration note: shape name is PascalCase; it lowers to the
@@ -390,49 +275,11 @@ interface PublicKeyInfo {
 
 /**
  * Migration note: shape name is PascalCase; it lowers to the
- * unexported authKeyId type, as before the migration. Struct tags
- * have no native Gecko spelling, so the asn1:"optional,tag:0" tag
- * on Id is carried by the reflect.StructOf twin type below;
- * marshaling and unmarshaling go through that twin, so the DER
- * encoding and the asn1 errors are unchanged.
+ * unexported authKeyId type, as before the migration.
  */
 
 interface AuthKeyId {
-	Id: []byte
-}
-
-/**
- * Migration note: authKeyIdTaggedType is the tagged twin of
- * AuthKeyId described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var authKeyIdTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Id", Type: reflect.TypeOf([]byte(null)), Tag: "asn1:\"optional,tag:0\""},
-})
-
-func authKeyIdValue(id: AuthKeyId): reflect.Value {
-	var v = reflect.New(authKeyIdTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(id.Id))
-	return v
-}
-
-func authKeyIdFromValue(v: reflect.Value): AuthKeyId {
-	var id: AuthKeyId
-	id.Id = v.Field(0).Interface().([]byte)
-	return id
-}
-
-func marshalAuthKeyId(id: AuthKeyId): (der: []byte, err: error) {
-	return asn1.Marshal(authKeyIdValue(id).Interface())
-}
-
-func unmarshalAuthKeyId(der: []byte, id: *AuthKeyId): (rest: []byte, err: error) {
-	var v = authKeyIdValue(*id)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*id) = authKeyIdFromValue(v)
-	return rest, err
+	Id: []byte `asn1:"optional,tag:0"`
 }
 
 type SignatureAlgorithm (int)
@@ -716,12 +563,7 @@ var (
 
 /**
  * Migration note: shape name is PascalCase; it lowers to the
- * unexported pssParameters type, as before the migration. Struct
- * tags have no native Gecko spelling, so the asn1 tags on Hash,
- * MGF, SaltLength and TrailerField are carried by the
- * reflect.StructOf twin type below; marshaling and unmarshaling go
- * through that twin, so the DER encoding and the asn1 errors are
- * unchanged.
+ * unexported pssParameters type, as before the migration.
  */
 
 interface PssParameters {
@@ -730,53 +572,10 @@ interface PssParameters {
 	 * optional because the default values specify SHA-1,
 	 * which is no longer suitable for use in signatures.
 	 */
-	Hash: pkix.AlgorithmIdentifier
-	MGF: pkix.AlgorithmIdentifier
-	SaltLength: int
-	TrailerField: int
-}
-
-/**
- * Migration note: pssParametersTaggedType is the tagged twin of
- * PssParameters described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var pssParametersTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Hash", Type: algorithmIdentifierTaggedType, Tag: "asn1:\"explicit,tag:0\""},
-	{Name: "MGF", Type: algorithmIdentifierTaggedType, Tag: "asn1:\"explicit,tag:1\""},
-	{Name: "SaltLength", Type: reflect.TypeOf(0), Tag: "asn1:\"explicit,tag:2\""},
-	{Name: "TrailerField", Type: reflect.TypeOf(0), Tag: "asn1:\"optional,explicit,tag:3,default:1\""},
-})
-
-func pssParametersValue(params: PssParameters): reflect.Value {
-	var v = reflect.New(pssParametersTaggedType).Elem()
-	v.Field(0).Set(algorithmIdentifierValue(params.Hash))
-	v.Field(1).Set(algorithmIdentifierValue(params.MGF))
-	v.Field(2).Set(reflect.ValueOf(params.SaltLength))
-	v.Field(3).Set(reflect.ValueOf(params.TrailerField))
-	return v
-}
-
-func pssParametersFromValue(v: reflect.Value): PssParameters {
-	var params: PssParameters
-	params.Hash = algorithmIdentifierFromValue(v.Field(0))
-	params.MGF = algorithmIdentifierFromValue(v.Field(1))
-	params.SaltLength = v.Field(2).Interface().(int)
-	params.TrailerField = v.Field(3).Interface().(int)
-	return params
-}
-
-func marshalPssParameters(params: PssParameters): (der: []byte, err: error) {
-	return asn1.Marshal(pssParametersValue(params).Interface())
-}
-
-func unmarshalPssParameters(der: []byte, params: *PssParameters): (rest: []byte, err: error) {
-	var v = pssParametersValue(*params)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*params) = pssParametersFromValue(v)
-	return rest, err
+	Hash: pkix.AlgorithmIdentifier `asn1:"explicit,tag:0"`
+	MGF: pkix.AlgorithmIdentifier `asn1:"explicit,tag:1"`
+	SaltLength: int `asn1:"explicit,tag:2"`
+	TrailerField: int `asn1:"optional,explicit,tag:3,default:1"`
 }
 
 func getSignatureAlgorithmFromAI(ai: pkix.AlgorithmIdentifier): SignatureAlgorithm {
@@ -807,7 +606,7 @@ func getSignatureAlgorithmFromAI(ai: pkix.AlgorithmIdentifier): SignatureAlgorit
 	// in the Parameters.
 	var params: PssParameters
 	var err: error
-	_, err = unmarshalPssParameters(ai.Parameters.FullBytes, &params)
+	_, err = asn1.Unmarshal(ai.Parameters.FullBytes, &params)
 	if (err != null) {
 		return UnknownSignatureAlgorithm
 	}
@@ -1831,52 +1630,11 @@ func (h: UnhandledCriticalExtension) Error(): string {
 /**
  * Migration note: shape name is PascalCase; it lowers to the
  * unexported basicConstraints type, as before the migration.
- * Struct tags have no native Gecko spelling, so the asn1 tags on
- * IsCA and MaxPathLen are carried by the reflect.StructOf twin type
- * below; marshaling and unmarshaling go through that twin, so the
- * DER encoding and the asn1 errors are unchanged.
  */
 
 interface BasicConstraints {
-	IsCA: boolean
-	MaxPathLen: int
-}
-
-/**
- * Migration note: basicConstraintsTaggedType is the tagged twin of
- * BasicConstraints described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var basicConstraintsTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "IsCA", Type: reflect.TypeOf(false), Tag: "asn1:\"optional\""},
-	{Name: "MaxPathLen", Type: reflect.TypeOf(0), Tag: "asn1:\"optional,default:-1\""},
-})
-
-func basicConstraintsValue(bc: BasicConstraints): reflect.Value {
-	var v = reflect.New(basicConstraintsTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(bc.IsCA))
-	v.Field(1).Set(reflect.ValueOf(bc.MaxPathLen))
-	return v
-}
-
-func basicConstraintsFromValue(v: reflect.Value): BasicConstraints {
-	var bc: BasicConstraints
-	bc.IsCA = v.Field(0).Interface().(boolean)
-	bc.MaxPathLen = v.Field(1).Interface().(int)
-	return bc
-}
-
-func marshalBasicConstraintsStruct(bc: BasicConstraints): (der: []byte, err: error) {
-	return asn1.Marshal(basicConstraintsValue(bc).Interface())
-}
-
-func unmarshalBasicConstraintsStruct(der: []byte, bc: *BasicConstraints): (rest: []byte, err: error) {
-	var v = basicConstraintsValue(*bc)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*bc) = basicConstraintsFromValue(v)
-	return rest, err
+	IsCA: boolean `asn1:"optional"`
+	MaxPathLen: int `asn1:"optional,default:-1"`
 }
 
 // RFC 5280 4.2.1.4
@@ -1911,123 +1669,23 @@ interface AuthorityInfoAccess {
 /**
  * Migration note: shape name is PascalCase; it lowers to the
  * unexported distributionPoint type, as before the migration.
- * Struct tags have no native Gecko spelling, so the asn1 tags on
- * DistributionPoint, Reason and CRLIssuer are carried by the
- * reflect.StructOf twin type below, whose DistributionPoint field
- * is the tagged twin of DistributionPointName; marshaling and
- * unmarshaling go through that twin, so the DER encoding and the
- * asn1 errors are unchanged.
  */
 
 interface DistributionPoint {
-	DistributionPoint: DistributionPointName
-	Reason: asn1.BitString
-	CRLIssuer: asn1.RawValue
+	DistributionPoint: DistributionPointName `asn1:"optional,tag:0"`
+	Reason: asn1.BitString `asn1:"optional,tag:1"`
+	CRLIssuer: asn1.RawValue `asn1:"optional,tag:2"`
 }
 
 /**
  * Migration note: shape name is PascalCase; it lowers to
  * the unexported distributionPointName type, as before the
- * migration. Struct tags have no native Gecko spelling, so the
- * asn1 tags on FullName and RelativeName are carried by the
- * reflect.StructOf twin type below; marshaling and unmarshaling go
- * through that twin, so the DER encoding and the asn1 errors are
- * unchanged.
+ * migration.
  */
 
 interface DistributionPointName {
-	FullName: []asn1.RawValue
-	RelativeName: pkix.RDNSequence
-}
-
-/**
- * Migration note: distributionPointNameTaggedType is the tagged twin of
- * DistributionPointName described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var distributionPointNameTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "FullName", Type: reflect.TypeOf([]asn1.RawValue(null)), Tag: "asn1:\"optional,tag:0\""},
-	{Name: "RelativeName", Type: reflect.TypeOf(pkix.RDNSequence(null)), Tag: "asn1:\"optional,tag:1\""},
-})
-
-func distributionPointNameValue(name: DistributionPointName): reflect.Value {
-	var v = reflect.New(distributionPointNameTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(name.FullName))
-	v.Field(1).Set(reflect.ValueOf(name.RelativeName))
-	return v
-}
-
-func distributionPointNameFromValue(v: reflect.Value): DistributionPointName {
-	var name: DistributionPointName
-	name.FullName = v.Field(0).Interface().([]asn1.RawValue)
-	name.RelativeName = v.Field(1).Interface().(pkix.RDNSequence)
-	return name
-}
-
-func marshalDistributionPointName(name: DistributionPointName): (der: []byte, err: error) {
-	return asn1.Marshal(distributionPointNameValue(name).Interface())
-}
-
-func unmarshalDistributionPointName(der: []byte, name: *DistributionPointName): (rest: []byte, err: error) {
-	var v = distributionPointNameValue(*name)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*name) = distributionPointNameFromValue(v)
-	return rest, err
-}
-
-/**
- * Migration note: distributionPointTaggedType is the tagged twin of
- * DistributionPoint described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var distributionPointTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "DistributionPoint", Type: distributionPointNameTaggedType, Tag: "asn1:\"optional,tag:0\""},
-	{Name: "Reason", Type: reflect.TypeOf(asn1.BitString{}), Tag: "asn1:\"optional,tag:1\""},
-	{Name: "CRLIssuer", Type: reflect.TypeOf(asn1.RawValue{}), Tag: "asn1:\"optional,tag:2\""},
-})
-
-func distributionPointValue(point: DistributionPoint): reflect.Value {
-	var v = reflect.New(distributionPointTaggedType).Elem()
-	v.Field(0).Set(distributionPointNameValue(point.DistributionPoint))
-	v.Field(1).Set(reflect.ValueOf(point.Reason))
-	v.Field(2).Set(reflect.ValueOf(point.CRLIssuer))
-	return v
-}
-
-func distributionPointFromValue(v: reflect.Value): DistributionPoint {
-	var point: DistributionPoint
-	point.DistributionPoint = distributionPointNameFromValue(v.Field(0))
-	point.Reason = v.Field(1).Interface().(asn1.BitString)
-	point.CRLIssuer = v.Field(2).Interface().(asn1.RawValue)
-	return point
-}
-
-func marshalDistributionPoint(point: DistributionPoint): (der: []byte, err: error) {
-	return asn1.Marshal(distributionPointValue(point).Interface())
-}
-
-func unmarshalDistributionPoint(der: []byte, point: *DistributionPoint): (rest: []byte, err: error) {
-	var v = distributionPointValue(*point)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*point) = distributionPointFromValue(v)
-	return rest, err
-}
-
-func marshalDistributionPoints(points: []DistributionPoint): (der: []byte, err: error) {
-	if (points == null) {
-		return asn1.Marshal(reflect.Zero(reflect.SliceOf(distributionPointTaggedType)).Interface())
-	}
-	var slice = reflect.MakeSlice(reflect.SliceOf(distributionPointTaggedType), len(points), len(points))
-	var i: int
-	var point: DistributionPoint
-	for (i, point = range points) {
-		slice.Index(i).Set(distributionPointValue(point))
-	}
-	return asn1.Marshal(slice.Interface())
+	FullName: []asn1.RawValue `asn1:"optional,tag:0"`
+	RelativeName: pkix.RDNSequence `asn1:"optional,tag:1"`
 }
 
 func reverseBitsInAByte(in: byte): byte {
@@ -2195,7 +1853,7 @@ func buildCertExtensions(template: *Certificate, subjectIsEmpty: boolean, author
 	}
 	if (len(authorityKeyId) > 0 && !oidInExtensions(oidExtensionAuthorityKeyId, template.ExtraExtensions)) {
 		ret[n].Id = oidExtensionAuthorityKeyId
-		ret[n].Value, err = marshalAuthKeyId(AuthKeyId{authorityKeyId})
+		ret[n].Value, err = asn1.Marshal(AuthKeyId{authorityKeyId})
 		if (err != null) {
 			return ret, err
 		}
@@ -2371,7 +2029,7 @@ func buildCertExtensions(template: *Certificate, subjectIsEmpty: boolean, author
 			}
 			crlDp = append(crlDp, dp)
 		}
-		ret[n].Value, err = marshalDistributionPoints(crlDp)
+		ret[n].Value, err = asn1.Marshal(crlDp)
 		if (err != null) {
 			return ret, err
 		}
@@ -2427,7 +2085,7 @@ func marshalBasicConstraints(isCA: boolean, maxPathLen: int, maxPathLenZero: boo
 	if (maxPathLen == 0 && !maxPathLenZero) {
 		maxPathLen = -1
 	}
-	ext.Value, err = marshalBasicConstraintsStruct(BasicConstraints{isCA, maxPathLen})
+	ext.Value, err = asn1.Marshal(BasicConstraints{isCA, maxPathLen})
 	return ext, err
 }
 
@@ -2799,7 +2457,7 @@ func CreateCertificate(rand: io.Reader, template: *Certificate, parent: *Certifi
 		Extensions:         extensions,
 	}
 	var tbsCertContents: []byte
-	tbsCertContents, err = marshalTbsCertificate(c)
+	tbsCertContents, err = asn1.Marshal(c)
 	if (err != null) {
 		return null, err
 	}
@@ -2809,7 +2467,7 @@ func CreateCertificate(rand: io.Reader, template: *Certificate, parent: *Certifi
 	if (err != null) {
 		return null, err
 	}
-	return marshalAsn1Certificate(Asn1Certificate{
+	return asn1.Marshal(Asn1Certificate{
 		TBSCertificate:     c,
 		SignatureAlgorithm: algorithmIdentifier,
 		SignatureValue:     asn1.BitString{Bytes: signature, BitLength: len(signature) * 8},
@@ -2857,7 +2515,7 @@ export ParseDERCRL
 func ParseDERCRL(derBytes: []byte): (crl: *pkix.CertificateList, err: error) {
 	var certList = new(pkix.CertificateList)
 	var rest: []byte
-	rest, err = unmarshalCertificateList(derBytes, certList)
+	rest, err = asn1.Unmarshal(derBytes, certList)
 	if (err != null) {
 		return null, err
 	} else if (len(rest) != 0) {
@@ -2909,14 +2567,14 @@ func (c: *Certificate) CreateCRL(rand: io.Reader, priv: any, revokedCerts: []pki
 	if (len(c.SubjectKeyId) > 0) {
 		var aki: pkix.Extension
 		aki.Id = oidExtensionAuthorityKeyId
-		aki.Value, err = marshalAuthKeyId(AuthKeyId{Id: c.SubjectKeyId})
+		aki.Value, err = asn1.Marshal(AuthKeyId{Id: c.SubjectKeyId})
 		if (err != null) {
 			return null, err
 		}
 		tbsCertList.Extensions = append(tbsCertList.Extensions, aki)
 	}
 	var tbsCertListContents: []byte
-	tbsCertListContents, err = marshalPkixTbsCertificateList(tbsCertList)
+	tbsCertListContents, err = asn1.Marshal(tbsCertList)
 	if (err != null) {
 		return null, err
 	}
@@ -2926,7 +2584,7 @@ func (c: *Certificate) CreateCRL(rand: io.Reader, priv: any, revokedCerts: []pki
 	if (err != null) {
 		return null, err
 	}
-	return marshalCertificateList(pkix.CertificateList{
+	return asn1.Marshal(pkix.CertificateList{
 		TBSCertList:        tbsCertList,
 		SignatureAlgorithm: algorithmIdentifier,
 		SignatureValue:     asn1.BitString{Bytes: signature, BitLength: len(signature) * 8},
@@ -3030,11 +2688,7 @@ export URIs
 /**
  * Migration note: shape name is PascalCase; it lowers to
  * the unexported tbsCertificateRequest type, as before the
- * migration. Struct tags have no native Gecko spelling, so the
- * asn1:"tag:0" tag on RawAttributes is carried by the
- * reflect.StructOf twin type below; marshaling and unmarshaling go
- * through that twin, so the DER encoding and the asn1 errors are
- * unchanged.
+ * migration.
  */
 
 interface TbsCertificateRequest {
@@ -3042,36 +2696,27 @@ interface TbsCertificateRequest {
 	Version: int
 	Subject: asn1.RawValue
 	PublicKey: PublicKeyInfo
-	RawAttributes: []asn1.RawValue
+	RawAttributes: []asn1.RawValue `asn1:"tag:0"`
 }
 
 /**
  * Migration note: anonymous struct types have no native Gecko
  * spelling, so the SignatureAlgorithm field below is this named
  * shape, which lowers to the unexported
- * certificateRequestSignatureAlgorithm type. Struct tags have no
- * native Gecko spelling either, so the asn1:"optional" tag on
- * Parameters is carried by the reflect.StructOf twin type below;
- * marshaling and unmarshaling go through that twin, so the DER
- * encoding and the asn1 errors are unchanged.
+ * certificateRequestSignatureAlgorithm type.
  */
 
 interface CertificateRequestSignatureAlgorithm {
 	Raw: asn1.RawContent
 	Algorithm: asn1.ObjectIdentifier
-	Parameters: asn1.RawValue
+	Parameters: asn1.RawValue `asn1:"optional"`
 }
 
 /**
  * Migration note: shape name is PascalCase and renamed
  * from certificateRequest, which would collide with the exported
  * CertificateRequest shape; it lowers to the unexported
- * asn1CertificateRequest type. Its TBSCSR and SignatureAlgorithm
- * fields carry asn1 struct tags, which have no native Gecko
- * spelling, so marshaling and unmarshaling go through the
- * reflect.StructOf twin type below, whose fields are the tagged
- * twins of those shapes; the DER encoding and the asn1 errors are
- * unchanged.
+ * asn1CertificateRequest type.
  */
 
 interface Asn1CertificateRequest {
@@ -3079,135 +2724,6 @@ interface Asn1CertificateRequest {
 	TBSCSR: TbsCertificateRequest
 	SignatureAlgorithm: CertificateRequestSignatureAlgorithm
 	SignatureValue: asn1.BitString
-}
-
-/**
- * Migration note: tbsCertificateRequestTaggedType is the tagged twin of
- * TbsCertificateRequest described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var tbsCertificateRequestTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
-	{Name: "Version", Type: reflect.TypeOf(0)},
-	{Name: "Subject", Type: reflect.TypeOf(asn1.RawValue{})},
-	{Name: "PublicKey", Type: publicKeyInfoTaggedType},
-	{Name: "RawAttributes", Type: reflect.TypeOf([]asn1.RawValue(null)), Tag: "asn1:\"tag:0\""},
-})
-
-func tbsCertificateRequestValue(tbs: TbsCertificateRequest): reflect.Value {
-	var v = reflect.New(tbsCertificateRequestTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(tbs.Raw))
-	v.Field(1).Set(reflect.ValueOf(tbs.Version))
-	v.Field(2).Set(reflect.ValueOf(tbs.Subject))
-	v.Field(3).Set(publicKeyInfoValue(tbs.PublicKey))
-	v.Field(4).Set(reflect.ValueOf(tbs.RawAttributes))
-	return v
-}
-
-func tbsCertificateRequestFromValue(v: reflect.Value): TbsCertificateRequest {
-	var tbs: TbsCertificateRequest
-	tbs.Raw = v.Field(0).Interface().(asn1.RawContent)
-	tbs.Version = v.Field(1).Interface().(int)
-	tbs.Subject = v.Field(2).Interface().(asn1.RawValue)
-	tbs.PublicKey = publicKeyInfoFromValue(v.Field(3))
-	tbs.RawAttributes = v.Field(4).Interface().([]asn1.RawValue)
-	return tbs
-}
-
-func marshalTbsCertificateRequest(tbs: TbsCertificateRequest): (der: []byte, err: error) {
-	return asn1.Marshal(tbsCertificateRequestValue(tbs).Interface())
-}
-
-func unmarshalTbsCertificateRequest(der: []byte, tbs: *TbsCertificateRequest): (rest: []byte, err: error) {
-	var v = tbsCertificateRequestValue(*tbs)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*tbs) = tbsCertificateRequestFromValue(v)
-	return rest, err
-}
-
-/**
- * Migration note: certificateRequestSignatureAlgorithmTaggedType is the tagged twin of
- * CertificateRequestSignatureAlgorithm described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var certificateRequestSignatureAlgorithmTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
-	{Name: "Algorithm", Type: reflect.TypeOf(asn1.ObjectIdentifier(null))},
-	{Name: "Parameters", Type: reflect.TypeOf(asn1.RawValue{}), Tag: "asn1:\"optional\""},
-})
-
-func certificateRequestSignatureAlgorithmValue(algo: CertificateRequestSignatureAlgorithm): reflect.Value {
-	var v = reflect.New(certificateRequestSignatureAlgorithmTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(algo.Raw))
-	v.Field(1).Set(reflect.ValueOf(algo.Algorithm))
-	v.Field(2).Set(reflect.ValueOf(algo.Parameters))
-	return v
-}
-
-func certificateRequestSignatureAlgorithmFromValue(v: reflect.Value): CertificateRequestSignatureAlgorithm {
-	var algo: CertificateRequestSignatureAlgorithm
-	algo.Raw = v.Field(0).Interface().(asn1.RawContent)
-	algo.Algorithm = v.Field(1).Interface().(asn1.ObjectIdentifier)
-	algo.Parameters = v.Field(2).Interface().(asn1.RawValue)
-	return algo
-}
-
-func marshalCertificateRequestSignatureAlgorithm(algo: CertificateRequestSignatureAlgorithm): (der: []byte, err: error) {
-	return asn1.Marshal(certificateRequestSignatureAlgorithmValue(algo).Interface())
-}
-
-func unmarshalCertificateRequestSignatureAlgorithm(der: []byte, algo: *CertificateRequestSignatureAlgorithm): (rest: []byte, err: error) {
-	var v = certificateRequestSignatureAlgorithmValue(*algo)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*algo) = certificateRequestSignatureAlgorithmFromValue(v)
-	return rest, err
-}
-
-/**
- * Migration note: asn1CertificateRequestTaggedType is the tagged twin of
- * Asn1CertificateRequest described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var asn1CertificateRequestTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
-	{Name: "TBSCSR", Type: tbsCertificateRequestTaggedType},
-	{Name: "SignatureAlgorithm", Type: certificateRequestSignatureAlgorithmTaggedType},
-	{Name: "SignatureValue", Type: reflect.TypeOf(asn1.BitString{})},
-})
-
-func asn1CertificateRequestValue(req: Asn1CertificateRequest): reflect.Value {
-	var v = reflect.New(asn1CertificateRequestTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(req.Raw))
-	v.Field(1).Set(tbsCertificateRequestValue(req.TBSCSR))
-	v.Field(2).Set(certificateRequestSignatureAlgorithmValue(req.SignatureAlgorithm))
-	v.Field(3).Set(reflect.ValueOf(req.SignatureValue))
-	return v
-}
-
-func asn1CertificateRequestFromValue(v: reflect.Value): Asn1CertificateRequest {
-	var req: Asn1CertificateRequest
-	req.Raw = v.Field(0).Interface().(asn1.RawContent)
-	req.TBSCSR = tbsCertificateRequestFromValue(v.Field(1))
-	req.SignatureAlgorithm = certificateRequestSignatureAlgorithmFromValue(v.Field(2))
-	req.SignatureValue = v.Field(3).Interface().(asn1.BitString)
-	return req
-}
-
-func marshalAsn1CertificateRequest(req: Asn1CertificateRequest): (der: []byte, err: error) {
-	return asn1.Marshal(asn1CertificateRequestValue(req).Interface())
-}
-
-func unmarshalAsn1CertificateRequest(der: []byte, req: *Asn1CertificateRequest): (rest: []byte, err: error) {
-	var v = asn1CertificateRequestValue(*req)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*req) = asn1CertificateRequestFromValue(v)
-	return rest, err
 }
 
 // oidExtensionRequest is a PKCS #9 OBJECT IDENTIFIER that indicates requested
@@ -3219,7 +2735,7 @@ var oidExtensionRequest = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 14}
 
 func newRawAttributes(attributes: []pkix.AttributeTypeAndValueSET): (rawAttributes: []asn1.RawValue, err: error) {
 	var b: []byte
-	b, err = marshalAttributeTypeAndValueSETs(attributes)
+	b, err = asn1.Marshal(attributes)
 	if (err != null) {
 		return null, err
 	}
@@ -3241,7 +2757,7 @@ func parseRawAttributes(rawAttributes: []asn1.RawValue): []pkix.AttributeTypeAnd
 	var rawAttr: asn1.RawValue
 	for (_, rawAttr = range rawAttributes) {
 		var attr: pkix.AttributeTypeAndValueSET
-		var rest, err = unmarshalAttributeTypeAndValueSET(rawAttr.FullBytes, &attr)
+		var rest, err = asn1.Unmarshal(rawAttr.FullBytes, &attr)
 		// Ignore attributes that don't parse into pkix.AttributeTypeAndValueSET
 		// (i.e.: challengePassword or unstructuredName).
 		if (err == null && len(rest) == 0) {
@@ -3256,53 +2772,12 @@ func parseRawAttributes(rawAttributes: []asn1.RawValue): []pkix.AttributeTypeAnd
  * Migration note: shape name is PascalCase; it lowers to the
  * unexported pkcs10Attribute type, as before the migration. The
  * original local type declaration is hoisted to package level, as
- * local type declarations have no native Gecko spelling. Struct
- * tags have no native Gecko spelling either, so the asn1:"set" tag
- * on Values is carried by the reflect.StructOf twin type below;
- * unmarshaling goes through that twin, so the DER encoding and the
- * asn1 errors are unchanged.
+ * local type declarations have no native Gecko spelling.
  */
 
 interface Pkcs10Attribute {
 	Id: asn1.ObjectIdentifier
-	Values: []asn1.RawValue
-}
-
-/**
- * Migration note: pkcs10AttributeTaggedType is the tagged twin of
- * Pkcs10Attribute described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var pkcs10AttributeTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Id", Type: reflect.TypeOf(asn1.ObjectIdentifier(null))},
-	{Name: "Values", Type: reflect.TypeOf([]asn1.RawValue(null)), Tag: "asn1:\"set\""},
-})
-
-func pkcs10AttributeValue(attr: Pkcs10Attribute): reflect.Value {
-	var v = reflect.New(pkcs10AttributeTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(attr.Id))
-	v.Field(1).Set(reflect.ValueOf(attr.Values))
-	return v
-}
-
-func pkcs10AttributeFromValue(v: reflect.Value): Pkcs10Attribute {
-	var attr: Pkcs10Attribute
-	attr.Id = v.Field(0).Interface().(asn1.ObjectIdentifier)
-	attr.Values = v.Field(1).Interface().([]asn1.RawValue)
-	return attr
-}
-
-func marshalPkcs10Attribute(attr: Pkcs10Attribute): (der: []byte, err: error) {
-	return asn1.Marshal(pkcs10AttributeValue(attr).Interface())
-}
-
-func unmarshalPkcs10Attribute(der: []byte, attr: *Pkcs10Attribute): (rest: []byte, err: error) {
-	var v = pkcs10AttributeValue(*attr)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*attr) = pkcs10AttributeFromValue(v)
-	return rest, err
+	Values: []asn1.RawValue `asn1:"set"`
 }
 
 // parseCSRExtensions parses the attributes from a CSR and extracts any
@@ -3315,7 +2790,7 @@ func parseCSRExtensions(rawAttributes: []asn1.RawValue): (ret: []pkix.Extension,
 		var attr: Pkcs10Attribute
 		var rest: []byte
 		var parseErr: error
-		rest, parseErr = unmarshalPkcs10Attribute(rawAttr.FullBytes, &attr)
+		rest, parseErr = asn1.Unmarshal(rawAttr.FullBytes, &attr)
 		if (parseErr != null || len(rest) != 0 || len(attr.Values) == 0) {
 			// Ignore attributes that don't parse.
 			continue
@@ -3324,7 +2799,7 @@ func parseCSRExtensions(rawAttributes: []asn1.RawValue): (ret: []pkix.Extension,
 			continue
 		}
 		var extensions: []pkix.Extension
-		var _, err = unmarshalExtensions(attr.Values[0].FullBytes, &extensions)
+		var _, err = asn1.Unmarshal(attr.Values[0].FullBytes, &extensions)
 		if (err != null) {
 			return null, err
 		}
@@ -3345,52 +2820,12 @@ func parseCSRExtensions(rawAttributes: []asn1.RawValue): (ret: []pkix.Extension,
  * Migration note: anonymous struct types have no native Gecko
  * spelling, so the extensions attribute in CreateCertificateRequest
  * is this named shape, which lowers to the unexported
- * extensionRequestAttribute type. Struct tags have no native Gecko
- * spelling either, so the asn1:"set" tag on Value is carried by the
- * reflect.StructOf twin type below; marshaling goes through that
- * twin, so the DER encoding and the asn1 errors are unchanged.
+ * extensionRequestAttribute type.
  */
 
 interface ExtensionRequestAttribute {
 	Type: asn1.ObjectIdentifier
-	Value: [][]pkix.Extension
-}
-
-/**
- * Migration note: extensionRequestAttributeTaggedType is the tagged twin of
- * ExtensionRequestAttribute described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var extensionRequestAttributeTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Type", Type: reflect.TypeOf(asn1.ObjectIdentifier(null))},
-	{Name: "Value", Type: reflect.SliceOf(reflect.SliceOf(extensionTaggedType)), Tag: "asn1:\"set\""},
-})
-
-func extensionRequestAttributeValue(attr: ExtensionRequestAttribute): reflect.Value {
-	var v = reflect.New(extensionRequestAttributeTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(attr.Type))
-	v.Field(1).Set(extensionSlicesValue(attr.Value))
-	return v
-}
-
-func extensionRequestAttributeFromValue(v: reflect.Value): ExtensionRequestAttribute {
-	var attr: ExtensionRequestAttribute
-	attr.Type = v.Field(0).Interface().(asn1.ObjectIdentifier)
-	attr.Value = extensionSlicesFromValue(v.Field(1))
-	return attr
-}
-
-func marshalExtensionRequestAttribute(attr: ExtensionRequestAttribute): (der: []byte, err: error) {
-	return asn1.Marshal(extensionRequestAttributeValue(attr).Interface())
-}
-
-func unmarshalExtensionRequestAttribute(der: []byte, attr: *ExtensionRequestAttribute): (rest: []byte, err: error) {
-	var v = extensionRequestAttributeValue(*attr)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*attr) = extensionRequestAttributeFromValue(v)
-	return rest, err
+	Value: [][]pkix.Extension `asn1:"set"`
 }
 
 /**
@@ -3504,7 +2939,7 @@ func CreateCertificateRequest(rand: io.Reader, template: *CertificateRequest, pr
 			Type:  oidExtensionRequest,
 			Value: [][]pkix.Extension{extensions},
 		}
-		var b, err = marshalExtensionRequestAttribute(attr)
+		var b, err = asn1.Marshal(attr)
 		if (err != null) {
 			return null, errors.New("x509: failed to serialise extensions attribute: " + err.Error())
 		}
@@ -3535,7 +2970,7 @@ func CreateCertificateRequest(rand: io.Reader, template: *CertificateRequest, pr
 		RawAttributes: rawAttributes,
 	}
 	var tbsCSRContents: []byte
-	tbsCSRContents, err = marshalTbsCertificateRequest(tbsCSR)
+	tbsCSRContents, err = asn1.Marshal(tbsCSR)
 	if (err != null) {
 		return null, err
 	}
@@ -3550,7 +2985,7 @@ func CreateCertificateRequest(rand: io.Reader, template: *CertificateRequest, pr
 	cr.SignatureAlgorithm.Algorithm = algorithmIdentifier.Algorithm
 	cr.SignatureAlgorithm.Parameters = algorithmIdentifier.Parameters
 	cr.SignatureValue = asn1.BitString{Bytes: signature, BitLength: len(signature) * 8}
-	return marshalAsn1CertificateRequest(cr)
+	return asn1.Marshal(cr)
 }
 
 // ParseCertificateRequest parses a single certificate request from the
@@ -3561,7 +2996,7 @@ export ParseCertificateRequest
 func ParseCertificateRequest(asn1Data: []byte): (result: *CertificateRequest, err: error) {
 	var csr: Asn1CertificateRequest
 	var rest: []byte
-	rest, err = unmarshalAsn1CertificateRequest(asn1Data, &csr)
+	rest, err = asn1.Unmarshal(asn1Data, &csr)
 	if (err != null) {
 		return null, err
 	} else if (len(rest) != 0) {
@@ -3811,11 +3246,7 @@ export ExtraExtensions
 /**
  * Migration note: shape name is PascalCase and renamed from
  * certificateList; it lowers to the unexported asn1CertificateList
- * type. Its TBSCertList field carries asn1 struct tags, which have
- * no native Gecko spelling, so marshaling and unmarshaling go
- * through the reflect.StructOf twin type below, whose TBSCertList
- * field is the tagged twin of TbsCertificateList; the DER encoding
- * and the asn1 errors are unchanged.
+ * type.
  */
 
 interface Asn1CertificateList {
@@ -3827,117 +3258,17 @@ interface Asn1CertificateList {
 /**
  * Migration note: shape name is PascalCase; it lowers to the
  * unexported tbsCertificateList type, as before the migration.
- * Struct tags have no native Gecko spelling, so the asn1 tags on
- * Version, NextUpdate, RevokedCertificates and Extensions are
- * carried by the reflect.StructOf twin type below; marshaling and
- * unmarshaling go through that twin, so the DER encoding and the
- * asn1 errors are unchanged.
  */
 
 interface TbsCertificateList {
 	Raw: asn1.RawContent
-	Version: int
+	Version: int `asn1:"optional,default:0"`
 	Signature: pkix.AlgorithmIdentifier
 	Issuer: asn1.RawValue
 	ThisUpdate: time.Time
-	NextUpdate: time.Time
-	RevokedCertificates: []pkix.RevokedCertificate
-	Extensions: []pkix.Extension
-}
-
-/**
- * Migration note: tbsCertificateListTaggedType is the tagged twin of
- * TbsCertificateList described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var tbsCertificateListTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
-	{Name: "Version", Type: reflect.TypeOf(0), Tag: "asn1:\"optional,default:0\""},
-	{Name: "Signature", Type: algorithmIdentifierTaggedType},
-	{Name: "Issuer", Type: reflect.TypeOf(asn1.RawValue{})},
-	{Name: "ThisUpdate", Type: reflect.TypeOf(time.Time{})},
-	{Name: "NextUpdate", Type: reflect.TypeOf(time.Time{}), Tag: "asn1:\"optional\""},
-	{Name: "RevokedCertificates", Type: reflect.SliceOf(revokedCertificateTaggedType), Tag: "asn1:\"optional\""},
-	{Name: "Extensions", Type: reflect.SliceOf(extensionTaggedType), Tag: "asn1:\"tag:0,optional,explicit\""},
-})
-
-func tbsCertificateListValue(tbs: TbsCertificateList): reflect.Value {
-	var v = reflect.New(tbsCertificateListTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(tbs.Raw))
-	v.Field(1).Set(reflect.ValueOf(tbs.Version))
-	v.Field(2).Set(algorithmIdentifierValue(tbs.Signature))
-	v.Field(3).Set(reflect.ValueOf(tbs.Issuer))
-	v.Field(4).Set(reflect.ValueOf(tbs.ThisUpdate))
-	v.Field(5).Set(reflect.ValueOf(tbs.NextUpdate))
-	v.Field(6).Set(revokedCertificatesValue(tbs.RevokedCertificates))
-	v.Field(7).Set(extensionsValue(tbs.Extensions))
-	return v
-}
-
-func tbsCertificateListFromValue(v: reflect.Value): TbsCertificateList {
-	var tbs: TbsCertificateList
-	tbs.Raw = v.Field(0).Interface().(asn1.RawContent)
-	tbs.Version = v.Field(1).Interface().(int)
-	tbs.Signature = algorithmIdentifierFromValue(v.Field(2))
-	tbs.Issuer = v.Field(3).Interface().(asn1.RawValue)
-	tbs.ThisUpdate = v.Field(4).Interface().(time.Time)
-	tbs.NextUpdate = v.Field(5).Interface().(time.Time)
-	tbs.RevokedCertificates = revokedCertificatesFromValue(v.Field(6))
-	tbs.Extensions = extensionsFromValue(v.Field(7))
-	return tbs
-}
-
-func marshalTbsCertificateList(tbs: TbsCertificateList): (der: []byte, err: error) {
-	return asn1.Marshal(tbsCertificateListValue(tbs).Interface())
-}
-
-func unmarshalTbsCertificateList(der: []byte, tbs: *TbsCertificateList): (rest: []byte, err: error) {
-	var v = tbsCertificateListValue(*tbs)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*tbs) = tbsCertificateListFromValue(v)
-	return rest, err
-}
-
-/**
- * Migration note: asn1CertificateListTaggedType is the tagged twin of
- * Asn1CertificateList described above. Its fields have the same names,
- * order and types as the shape, plus the original asn1 struct tags,
- * which encoding/asn1 reads through reflect.
- */
-
-var asn1CertificateListTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "TBSCertList", Type: tbsCertificateListTaggedType},
-	{Name: "SignatureAlgorithm", Type: algorithmIdentifierTaggedType},
-	{Name: "SignatureValue", Type: reflect.TypeOf(asn1.BitString{})},
-})
-
-func asn1CertificateListValue(list: Asn1CertificateList): reflect.Value {
-	var v = reflect.New(asn1CertificateListTaggedType).Elem()
-	v.Field(0).Set(tbsCertificateListValue(list.TBSCertList))
-	v.Field(1).Set(algorithmIdentifierValue(list.SignatureAlgorithm))
-	v.Field(2).Set(reflect.ValueOf(list.SignatureValue))
-	return v
-}
-
-func asn1CertificateListFromValue(v: reflect.Value): Asn1CertificateList {
-	var list: Asn1CertificateList
-	list.TBSCertList = tbsCertificateListFromValue(v.Field(0))
-	list.SignatureAlgorithm = algorithmIdentifierFromValue(v.Field(1))
-	list.SignatureValue = v.Field(2).Interface().(asn1.BitString)
-	return list
-}
-
-func marshalAsn1CertificateList(list: Asn1CertificateList): (der: []byte, err: error) {
-	return asn1.Marshal(asn1CertificateListValue(list).Interface())
-}
-
-func unmarshalAsn1CertificateList(der: []byte, list: *Asn1CertificateList): (rest: []byte, err: error) {
-	var v = asn1CertificateListValue(*list)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	(*list) = asn1CertificateListFromValue(v)
-	return rest, err
+	NextUpdate: time.Time `asn1:"optional"`
+	RevokedCertificates: []pkix.RevokedCertificate `asn1:"optional"`
+	Extensions: []pkix.Extension `asn1:"tag:0,optional,explicit"`
 }
 
 /**
@@ -4041,7 +3372,7 @@ func CreateRevocationList(rand: io.Reader, template: *RevocationList, issuer: *C
 		}
 	}
 	var aki: []byte
-	aki, err = marshalAuthKeyId(AuthKeyId{Id: issuer.SubjectKeyId})
+	aki, err = asn1.Marshal(AuthKeyId{Id: issuer.SubjectKeyId})
 	if (err != null) {
 		return null, err
 	}
@@ -4084,7 +3415,7 @@ func CreateRevocationList(rand: io.Reader, template: *RevocationList, issuer: *C
 		tbsCertList.Extensions = append(tbsCertList.Extensions, template.ExtraExtensions...)
 	}
 	var tbsCertListContents: []byte
-	tbsCertListContents, err = marshalTbsCertificateList(tbsCertList)
+	tbsCertListContents, err = asn1.Marshal(tbsCertList)
 	if (err != null) {
 		return null, err
 	}
@@ -4096,7 +3427,7 @@ func CreateRevocationList(rand: io.Reader, template: *RevocationList, issuer: *C
 	if (err != null) {
 		return null, err
 	}
-	return marshalAsn1CertificateList(Asn1CertificateList{
+	return asn1.Marshal(Asn1CertificateList{
 		TBSCertList:        tbsCertList,
 		SignatureAlgorithm: algorithmIdentifier,
 		SignatureValue:     asn1.BitString{Bytes: signature, BitLength: len(signature) * 8},

@@ -11,7 +11,6 @@ import elliptic from "crypto/elliptic"
 import asn1 from "encoding/asn1"
 import errors from "errors"
 import fmt from "fmt"
-import reflect from "reflect"
 
 const ecPrivKeyVersion = 1
 
@@ -25,57 +24,14 @@ const ecPrivKeyVersion = 1
  * Per RFC 5915 the NamedCurveOID is marked as ASN.1 OPTIONAL, however in
  * most cases it is not.
  * Migration note: shape name is PascalCase; it lowers to the
- * unexported ecPrivateKey type, as before the migration. Struct tags
- * have no native Gecko spelling, so the
- * asn1:"optional,explicit,tag:0" tag on NamedCurveOID and the
- * asn1:"optional,explicit,tag:1" tag on PublicKey are carried by the
- * reflect.StructOf twin type below; marshaling and unmarshaling go
- * through that twin, so the DER encoding and the asn1 errors are
- * unchanged.
+ * unexported ecPrivateKey type, as before the migration.
  */
 
 interface EcPrivateKey {
 	Version: int
 	PrivateKey: []byte
-	NamedCurveOID: asn1.ObjectIdentifier
-	PublicKey: asn1.BitString
-}
-
-/**
- * Migration note: ecPrivateKeyTaggedType is the tagged twin of
- * EcPrivateKey described above. Its fields have the same names, order
- * and types as the shape, plus the original asn1 struct tags, which
- * encoding/asn1 reads through reflect.
- */
-
-var ecPrivateKeyTaggedType = reflect.StructOf([]reflect.StructField{
-	{Name: "Version", Type: reflect.TypeOf(0)},
-	{Name: "PrivateKey", Type: reflect.TypeOf([]byte(null))},
-	{Name: "NamedCurveOID", Type: reflect.TypeOf(asn1.ObjectIdentifier(null)), Tag: "asn1:\"optional,explicit,tag:0\""},
-	{Name: "PublicKey", Type: reflect.TypeOf(asn1.BitString{}), Tag: "asn1:\"optional,explicit,tag:1\""},
-})
-
-func ecPrivateKeyValue(priv: EcPrivateKey): reflect.Value {
-	var v = reflect.New(ecPrivateKeyTaggedType).Elem()
-	v.Field(0).Set(reflect.ValueOf(priv.Version))
-	v.Field(1).Set(reflect.ValueOf(priv.PrivateKey))
-	v.Field(2).Set(reflect.ValueOf(priv.NamedCurveOID))
-	v.Field(3).Set(reflect.ValueOf(priv.PublicKey))
-	return v
-}
-
-func marshalEcPrivateKey(priv: EcPrivateKey): (der: []byte, err: error) {
-	return asn1.Marshal(ecPrivateKeyValue(priv).Interface())
-}
-
-func unmarshalEcPrivateKey(der: []byte, priv: *EcPrivateKey): (rest: []byte, err: error) {
-	var v = ecPrivateKeyValue(*priv)
-	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
-	priv.Version = v.Field(0).Interface().(int)
-	priv.PrivateKey = v.Field(1).Interface().([]byte)
-	priv.NamedCurveOID = v.Field(2).Interface().(asn1.ObjectIdentifier)
-	priv.PublicKey = v.Field(3).Interface().(asn1.BitString)
-	return rest, err
+	NamedCurveOID: asn1.ObjectIdentifier `asn1:"optional,explicit,tag:0"`
+	PublicKey: asn1.BitString `asn1:"optional,explicit,tag:1"`
 }
 
 /**
@@ -127,7 +83,7 @@ func marshalECPrivateKeyWithOID(key: *ecdsa.PrivateKey, oid: asn1.ObjectIdentifi
 	if (err != null) {
 		return null, err
 	}
-	return marshalEcPrivateKey(EcPrivateKey{
+	return asn1.Marshal(EcPrivateKey{
 		Version:       1,
 		PrivateKey:    privateKey,
 		NamedCurveOID: oid,
@@ -139,7 +95,7 @@ func marshalECPrivateKeyWithOID(key: *ecdsa.PrivateKey, oid: asn1.ObjectIdentifi
 // suitable for NIST curves.
 
 func marshalECDHPrivateKey(key: *ecdh.PrivateKey): (der: []byte, err: error) {
-	return marshalEcPrivateKey(EcPrivateKey{
+	return asn1.Marshal(EcPrivateKey{
 		Version:    1,
 		PrivateKey: key.Bytes(),
 		PublicKey:  asn1.BitString{Bytes: key.PublicKey().Bytes()},
@@ -157,16 +113,16 @@ func parseECPrivateKey(namedCurveOID: *asn1.ObjectIdentifier, der: []byte): (key
 	var privKey: EcPrivateKey
 	// Migration note: the trailing-data check matches the shipped
 	// goroot; the src copy had drifted and lacked it.
-	var rest, unmarshalErr = unmarshalEcPrivateKey(der, &privKey)
+	var rest, unmarshalErr = asn1.Unmarshal(der, &privKey)
 	if (len(rest) > 0) {
 		return null, asn1.SyntaxError{Msg: "trailing data"}
 	}
 	if (unmarshalErr != null) {
-		var _, probeErr = unmarshalPkcs8(der, &Pkcs8{})
+		var _, probeErr = asn1.Unmarshal(der, &Pkcs8{})
 		if (probeErr == null) {
 			return null, errors.New("x509: failed to parse private key (use ParsePKCS8PrivateKey instead for this key format)")
 		}
-		var _, probeErr2 = unmarshalPkcs1PrivateKey(der, &Pkcs1PrivateKey{})
+		var _, probeErr2 = asn1.Unmarshal(der, &Pkcs1PrivateKey{})
 		if (probeErr2 == null) {
 			return null, errors.New("x509: failed to parse private key (use ParsePKCS1PrivateKey instead for this key format)")
 		}

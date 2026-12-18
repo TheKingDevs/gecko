@@ -2101,6 +2101,7 @@ package main
 import pkix from "example.com/pkix"
 import asn1 from "encoding/asn1"
 import hex from "encoding/hex"
+import big from "math/big"
 import time from "time"
 
 func main() {
@@ -2120,13 +2121,51 @@ func main() {
 	println(ext.Id.String(), ext.Critical, ext.Value)
 	var list = pkix.CertificateList{TBSCertList: pkix.TBSCertificateList{NextUpdate: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}}
 	println(list.HasExpired(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)))
+	// The asn1 shape tags must keep the DER wire format: optional
+	// parameters/critical/extensions are omitted when zero, the
+	// attribute value is a SET and CRL extensions are explicit [0].
+	var alg, err3 = asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}})
+	println(err3 == null, hex.EncodeToString(alg))
+	var algNull, err4 = asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}, Parameters: asn1.NullRawValue})
+	println(err4 == null, hex.EncodeToString(algNull))
+	var extDer, err5 = asn1.Marshal(pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 19}, Value: []byte{0x30, 0}})
+	println(err5 == null, hex.EncodeToString(extDer))
+	var extCrit, err6 = asn1.Marshal(pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 19}, Critical: true, Value: []byte{0x30, 3, 1, 1, 255}})
+	println(err6 == null, hex.EncodeToString(extCrit))
+	var atvSet, err7 = asn1.Marshal(pkix.AttributeTypeAndValueSET{Type: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 14}, Value: [][]pkix.AttributeTypeAndValue{{{Type: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: []byte{0x30, 0}}}}})
+	println(err7 == null, hex.EncodeToString(atvSet))
+	var revoked, err8 = asn1.Marshal(pkix.RevokedCertificate{SerialNumber: big.NewInt(2002), RevocationTime: time.Date(2024, 5, 7, 0, 0, 0, 0, time.UTC)})
+	println(err8 == null, hex.EncodeToString(revoked))
+	var issuer: pkix.Name
+	issuer.CommonName = "Issuer"
+	issuer.Organization = ["Org"]
+	var tbs = pkix.TBSCertificateList{Version: 1, Signature: pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}, Parameters: asn1.NullRawValue}, Issuer: issuer.ToRDNSequence(), ThisUpdate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC), NextUpdate: time.Date(2025, 5, 8, 0, 0, 0, 0, time.UTC), RevokedCertificates: []pkix.RevokedCertificate{{SerialNumber: big.NewInt(2001), RevocationTime: time.Date(2024, 5, 6, 0, 0, 0, 0, time.UTC)}}, Extensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 35}, Value: []byte{0x30, 7, 0x80, 5, 1, 2, 3, 4, 5}}}}
+	var tbsDer, err9 = asn1.Marshal(tbs)
+	println(err9 == null, hex.EncodeToString(tbsDer))
+	var tbsMin, err10 = asn1.Marshal(pkix.TBSCertificateList{Signature: pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 3, 101, 112}}, Issuer: issuer.ToRDNSequence(), ThisUpdate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC)})
+	println(err10 == null, hex.EncodeToString(tbsMin))
+	var certList, err11 = asn1.Marshal(pkix.CertificateList{TBSCertList: tbs, SignatureAlgorithm: tbs.Signature, SignatureValue: asn1.BitString{Bytes: []byte{1, 2, 3}, BitLength: 24}})
+	println(err11 == null, hex.EncodeToString(certList))
+	var parsed: pkix.CertificateList
+	var rest2, err12 = asn1.Unmarshal(certList, &parsed)
+	println(err12 == null, len(rest2), parsed.TBSCertList.Version, parsed.TBSCertList.Issuer.String(), len(parsed.TBSCertList.RevokedCertificates), len(parsed.TBSCertList.Extensions))
 }
 EOF
 	check_project pkix '2.5.4.42=x,CN=a\,b\+c,O=Org,C=BR+C=US
 true 3042311630090603550406130242523009060355040613025553310c300a060355040a13034f7267310e300c06035504031305612c622b63310a3008060355042a130178
 true 0 2.5.4.42=x,CN=a\,b\+c,O=Org,C=BR+C=US [BR US] a,b+c 5
 1.2.3.9 true [5 0]
-true'
+true
+true 300b06092a864886f70d01010b
+true 300d06092a864886f70d01010b0500
+true 30090603551d1304023000
+true 300f0603551d130101ff040530030101ff
+true 301a06092a864886f70d01090e310d300b30090603551d1104023000
+true 3013020207d2170d3234303530373030303030305a
+true 307e020101300d06092a864886f70d01010b0500301f310c300a060355040a13034f7267310f300d06035504031306497373756572170d3234303530383030303030305a170d3235303530383030303030305a30153013020207d1170d3234303530363030303030305aa014301230100603551d230409300780050102030405
+true 3037300506032b6570301f310c300a060355040a13034f7267310f300d06035504031306497373756572170d3234303530383030303030305a
+true 308195307e020101300d06092a864886f70d01010b0500301f310c300a060355040a13034f7267310f300d06035504031306497373756572170d3234303530383030303030305a170d3235303530383030303030305a30153013020207d1170d3234303530363030303030305aa014301230100603551d230409300780050102030405300d06092a864886f70d01010b0500030400010203
+true 0 1 CN=Issuer,O=Org 1 1'
 }
 
 check_constraint() {
