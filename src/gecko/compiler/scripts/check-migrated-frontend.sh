@@ -6,7 +6,8 @@
 # The migrated syntax package is the language core moving out of the
 # overlay in slices: scanner, tokens and the while loop first, then
 # typed declarations, parenthesized headers and ES imports, then
-# null-safety lowering. This gate
+# null-safety lowering, then templates and print/error/throw.
+# This gate
 # builds a compile tool whose syntax package is the migrated one and
 # runs both compilers over the same programs:
 #
@@ -291,7 +292,7 @@ func main() {
 	case total > 0: {
 		total++
 	}
-	default: {
+	default {
 		total--
 	}
 	}
@@ -485,6 +486,137 @@ func find() *int { return null }
 
 var value = find()?. + 1
 EOF
+cat > "$fixtures/print.gk" <<'EOF'
+package main
+
+import os from "os"
+
+var name: string = "gecko"
+var msg = println("hello", name)
+var text: string = print("value=", 42)
+var explicit: string = print(string, "x", 1)
+var quoted: string = quote(name)
+var answer: string = input("Name: ")
+
+func greet(): string {
+	return print("hi ", name)
+}
+
+func main() {
+	println("hello", name, 42, null)
+	print("a", "b")
+	println(os.Stdout, "to writer")
+	_ = msg
+	_ = text
+	_ = explicit
+	_ = quoted
+	_ = answer
+	_ = greet()
+}
+EOF
+cat > "$fixtures/error-throw.gk" <<'EOF'
+package main
+
+var cause: error = error("root cause")
+var wrapped: error = error(`failed: ${cause}`)
+var plain: error = error("plain", cause)
+var converted: error = error(cause)
+
+func risky(n: int) {
+	if (n == 0) {
+		throw "zero"
+	}
+	if (n < 0) {
+		throw `negative: ${n}`
+	}
+	if (n == 42) {
+		throw cause
+	}
+	if (n == 43) {
+		throw error("constructed", cause)
+	}
+}
+
+func main() {
+	_ = wrapped
+	_ = plain
+	_ = converted
+	risky(1)
+}
+EOF
+cat > "$fixtures/template-spec.gk" <<'EOF'
+package main
+
+var price: number = 3.14159
+var width: int = 8
+var padded: string = `price=${price:.2f}`
+var zero: string = `n=${42:05d}`
+var dynamic: string = `price=${price:*.*f, width, 3}`
+var nested: string = `outer ${`inner ${price:.1f}`}`
+EOF
+cat > "$fixtures/try-catch.gk" <<'EOF'
+package main
+
+func main() {
+	try {
+		throw "zero"
+	} catch (e) {
+		println(`erro: ${e}`)
+	}
+}
+EOF
+cat > "$fixtures/template-empty.gk" <<'EOF'
+package main
+
+var s: string = `value=${}`
+EOF
+cat > "$fixtures/template-bad-spec.gk" <<'EOF'
+package main
+
+var x: int = 1
+var s: string = `value=${x:zz}`
+EOF
+cat > "$fixtures/template-verb-type.gk" <<'EOF'
+package main
+
+var s: string = `value=${"abc":05d}`
+EOF
+cat > "$fixtures/print-error-context.gk" <<'EOF'
+package main
+
+var err: error = print("failed")
+EOF
+cat > "$fixtures/throw-print.gk" <<'EOF'
+package main
+
+func main() {
+	throw print("failed")
+}
+EOF
+cat > "$fixtures/error-no-message.gk" <<'EOF'
+package main
+
+var err: error = error()
+EOF
+cat > "$fixtures/error-cause-type.gk" <<'EOF'
+package main
+
+var err: error = error("failed", 42)
+EOF
+cat > "$fixtures/default-colon.gk" <<'EOF'
+package main
+
+func f(n: int): int {
+	switch (n) {
+	case 1: {
+		return 1
+	}
+	default: {
+		return 0
+	}
+	}
+}
+EOF
 cat > "$fixtures/untyped-param.gk" <<'EOF'
 package main
 
@@ -669,13 +801,17 @@ expect_parity ternary.gk
 expect_parity coalesce.gk
 expect_parity optchain.gk
 expect_parity null-safety.gk
+expect_parity template.gk
+expect_parity template-first.gk
+expect_parity print.gk
+expect_parity error-throw.gk
+expect_parity template-spec.gk
 
-expect_pending template.gk 'template interpolation is not yet supported by this compiler frontend'
-expect_pending template-first.gk 'template interpolation is not yet supported by this compiler frontend'
 expect_pending untyped-param.gk 'untyped parameter is not yet supported by this compiler frontend'
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
 expect_pending export.gk 'export declarations are not yet supported by this compiler frontend'
 expect_pending bare-loop-var.gk 'undefined: i'
+expect_pending try-catch.gk 'try/catch is not yet supported by this compiler frontend'
 
 expect_invalid while-noparens.gk 'while requires parentheses'
 expect_invalid while-empty.gk 'while requires a condition'
@@ -690,6 +826,14 @@ expect_invalid inof-list.gk 'binds one variable'
 expect_invalid typed-var-missing-type.gk 'expected type'
 expect_invalid ternary-missing-colon.gk 'expected : in ternary expression'
 expect_invalid optchain-bad.gk 'expected name, [ or ( after ?.'
+expect_invalid template-empty.gk 'empty template expression'
+expect_invalid template-bad-spec.gk 'invalid template format spec'
+expect_invalid template-verb-type.gk 'does not accept string'
+expect_invalid print-error-context.gk 'does not build an error'
+expect_invalid throw-print.gk 'throw print(...) is not supported'
+expect_invalid error-no-message.gk 'error(...) requires a message'
+expect_invalid error-cause-type.gk 'cause must be an error'
+expect_invalid default-colon.gk "'default:' is not Gecko syntax"
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2

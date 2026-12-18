@@ -51,6 +51,7 @@ interface Parser {
 	geckoNamedImports: map[string]string // named import local name -> backing selector
 	geckoFuncResult: boolean // parsing a function result list
 	geckoUseRuntime: boolean // Gecko null-safety helpers are needed
+	geckoUseFmt: boolean // Gecko templates/print calls need fmt
 	top: boolean   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -122,6 +123,7 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.geckoNamedImports = null
 	p.geckoFuncResult = false
 	p.geckoUseRuntime = false
+	p.geckoUseFmt = false
 	p.base = file
 	p.first = null
 	p.errcnt = 0
@@ -306,7 +308,7 @@ func (p: *Parser) syntaxErrorAt(pos: Pos, msg: string) {
 	case strings.HasPrefix(msg, "expected "): {
 		msg = ", " + msg
 	}
-	default: {
+	default {
 		// plain error - we don't care about current token
 		p.errorAt(pos, "syntax error: "+msg)
 		return
@@ -334,7 +336,7 @@ func (p: *Parser) syntaxErrorAt(pos: Pos, msg: string) {
 		tok = p.scanner.op.String()
 		tok += tok
 	}
-	default: {
+	default {
 		tok = tokstring(p.scanner.tok)
 	}
 	}
@@ -537,7 +539,7 @@ func (p: *Parser) fileOrNil(): *File {
 				}
 			}
 		}
-		default: {
+		default {
 			if (p.gecko && p.scanner.tok == _Name && (p.scanner.lit == "class" || p.scanner.lit == "export")) {
 				// Their lowering has not moved to this frontend yet.
 				p.syntaxError(p.scanner.lit + " declarations are not yet supported by this compiler frontend")
@@ -565,8 +567,17 @@ func (p: *Parser) fileOrNil(): *File {
 	// p.tok == _EOF
 	p.clearPragma()
 	f.EOF = p.pos()
-	if (p.gecko && p.geckoUseRuntime) {
-		p.geckoEnsureRuntimeHelpers(f)
+	if (p.gecko) {
+		var lowered, needsFmt = geckoLowerPrints(p, f)
+		if (lowered) {
+			p.geckoUseRuntime = true
+		}
+		if (needsFmt || p.geckoUseFmt) {
+			geckoEnsureFmt(f)
+		}
+		if (p.geckoUseRuntime) {
+			p.geckoEnsureRuntimeHelpers(f)
+		}
 	}
 	return f
 }
@@ -1013,7 +1024,7 @@ func (p: *Parser) typeDecl(group: *Group): Decl {
 			p.next()
 			d.Type = p.sliceType(pos)
 		}
-		default: {
+		default {
 			// d.Name "[" ...
 			d.Type = p.arrayType(pos, null)
 		}
@@ -1208,7 +1219,7 @@ func (p: *Parser) funcDeclOrNil(): *FuncDecl {
 		case 0: {
 			p.error("method has no receiver")
 		}
-		default: {
+		default {
 			p.error("method has multiple receivers")
 			// Migration note: fallthrough has no native Gecko spelling;
 			// the next clause body is duplicated here.
@@ -1452,7 +1463,11 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 		return p.name()
 	}
 	case _Literal: {
-		return p.oliteral()
+		var lit = p.oliteral()
+		if (p.gecko && lit != null && lit.Kind == StringLit && len(lit.Value) > 1 && lit.Value[0] == '`' && strings.Contains(lit.Value, "${")) {
+			return p.geckoTemplateLit(lit)
+		}
+		return lit
 	}
 	case _Lbrace: {
 		return p.literalVal()
@@ -1508,7 +1523,7 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 	case _Lbrack, _Chan, _Map, _Struct, _Interface: {
 		return p.type_()
 	}
-	default: {
+	default {
 		var x = p.badExpr()
 		p.syntaxError("expected expression")
 		p.advance(_Rparen, _Rbrack, _Rbrace)
@@ -1590,7 +1605,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 					 */
 					x = geckoOptChain(pos, x, p.pexpr(recv, false))
 				}
-				default: {
+				default {
 					p.syntaxError("expected name, [ or ( after ?.")
 					x = p.badExpr()
 				}
@@ -1611,7 +1626,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 					x = geckoUnwrap(pos, x)
 				}
 			}
-			default: {
+			default {
 				breakLoop = true
 				break
 			}
@@ -1645,7 +1660,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 				}
 				p.want(_Rparen)
 			}
-			default: {
+			default {
 				p.syntaxError("expected name or (")
 				p.advance(_Semi, _Rparen)
 			}
@@ -1765,7 +1780,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 			n.Type = x
 			x = n
 		}
-		default: {
+		default {
 			breakLoop = true
 			break
 		}
@@ -2259,7 +2274,7 @@ func (p: *Parser) fieldDecl(styp: *StructType) {
 			p.addField(styp, pos, null, typ, tag)
 		}
 	}
-	default: {
+	default {
 		p.syntaxError("expected field name or embedded type")
 		p.advance(_Semi, _Rbrace)
 	}
@@ -2301,15 +2316,6 @@ func (p: *Parser) arrayOrTArgs(): Expr {
 
 func (p: *Parser) oliteral(): *BasicLit {
 	if (p.scanner.tok == _Literal) {
-		if (p.gecko && p.scanner.kind == StringLit && strings.HasPrefix(p.scanner.lit, "`") && strings.Contains(p.scanner.lit, "${")) {
-			/**
-			 * The scanner already reads a whole template literal,
-			 * interpolations included; lowering them has not moved
-			 * to this frontend yet. Reject instead of compiling the
-			 * raw text as a plain string.
-			 */
-			p.syntaxError("template interpolation is not yet supported by this compiler frontend")
-		}
 		var b = new(BasicLit)
 		b.expr.node.pos = p.pos()
 		b.Value = p.scanner.lit
@@ -2411,7 +2417,7 @@ func (p: *Parser) methodDecl(): *Field {
 		}
 		f.Type = t
 	}
-	default: {
+	default {
 		// embedded type
 		f.Type = p.qualifiedName(name)
 	}
@@ -2521,7 +2527,8 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 		f.Name = name
 		// Gecko: "name: Type"
 		if (p.gecko && p.got(_Colon)) {
-			if (p.scanner.tok == _DotDotDot) { // Gecko: "name: ...Type"
+			// Gecko: "name: ...Type"
+			if (p.scanner.tok == _DotDotDot) {
 				var t = new(DotsType)
 				t.expr.node.pos = p.pos()
 				p.next()
@@ -2801,7 +2808,7 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 				s.Value = p.expr()
 				return s
 			}
-			default: {
+			default {
 				// expr
 				var s = new(ExprStmt)
 				s.simpleStmt.stmt.node.pos = lhs.Pos()
@@ -2846,7 +2853,7 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 			return p.newAssignStmt(pos, op, lhs, rhs)
 		}
 	}
-	default: {
+	default {
 		p.syntaxError("expected := or = or comma")
 		p.advance(_Semi, _Rbrace)
 		// make the best of what we have
@@ -3183,7 +3190,8 @@ func (p: *Parser) geckoWhileStmt(): Stmt {
 func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: SimpleStmt) {
 	p.want(keyword)
 	var end = _Lbrace
-	if (p.gecko && p.got(_Lparen)) { // Gecko: parenthesized header
+	// Gecko: parenthesized header
+	if (p.gecko && p.got(_Lparen)) {
 		end = _Rparen
 	}
 	if (p.scanner.tok == end) {
@@ -3314,7 +3322,7 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 		var s = sExprStmt5
 		cond = s.X
 	}
-	default: {
+	default {
 		var s = condStmt
 		/**
 		 * A common syntax error is to write '=' instead of '==',
@@ -3346,7 +3354,6 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
  * to _geckoV, checks it with the injected _geckoIsNil helper and only
  * then runs the member expression, which was parsed against _geckoV.
  */
-
 func geckoCallNode(pos: Pos, fun: Expr, args: []Expr): Expr {
 	var call = new(CallExpr)
 	call.expr.node.pos = pos
@@ -3521,7 +3528,7 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	var rewrites = make(map[string]string)
 	{
 		var helper: string
-		for (_, helper = range []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoEvalArg"}) {
+		for (_, helper = range []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin", "_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue"}) {
 			rewrites[helper] = helper + suffix
 		}
 	}
@@ -3543,7 +3550,11 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	 */
 	const helpers = `package geckohelpers
 
+import _geckoBufio "bufio"
+import _geckoHelperFmt "fmt"
+import _geckoOS "os"
 import _geckoReflect "reflect"
+import _geckoStrings "strings"
 
 //go:noinline
 func _geckoTernary(cond bool, thenValue any, elseValue any) any {
@@ -3578,13 +3589,203 @@ func _geckoUnwrap(v any) any {
 	return v
 }
 
-// _geckoEvalArg is the identity. Null-safety lowering wraps the null
-// literal in it so the closure-local binding gets the any type.
+var _geckoStdin = _geckoBufio.NewReader(_geckoOS.Stdin)
+
+//go:noinline
+func _geckoInput(prompt ...any) string {
+	for _, part := range prompt {
+		_geckoOS.Stdout.WriteString(_geckoSprint(part))
+	}
+	line, _ := _geckoStdin.ReadString('\n')
+	return _geckoStrings.TrimSpace(line)
+}
+
+// _geckoSprint is print in a string context: it formats exactly like
+// print (null renders as "null") and writes nothing. A writer argument
+// is a value here, not a destination: the role was decided by context.
+func _geckoSprint(args ...any) string {
+	_geckoNormalizePrintArgs(args)
+	return _geckoHelperFmt.Sprint(args...)
+}
+
+// _geckoSprintln is println in a string context, trailing newline and
+// operand spacing included, like fmt.Sprintln.
+func _geckoSprintln(args ...any) string {
+	_geckoNormalizePrintArgs(args)
+	return _geckoHelperFmt.Sprintln(args...)
+}
+
+// _geckoWrappedError is the error built by the error constructor and
+// by throwing a string. causes keeps the chain errors.Is/As walk,
+// like %w.
+type _geckoWrappedError struct {
+	msg    string
+	causes []error
+}
+
+func (e *_geckoWrappedError) Error() string { return e.msg }
+
+func (e *_geckoWrappedError) Unwrap() []error { return e.causes }
+
+// _geckoWrapError finishes an error message with its causes: a cause
+// is appended to the message when the text does not already contain
+// it, and kept in the chain either way.
+func _geckoWrapError(msg string, causes []error) error {
+	for _, cause := range causes {
+		text := cause.Error()
+		if msg == "" {
+			msg = text
+		} else if !_geckoStrings.Contains(msg, text) {
+			msg += ": " + text
+		}
+	}
+	return &_geckoWrappedError{msg: msg, causes: causes}
+}
+
+// _geckoMakeError builds an error from formatted values and causes.
+// An argument that is itself an error is a cause, not a value. A nil
+// error argument is dropped, so passing a possibly-nil cause is safe
+// either way.
+func _geckoMakeError(args []any) error {
+	var values []any
+	var causes []error
+	for _, arg := range args {
+		if arg == nil || _geckoIsNil(arg) {
+			continue
+		}
+		if cause, ok := arg.(error); ok {
+			causes = append(causes, cause)
+			continue
+		}
+		values = append(values, arg)
+	}
+	_geckoNormalizePrintArgs(values)
+	return _geckoWrapError(_geckoHelperFmt.Sprint(values...), causes)
+}
+
+// _geckoError is the error(message, causes...) constructor. A single
+// error argument is that error unchanged and a single nil is nil, so
+// the conversion spelling error(err) / error(null) keeps its meaning.
+//
+//go:noinline
+func _geckoError(args ...any) error {
+	if len(args) == 1 {
+		if args[0] == nil {
+			return nil
+		}
+		if err, ok := args[0].(error); ok {
+			return err
+		}
+	}
+	return _geckoMakeError(args)
+}
+
+// _geckoErrorTemplate builds the error for a message template.
+// interpolated holds every interpolation value: one that is itself an
+// error joins the chain as a cause, the rest only contributed text.
+// rest holds the explicit arguments after the message, treated like
+// _geckoMakeError arguments.
+//
+//go:noinline
+func _geckoErrorTemplate(msg string, interpolated []any, rest []any) error {
+	var causes []error
+	for _, value := range interpolated {
+		if cause, ok := value.(error); ok && cause != nil && !_geckoIsNil(cause) {
+			causes = append(causes, cause)
+		}
+	}
+	values := []any{msg}
+	for _, arg := range rest {
+		if arg == nil || _geckoIsNil(arg) {
+			continue
+		}
+		if cause, ok := arg.(error); ok {
+			causes = append(causes, cause)
+			continue
+		}
+		values = append(values, arg)
+	}
+	_geckoNormalizePrintArgs(values)
+	return _geckoWrapError(_geckoHelperFmt.Sprint(values...), causes)
+}
+
+// _geckoThrowValue converts a thrown value whose type is not spelled
+// in the source: a string becomes an error, an error is raised
+// unchanged, and any other value is raised as-is for catch.
+//
+//go:noinline
+func _geckoThrowValue(value any) any {
+	switch thrown := value.(type) {
+	case string:
+		return _geckoError(thrown)
+	case error:
+		return thrown
+	}
+	return value
+}
+
+// _geckoEvalArg is the identity. print/println/input arguments are
+// wrapped in it at lowering time so each argument is a call and the
+// arguments evaluate strictly left to right; see geckoWrapEvalArgs.
 //
 //go:noinline
 func _geckoEvalArg(v any) any {
 	return v
 }
+
+//go:noinline
+func _geckoPrintArg(v any) any {
+	if _geckoIsNil(v) {
+		return "null"
+	}
+	return v
+}
+
+type _geckoWriteTarget interface {
+	Write(p []byte) (int, error)
+}
+
+// _geckoSplitWriter implements the documented print/println writer rule,
+// matching the bridge: when the first argument implements
+// Write([]byte) (int, error) it is the output target and the remaining
+// arguments are the values; otherwise everything prints to stdout. This
+// also applies to a lone writer argument, so println(w) writes just the
+// newline to w; print a writer value itself by converting it first.
+func _geckoSplitWriter(args []any) (_geckoWriteTarget, []any) {
+	if len(args) > 0 {
+		if w, ok := args[0].(_geckoWriteTarget); ok {
+			return w, args[1:]
+		}
+	}
+	return nil, args
+}
+
+func _geckoNormalizePrintArgs(args []any) {
+	for i, arg := range args {
+		args[i] = _geckoPrintArg(arg)
+	}
+}
+
+//go:noinline
+func _geckoPrint(args ...any) (int, error) {
+	w, rest := _geckoSplitWriter(args)
+	_geckoNormalizePrintArgs(rest)
+	if w != nil {
+		return _geckoHelperFmt.Fprint(w, rest...)
+	}
+	return _geckoHelperFmt.Print(rest...)
+}
+
+//go:noinline
+func _geckoPrintln(args ...any) (int, error) {
+	w, rest := _geckoSplitWriter(args)
+	_geckoNormalizePrintArgs(rest)
+	if w != nil {
+		return _geckoHelperFmt.Fprintln(w, rest...)
+	}
+	return _geckoHelperFmt.Println(rest...)
+}
+
 `
 	var q = new(Parser)
 	var helperSrc = strings.Repeat("\n", int(f.EOF.Line())+2) + helpers
@@ -3599,13 +3800,2331 @@ func _geckoEvalArg(v any) any {
 		var decl: Decl
 		for (_, decl = range hf.DeclList) {
 			var imp, ok = decl.(*ImportDecl)
-			if (ok && imp.LocalPkgName != null && imp.Path != null && imp.LocalPkgName.Value == "_geckoReflect") {
-				imp.Path.Value = "\"reflect\""
+			if (ok && imp.LocalPkgName != null && imp.Path != null) {
+				switch (imp.LocalPkgName.Value) {
+				case "_geckoBufio": {
+					imp.Path.Value = "\"bufio\""
+				}
+				case "_geckoHelperFmt": {
+					imp.Path.Value = "\"fmt\""
+				}
+				case "_geckoOS": {
+					imp.Path.Value = "\"os\""
+				}
+				case "_geckoReflect": {
+					imp.Path.Value = "\"reflect\""
+				}
+				case "_geckoStrings": {
+					imp.Path.Value = "\"strings\""
+				}
+				}
 			}
 		}
 	}
 	geckoRenameHelpers(hf, rewrites)
 	f.DeclList = append(f.DeclList, hf.DeclList...)
+}
+
+/**
+ * Template and print/error lowering. A template literal becomes string
+ * concatenation with fmt Sprint/Sprintf leaves, each interpolated
+ * value normalized by _geckoPrintArg so null renders as "null" exactly
+ * as in print. print/println/input, the error(...) constructor and
+ * throw are lowered by a whole-file pass below, because whether a
+ * name is shadowed and which role a print call plays depends on
+ * declarations and context across the file.
+ */
+func geckoBasicLit(value: string, pos: Pos): *BasicLit {
+	var b = new(BasicLit)
+	b.expr.node.pos = pos
+	b.Value = value
+	b.Kind = StringLit
+	return b
+}
+
+func geckoStringLit(s: string, pos: Pos): *BasicLit {
+	return geckoBasicLit(strconv.Quote(s), pos)
+}
+
+func geckoEnsureFmt(f: *File) {
+	{
+		var decl: Decl
+		for (_, decl = range f.DeclList) {
+			var imp, ok = decl.(*ImportDecl)
+			if (ok && imp.LocalPkgName != null && imp.LocalPkgName.Value == "_geckoFmt") {
+				return
+			}
+		}
+	}
+	var name = NewName(f.PkgName.Pos(), "_geckoFmt")
+	var imp = new(ImportDecl)
+	imp.decl.node.pos = name.Pos()
+	imp.LocalPkgName = name
+	imp.Path = geckoBasicLit("\"fmt\"", name.Pos())
+	f.DeclList = append([]Decl{imp}, f.DeclList...)
+}
+
+// geckoTemplateClose finds the closing } of an interpolation, ignoring
+// braces inside quoted strings and nested expressions.
+func geckoTemplateClose(s: string, start: int): (out: int, out2: boolean) {
+	var depth = 0
+	var quote: byte = 0
+	{
+		var i: int
+		for (i = start; i < len(s); i++) {
+			var c = s[i]
+			if (quote != 0) {
+				if (c == '\\') {
+					i++
+					continue
+				}
+				if (c == quote) {
+					quote = 0
+				}
+				continue
+			}
+			switch (c) {
+			case '"', '\'', '`': {
+				quote = c
+			}
+			case '{', '[', '(': {
+				depth++
+			}
+			case '}': {
+				if (depth == 0) {
+					return i, true
+				}
+				depth--
+			}
+			case ')', ']': {
+				if (depth > 0) {
+					depth--
+				}
+			}
+			}
+		}
+	}
+	return 0, false
+}
+
+/**
+ * geckoSplitSpec separates a format spec after a top-level colon. A
+ * ternary colon is not a format spec; nested colons (slices, maps,
+ * templates) are skipped by tracking bracket depth. The returned
+ * offsets locate the trimmed expression and spec inside the
+ * interpolation for diagnostics; specOff is -1 when there is no spec
+ * colon.
+ */
+func geckoSplitSpec(s: string): (expr: string, spec: string, exprOff: int, specOff: int) {
+	var depth = 0
+	var quote: byte = 0
+	var ternary = false
+	var trim = func(part: string, off: int): (string, int) {
+		var lead = len(part) - len(strings.TrimLeft(part, " \t\r\n"))
+		return strings.TrimSpace(part), off + lead
+	}
+	{
+		var i: int
+		for (i = 0; i < len(s); i++) {
+			var c = s[i]
+			if (quote != 0) {
+				if (c == '\\') {
+					i++
+					continue
+				}
+				if (c == quote) {
+					quote = 0
+				}
+				continue
+			}
+			switch (c) {
+			case '"', '\'', '`': {
+				quote = c
+			}
+			case '{', '[', '(': {
+				depth++
+			}
+			case '}', ']', ')': {
+				if (depth > 0) {
+					depth--
+				}
+			}
+			case '?': {
+				if (depth == 0) {
+					ternary = true
+				}
+			}
+			case ':': {
+				if (depth == 0 && !ternary) {
+					expr, exprOff = trim(s[:i], 0)
+					spec, specOff = trim(s[i+1:], i+1)
+					return expr, spec, exprOff, specOff
+				}
+			}
+			}
+		}
+	}
+	expr, exprOff = trim(s, 0)
+	return expr, "", exprOff, -1
+}
+
+/**
+ * geckoSplitTopCommas splits s on commas that are not nested in
+ * brackets or quotes. Template format specs use it for dynamic
+ * width/precision: ${price:*.*f, width, 3}.
+ */
+func geckoSplitTopCommas(s: string): []string {
+	var parts: []string
+	var depth = 0
+	var quote: byte = 0
+	var start = 0
+	{
+		var i: int
+		for (i = 0; i < len(s); i++) {
+			var c = s[i]
+			if (quote != 0) {
+				if (c == '\\' && quote != '`') {
+					i++
+					continue
+				}
+				if (c == quote) {
+					quote = 0
+				}
+				continue
+			}
+			switch (c) {
+			case '"', '\'', '`': {
+				quote = c
+			}
+			case '{', '[', '(': {
+				depth++
+			}
+			case '}', ']', ')': {
+				if (depth > 0) {
+					depth--
+				}
+			}
+			case ',': {
+				if (depth == 0) {
+					parts = append(parts, strings.TrimSpace(s[start:i]))
+					start = i + 1
+				}
+			}
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
+}
+
+/**
+ * geckoValidateFormatSpec checks one template format spec (without
+ * the leading '%') against the format grammar: flags, width,
+ * precision, explicit argument indexes and one verb, with dynamic
+ * width/precision stars matching the comma-separated arguments after
+ * the spec. It returns the diagnostic message, or "" when the spec is
+ * valid. The verb-versus-type check happens later, where declared
+ * types are known.
+ */
+func geckoValidateFormatSpec(spec: string, dynamic: int): string {
+	var malformed = "invalid template format spec " + strconv.Quote(spec)
+	if (spec == "") {
+		return "invalid template format spec: empty spec after ':'"
+	}
+	var i = 0
+	var stars = 0
+	var parseIndex = func(): boolean {
+		if (i >= len(spec) || spec[i] != '[') {
+			return true
+		}
+		var j = i + 1
+		var value = 0
+		for (j < len(spec) && spec[j] >= '0' && spec[j] <= '9') {
+			value = value*10 + int(spec[j]-'0')
+			j++
+		}
+		if (j == i+1 || j >= len(spec) || spec[j] != ']' || value < 1 || value > dynamic+1) {
+			return false
+		}
+		i = j + 1
+		return true
+	}
+	for (i < len(spec) && strings.ContainsRune("#0+- ", rune(spec[i]))) {
+		i++
+	}
+	var parseStarOrDigits = func(): boolean {
+		if (!parseIndex()) {
+			return false
+		}
+		if (i < len(spec) && spec[i] == '*') {
+			stars++
+			i++
+			return true
+		}
+		for (i < len(spec) && spec[i] >= '0' && spec[i] <= '9') {
+			i++
+		}
+		return true
+	}
+	if (!parseStarOrDigits()) {
+		return malformed
+	}
+	if (i < len(spec) && spec[i] == '.') {
+		i++
+		if (!parseStarOrDigits()) {
+			return malformed
+		}
+	}
+	if (!parseIndex()) {
+		return malformed
+	}
+	if (i != len(spec)-1) {
+		return malformed
+	}
+	var verb = spec[i]
+	if (verb == 'w') {
+		return "invalid template format spec " + strconv.Quote(spec) + ": the w verb has no template spelling; interpolate the cause or pass it as a cause argument to error(...)"
+	}
+	if (!strings.ContainsRune("vTtbcdoOqUxXeEfFgGsp", rune(verb))) {
+		return "invalid template format spec " + strconv.Quote(spec) + ": unknown verb " + strconv.Quote(string([]byte{verb}))
+	}
+	if (stars != dynamic) {
+		var noun = "dynamic arguments"
+		if (stars == 1) {
+			noun = "dynamic argument"
+		}
+		return "invalid template format spec " + strconv.Quote(spec) + ": requires " + strconv.Itoa(stars) + " " + noun + " after the spec, found " + strconv.Itoa(dynamic)
+	}
+	return ""
+}
+
+// geckoOffsetPos returns the source position of the byte at offset in
+// a template literal's raw value, counting from the opening backtick.
+func geckoOffsetPos(lit: *BasicLit, offset: int): Pos {
+	var line = lit.Pos().Line()
+	var col = lit.Pos().Col()
+	{
+		var i: int
+		for (i = 0; i < offset && i < len(lit.Value); i++) {
+			if (lit.Value[i] == '\n') {
+				line++
+				col = 1
+			} else {
+				col++
+			}
+		}
+	}
+	return MakePos(lit.Pos().Base(), line, col)
+}
+
+/**
+ * geckoTemplateExpr parses one interpolation expression with a
+ * sub-parser whose positions map back into the template. A malformed
+ * expression (`${1 +}`) or trailing tokens (`${1 2}`) are one clear
+ * diagnostic at the interpolation, with a placeholder value so the
+ * backend never sees a bad expression node.
+ */
+func (p: *Parser) geckoTemplateExpr(src: string, pos: Pos): Expr {
+	src = strings.TrimSpace(src)
+	if (src == "") {
+		p.errorAt(pos, "empty template expression")
+		return geckoStringLit("", pos)
+	}
+	var firstErr: error
+	var q = new(Parser)
+	q.init(p.file, strings.NewReader(src), func(err: error) {
+		if (firstErr == null) {
+			firstErr = err
+		}
+	}, null, 0)
+	// Map the sub-parser's (1,1)-based positions onto the interpolation.
+	q.base = NewLineBase(MakePos(p.file, 1, 1), p.file.Filename(), p.file.trimmed, pos.RelLine(), pos.RelCol())
+	// The interpolation is part of the enclosing file and scope: named
+	// imports must resolve the same way they do outside the template.
+	q.geckoNamedImports = p.geckoNamedImports
+	q.next()
+	var x = q.expr()
+	if (q.geckoUseRuntime) {
+		p.geckoUseRuntime = true
+	}
+	if (q.geckoUseFmt) {
+		p.geckoUseFmt = true
+	}
+	if (firstErr != null) {
+		var e, ok = firstErr.(Error)
+		if (ok) {
+			p.errorAt(e.Pos, "invalid template expression: "+e.Msg)
+		} else {
+			p.errorAt(pos, "invalid template expression: "+firstErr.Error())
+		}
+		return geckoStringLit("", pos)
+	}
+	if (q.scanner.tok != _EOF && !(q.scanner.tok == _Semi && (q.scanner.lit == "EOF" || q.scanner.lit == "newline"))) {
+		var what = q.scanner.lit
+		if (what == "") {
+			what = q.scanner.tok.String()
+		}
+		p.errorAt(q.pos(), "invalid template expression: unexpected "+strconv.Quote(what)+" after expression")
+		// Keep the parsed expression so names it uses do not cascade
+		// into declared-and-not-used errors.
+		if (x != null) {
+			return x
+		}
+		return geckoStringLit("", pos)
+	}
+	if (x == null) {
+		p.errorAt(pos, "invalid template expression")
+		return geckoStringLit("", pos)
+	}
+	return x
+}
+
+/**
+ * geckoTemplateLit lowers a raw backtick string containing ${...} to
+ * string concatenation and fmt calls, directly on the compiler AST.
+ * Each interpolated value goes through _geckoPrintArg, the same
+ * normalization print applies, so a null value renders as "null" in a
+ * template exactly as it does in print(null) instead of fmt's <nil>.
+ */
+func (p: *Parser) geckoTemplateLit(lit: *BasicLit): Expr {
+	p.geckoUseFmt = true
+	p.geckoUseRuntime = true
+	var body = lit.Value[1 : len(lit.Value)-1]
+	var parts: []Expr
+	var segment = 0
+	var i = 0
+	for (i < len(body)) {
+		var open = strings.Index(body[i:], "${")
+		if (open < 0) {
+			break
+		}
+		open += i
+		if (open > segment) {
+			parts = append(parts, geckoStringLit(body[segment:open], lit.Pos()))
+		}
+		var close, found = geckoTemplateClose(body, open+2)
+		if (!found) {
+			p.errorAt(geckoOffsetPos(lit, open+1), "unterminated template interpolation")
+			return lit
+		}
+		var inner = body[open+2 : close]
+		var exprSrc, spec, exprOff, specOff = geckoSplitSpec(inner)
+		var exprPos = geckoOffsetPos(lit, open+3+exprOff)
+		var x = p.geckoTemplateExpr(exprSrc, exprPos)
+		// The interpolation position is the value's position, so a type
+		// error inside it points into the template, not at its start.
+		x = geckoCallNode(exprPos, NewName(exprPos, "_geckoPrintArg"), []Expr{x})
+		var method = "Sprint"
+		var args = []Expr{x}
+		if (specOff >= 0) {
+			method = "Sprintf"
+			/**
+			 * Dynamic width/precision follow the spec, comma-separated:
+			 * ${price:*.*f, width, 3} is Sprintf("%*.*f", width, 3, price).
+			 */
+			var fields = geckoSplitTopCommas(spec)
+			var specText = strings.TrimSpace(fields[0])
+			var specPos = geckoOffsetPos(lit, open+3+specOff)
+			var msg = geckoValidateFormatSpec(specText, len(fields)-1)
+			if (msg != "") {
+				p.errorAt(specPos, msg)
+				specText = "v"
+			}
+			var format = geckoBasicLit(strconv.Quote("%"+specText), specPos)
+			args = []Expr{format}
+			{
+				var field: string
+				for (_, field = range fields[1:]) {
+					args = append(args, p.geckoTemplateExpr(field, specPos))
+				}
+			}
+			args = append(args, x)
+		}
+		var sel = new(SelectorExpr)
+		sel.expr.node.pos = exprPos
+		sel.X = NewName(exprPos, "_geckoFmt")
+		sel.Sel = NewName(exprPos, method)
+		parts = append(parts, geckoCallNode(exprPos, sel, args))
+		i = close + 1
+		segment = i
+	}
+	if (len(parts) == 0) {
+		return lit
+	}
+	if (segment < len(body)) {
+		parts = append(parts, geckoStringLit(body[segment:], lit.Pos()))
+	}
+	var result = parts[0]
+	{
+		var part: Expr
+		for (_, part = range parts[1:]) {
+			var op = new(Operation)
+			op.expr.node.pos = lit.Pos()
+			op.Op = Add
+			op.X = result
+			op.Y = part
+			result = op
+		}
+	}
+	return result
+}
+
+const geckoPrintOutput = 0
+const geckoPrintString = 1
+const geckoPrintErrorContext = 2
+
+interface GeckoDeclType {
+	name: string
+	typ: string
+	pos: Pos
+	scope: Node
+}
+
+interface GeckoPrintCall {
+	call: *CallExpr
+	parents: []Node
+	role: int
+	reject: string
+}
+
+/**
+ * GeckoPrintVisitor collects the print/println/quote/input calls, the
+ * error(...) constructor calls and the throw placeholders of one file,
+ * together with the declarations that decide shadowing, print roles
+ * and static types. Cross-package declarations are not visible here:
+ * a field or function from another package keeps the output role and
+ * an unknown static type, never a guessed one.
+ */
+interface GeckoPrintVisitor {
+	p: *Parser
+	stack: []Node
+	decls: []GeckoDeclType
+	calls: []*GeckoPrintCall
+	errorCalls: []*GeckoPrintCall
+	throwCalls: []*GeckoPrintCall
+	sprintfCalls: []*GeckoPrintCall
+	funcParams: map[string][]string
+	funcResults: map[string][]string
+	fieldTypes: map[string]string
+}
+
+func (v: *GeckoPrintVisitor) scope(): Node {
+	{
+		var i: int
+		for (i = len(v.stack) - 1; i >= 0; i--) {
+			var _, isFuncDecl = v.stack[i].(*FuncDecl)
+			var _, isFuncLit = v.stack[i].(*FuncLit)
+			if (isFuncDecl || isFuncLit) {
+				return v.stack[i]
+			}
+		}
+	}
+	return null
+}
+
+func (v: *GeckoPrintVisitor) declare(name: string, typ: string, pos: Pos, scope: Node) {
+	if (name == "" || name == "_") {
+		return
+	}
+	var decl = new(GeckoDeclType)
+	decl.name = name
+	decl.typ = typ
+	decl.pos = pos
+	decl.scope = scope
+	v.decls = append(v.decls, *decl)
+}
+
+func (v: *GeckoPrintVisitor) declareFields(fields: []*Field, scope: Node) {
+	{
+		var field: *Field
+		for (_, field = range fields) {
+			if (field != null && field.Name != null) {
+				v.declare(field.Name.Value, geckoTypeString(field.Type), field.Name.Pos(), scope)
+			}
+		}
+	}
+}
+
+func geckoFieldTypes(fields: []*Field): []string {
+	var types: []string
+	{
+		var field: *Field
+		for (_, field = range fields) {
+			if (field != null) {
+				types = append(types, geckoTypeString(field.Type))
+			}
+		}
+	}
+	return types
+}
+
+func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
+	if (n == null) {
+		v.stack = v.stack[:len(v.stack)-1]
+		return null
+	}
+	{
+		var node, ok = n.(*CallExpr)
+		if (ok) {
+			var sel, isSelector = node.Fun.(*SelectorExpr)
+			if (isSelector) {
+				/**
+				 * A template format spec lowers to _geckoFmt.Sprintf; the
+				 * verb-versus-type check runs after the walk, when every
+				 * declaration in the file is known.
+				 */
+				var base, isName = sel.X.(*Name)
+				if (isName && base.Value == "_geckoFmt" && sel.Sel.Value == "Sprintf") {
+					var pc = new(GeckoPrintCall)
+					pc.call = node
+					pc.parents = append(pc.parents, v.stack...)
+					v.sprintfCalls = append(v.sprintfCalls, pc)
+				}
+			}
+			var id, isName = node.Fun.(*Name)
+			if (isName) {
+				var pc = new(GeckoPrintCall)
+				pc.call = node
+				pc.parents = append(pc.parents, v.stack...)
+				switch (id.Value) {
+				case "print", "println", "quote", "input": {
+					v.calls = append(v.calls, pc)
+				}
+				case "error": {
+					v.errorCalls = append(v.errorCalls, pc)
+				}
+				case "_geckoThrow": {
+					// Placeholder produced by geckoThrowStmt for a throw
+					// statement; lowered to panic below.
+					v.throwCalls = append(v.throwCalls, pc)
+				}
+				}
+			}
+		}
+	}
+	{
+		var node, ok = n.(*ImportDecl)
+		if (ok && node.LocalPkgName != null) {
+			v.declare(node.LocalPkgName.Value, "package", node.LocalPkgName.Pos(), null)
+		}
+	}
+	{
+		var node, ok = n.(*TypeDecl)
+		if (ok && node.Name != null) {
+			v.declare(node.Name.Value, "type", node.Name.Pos(), v.scope())
+		}
+	}
+	{
+		var node, ok = n.(*FuncDecl)
+		if (ok) {
+			if (node.Name != null && node.Recv == null) {
+				v.declare(node.Name.Value, "func", node.Name.Pos(), null)
+			}
+			if (node.Type != null) {
+				v.declareFields(node.Type.ParamList, node)
+				v.declareFields(node.Type.ResultList, node)
+				if (node.Recv != null) {
+					v.declareFields([]*Field{node.Recv}, node)
+				}
+				if (node.Name != null) {
+					if (v.funcParams == null) {
+						v.funcParams = make(map[string][]string)
+					}
+					var _, dup = v.funcParams[node.Name.Value]
+					if (dup) {
+						/**
+						 * Same name in two packages' shapes or a method and a
+						 * function: the parameter types are not decidable.
+						 */
+						v.funcParams[node.Name.Value] = null
+					} else {
+						v.funcParams[node.Name.Value] = geckoFieldTypes(node.Type.ParamList)
+					}
+					if (v.funcResults == null) {
+						v.funcResults = make(map[string][]string)
+					}
+					var _, dupResults = v.funcResults[node.Name.Value]
+					if (dupResults) {
+						v.funcResults[node.Name.Value] = null
+					} else {
+						v.funcResults[node.Name.Value] = geckoFieldTypes(node.Type.ResultList)
+					}
+				}
+			}
+		}
+	}
+	{
+		var node, ok = n.(*FuncLit)
+		if (ok && node.Type != null) {
+			v.declareFields(node.Type.ParamList, node)
+			v.declareFields(node.Type.ResultList, node)
+		}
+	}
+	{
+		var node, ok = n.(*VarDecl)
+		if (ok) {
+			var typ = geckoTypeString(node.Type)
+			if (typ == "" && len(node.NameList) == 1 && node.Values != null) {
+				typ = geckoLiteralType(node.Values)
+			}
+			var name: *Name
+			for (_, name = range node.NameList) {
+				if (name != null) {
+					v.declare(name.Value, typ, name.Pos(), v.scope())
+				}
+			}
+		}
+	}
+	{
+		var node, ok = n.(*ConstDecl)
+		if (ok) {
+			var typ = geckoTypeString(node.Type)
+			if (typ == "" && len(node.NameList) == 1 && node.Values != null) {
+				typ = geckoLiteralType(node.Values)
+			}
+			var name: *Name
+			for (_, name = range node.NameList) {
+				if (name != null) {
+					v.declare(name.Value, typ, name.Pos(), v.scope())
+				}
+			}
+		}
+	}
+	{
+		var node, ok = n.(*StructType)
+		if (ok) {
+			var field: *Field
+			for (_, field = range node.FieldList) {
+				if (field != null && field.Name != null) {
+					v.declareFieldType(field)
+				}
+			}
+		}
+	}
+	{
+		var node, ok = n.(*InterfaceType)
+		if (ok) {
+			var field: *Field
+			for (_, field = range node.MethodList) {
+				if (field != null && field.Name != null) {
+					v.declareFieldType(field)
+				}
+			}
+		}
+	}
+	v.stack = append(v.stack, n)
+	return v
+}
+
+func (v: *GeckoPrintVisitor) declareFieldType(field: *Field) {
+	var typ = geckoTypeString(field.Type)
+	if (v.fieldTypes == null) {
+		v.fieldTypes = make(map[string]string)
+	}
+	var prev, dup = v.fieldTypes[field.Name.Value]
+	if (dup && prev != typ) {
+		v.fieldTypes[field.Name.Value] = ""
+	} else {
+		v.fieldTypes[field.Name.Value] = typ
+	}
+}
+
+func geckoFuncScopes(parents: []Node): map[Node]boolean {
+	var scopes = make(map[Node]boolean)
+	{
+		var parent: Node
+		for (_, parent = range parents) {
+			var _, isFuncDecl = parent.(*FuncDecl)
+			var _, isFuncLit = parent.(*FuncLit)
+			if (isFuncDecl || isFuncLit) {
+				scopes[parent] = true
+			}
+		}
+	}
+	return scopes
+}
+
+/**
+ * lookupType returns the declared type of name visible at the call, or
+ * "" when it cannot be read from this file's declarations.
+ */
+func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos): string {
+	// Every enclosing function is a visible scope: a closure body can
+	// assign to the outer function's named results and locals.
+	var scopes = geckoFuncScopes(parents)
+	var best = ""
+	var bestLine = -1
+	var bestCol = -1
+	{
+		var decl: GeckoDeclType
+		for (_, decl = range v.decls) {
+			if (decl.name != name) {
+				continue
+			}
+			if (decl.scope != null && !scopes[decl.scope]) {
+				continue
+			}
+			var line = int(decl.pos.Line())
+			var col = int(decl.pos.Col())
+			if (line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col()))) {
+				continue
+			}
+			/**
+			 * A declaration in the enclosing function shadows the package
+			 * one, and a nearer declaration shadows an earlier one.
+			 */
+			if (decl.scope != null && bestLine >= 0 && line < bestLine) {
+				continue
+			}
+			if (line > bestLine || (line == bestLine && col >= bestCol)) {
+				best = decl.typ
+				bestLine = line
+				bestCol = col
+			}
+		}
+	}
+	return best
+}
+
+func (v: *GeckoPrintVisitor) declared(name: string, pos: Pos): boolean {
+	{
+		var decl: GeckoDeclType
+		for (_, decl = range v.decls) {
+			if (decl.name == name && decl.pos.Line() <= pos.Line()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+/**
+ * shadowed reports whether name is declared in this file in a scope
+ * visible at the call: a package-level declaration shadows the native
+ * error constructor wherever it appears in the file, a local one only
+ * inside its function and after its declaration. A declaration in
+ * another file of the package cannot be seen from here, so defining a
+ * package-level error elsewhere still collides with the constructor,
+ * exactly like defining print.
+ */
+func (v: *GeckoPrintVisitor) shadowed(name: string, parents: []Node, pos: Pos): boolean {
+	var scopes = geckoFuncScopes(parents)
+	{
+		var decl: GeckoDeclType
+		for (_, decl = range v.decls) {
+			if (decl.name != name) {
+				continue
+			}
+			if (decl.scope == null) {
+				return true
+			}
+			if (!scopes[decl.scope]) {
+				continue
+			}
+			if (decl.pos.Line() < pos.Line() || (decl.pos.Line() == pos.Line() && decl.pos.Col() < pos.Col())) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func geckoTypeString(x: Expr): string {
+	if (x == null) {
+		return ""
+	}
+	{
+		var name, ok = x.(*Name)
+		if (ok) {
+			return name.Value
+		}
+	}
+	{
+		var sel, ok = x.(*SelectorExpr)
+		if (ok) {
+			var base = geckoTypeString(sel.X)
+			if (base == "") {
+				return ""
+			}
+			return base + "." + sel.Sel.Value
+		}
+	}
+	{
+		var op, ok = x.(*Operation)
+		if (ok && op.Op == Mul && op.Y == null) {
+			var elem = geckoTypeString(op.X)
+			if (elem != "") {
+				return "*" + elem
+			}
+		}
+	}
+	{
+		var lit, ok = x.(*BasicLit)
+		if (ok) {
+			return lit.Value
+		}
+	}
+	{
+		var arr, ok = x.(*ArrayType)
+		if (ok) {
+			var elem = geckoTypeString(arr.Elem)
+			if (elem == "") {
+				return ""
+			}
+			if (arr.Len == null) {
+				return "[]" + elem
+			}
+			return "[" + geckoTypeString(arr.Len) + "]" + elem
+		}
+	}
+	{
+		var slice, ok = x.(*SliceType)
+		if (ok) {
+			var elem = geckoTypeString(slice.Elem)
+			if (elem != "") {
+				return "[]" + elem
+			}
+		}
+	}
+	{
+		var m, ok = x.(*MapType)
+		if (ok) {
+			var key = geckoTypeString(m.Key)
+			var value = geckoTypeString(m.Value)
+			if (key != "" && value != "") {
+				return "map[" + key + "]" + value
+			}
+		}
+	}
+	{
+		var ch, ok = x.(*ChanType)
+		if (ok) {
+			var elem = geckoTypeString(ch.Elem)
+			if (elem != "") {
+				switch (ch.Dir) {
+				case SendOnly: {
+					return "chan<- " + elem
+				}
+				case RecvOnly: {
+					return "<-chan " + elem
+				}
+				default {
+					return "chan " + elem
+				}
+				}
+			}
+		}
+	}
+	{
+		var fn, ok = x.(*FuncType)
+		if (ok) {
+			var parts: []string
+			var field: *Field
+			for (_, field = range fn.ParamList) {
+				if (field == null) {
+					continue
+				}
+				var typ = geckoTypeString(field.Type)
+				if (typ == "") {
+					typ = "any"
+				}
+				parts = append(parts, typ)
+			}
+			var out = "func(" + strings.Join(parts, ", ") + ")"
+			if (len(fn.ResultList) == 1 && fn.ResultList[0] != null) {
+				var typ = geckoTypeString(fn.ResultList[0].Type)
+				if (typ != "") {
+					return out + " " + typ
+				}
+			}
+			if (len(fn.ResultList) > 1) {
+				var results: []string
+				for (_, field = range fn.ResultList) {
+					var typ = geckoTypeString(field.Type)
+					if (typ == "") {
+						typ = "any"
+					}
+					results = append(results, typ)
+				}
+				return out + " (" + strings.Join(results, ", ") + ")"
+			}
+			return out
+		}
+	}
+	{
+		var dots, ok = x.(*DotsType)
+		if (ok) {
+			var elem = geckoTypeString(dots.Elem)
+			if (elem != "") {
+				return "..." + elem
+			}
+		}
+	}
+	{
+		var paren, ok = x.(*ParenExpr)
+		if (ok) {
+			return geckoTypeString(paren.X)
+		}
+	}
+	return ""
+}
+
+func geckoElemType(typ: string): string {
+	typ = strings.TrimSpace(typ)
+	{
+		var prefix: string
+		for (_, prefix = range []string{"[]", "chan ", "chan<- ", "<-chan "}) {
+			if (strings.HasPrefix(typ, prefix)) {
+				return strings.TrimSpace(strings.TrimPrefix(typ, prefix))
+			}
+		}
+	}
+	if (strings.HasPrefix(typ, "[")) {
+		var end = strings.Index(typ, "]")
+		if (end >= 0) {
+			return strings.TrimSpace(typ[end+1:])
+		}
+	}
+	if (strings.HasPrefix(typ, "map[")) {
+		var end = strings.Index(typ, "]")
+		if (end >= 0) {
+			return strings.TrimSpace(typ[end+1:])
+		}
+	}
+	if (strings.HasPrefix(typ, "*")) {
+		return strings.TrimSpace(strings.TrimPrefix(typ, "*"))
+	}
+	return ""
+}
+
+/**
+ * geckoLiteralType returns the type of a literal initializer, or ""
+ * when the initializer is not a literal. It lets `var n = 42`
+ * participate in the same static checks as `var n: int = 42`.
+ */
+func geckoLiteralType(x: Expr): string {
+	{
+		var lit, ok = x.(*BasicLit)
+		if (ok) {
+			switch (lit.Kind) {
+			case StringLit: {
+				return "string"
+			}
+			case IntLit: {
+				return "int"
+			}
+			case FloatLit: {
+				return "float64"
+			}
+			case RuneLit: {
+				return "rune"
+			}
+			case ImagLit: {
+				return "complex128"
+			}
+			}
+		}
+	}
+	{
+		var name, ok = x.(*Name)
+		if (ok) {
+			switch (name.Value) {
+			case "true", "false": {
+				return "bool"
+			}
+			case "nil": {
+				return "null"
+			}
+			}
+		}
+	}
+	{
+		var call, ok = x.(*CallExpr)
+		if (ok) {
+			// A template lowers to a Sprint/Sprintf concatenation.
+			var sel, isSelector = call.Fun.(*SelectorExpr)
+			if (isSelector) {
+				var base, isName = sel.X.(*Name)
+				if (isName && base.Value == "_geckoFmt") {
+					return "string"
+				}
+			}
+			var id, isName = call.Fun.(*Name)
+			if (isName && (id.Value == "quote" || id.Value == "input")) {
+				return "string"
+			}
+		}
+	}
+	{
+		var paren, ok = x.(*ParenExpr)
+		if (ok) {
+			return geckoLiteralType(paren.X)
+		}
+	}
+	{
+		var op, ok = x.(*Operation)
+		if (ok && op.Op == Add && op.Y != null && (geckoLiteralType(op.X) == "string" || geckoLiteralType(op.Y) == "string")) {
+			return "string"
+		}
+	}
+	return ""
+}
+
+func geckoLowerFirst(s: string): string {
+	if (s == "") {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
+/**
+ * geckoStaticType returns the type spelling of an expression when it
+ * can be read from this file alone: literals, declared names, field
+ * types and the native constructors. Anything else is "", and callers
+ * must accept it rather than guess.
+ */
+func (v: *GeckoPrintVisitor) geckoStaticType(x: Expr, parents: []Node, pos: Pos): string {
+	{
+		var name, ok = x.(*Name)
+		if (ok) {
+			var typ = v.lookupType(name.Value, parents, pos)
+			if (typ != "") {
+				return typ
+			}
+			return geckoLiteralType(x)
+		}
+	}
+	{
+		var _, ok = x.(*BasicLit)
+		if (ok) {
+			return geckoLiteralType(x)
+		}
+	}
+	{
+		var paren, ok = x.(*ParenExpr)
+		if (ok) {
+			return v.geckoStaticType(paren.X, parents, pos)
+		}
+	}
+	{
+		var sel, ok = x.(*SelectorExpr)
+		if (ok) {
+			return v.fieldTypes[sel.Sel.Value]
+		}
+	}
+	{
+		var index, ok = x.(*IndexExpr)
+		if (ok) {
+			var typ = v.geckoStaticType(index.X, parents, pos)
+			if (strings.HasPrefix(typ, "[]")) {
+				return typ[2:]
+			}
+			if (strings.HasPrefix(typ, "map[")) {
+				var close = strings.Index(typ, "]")
+				if (close >= 0) {
+					return typ[close+1:]
+				}
+			}
+			return ""
+		}
+	}
+	{
+		var call, ok = x.(*CallExpr)
+		if (ok) {
+			var id, isName = call.Fun.(*Name)
+			if (isName) {
+				if (strings.HasPrefix(id.Value, "New") && len(id.Value) > 3 && id.Value[3] >= 'A' && id.Value[3] <= 'Z') {
+					return "*" + geckoLowerFirst(id.Value[3:])
+				}
+				var results = v.funcResults[id.Value]
+				if (len(results) == 1) {
+					return results[0]
+				}
+				switch (id.Value) {
+				case "_geckoPrintArg", "_geckoEvalArg": {
+					if (len(call.ArgList) == 1) {
+						return v.geckoStaticType(call.ArgList[0], parents, pos)
+					}
+				}
+				case "quote", "input", "print", "println": {
+					return "string"
+				}
+				case "error": {
+					return "error"
+				}
+				case "len", "cap": {
+					return "int"
+				}
+				case "string", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune", "float32", "float64", "bool", "complex64", "complex128": {
+					return id.Value
+				}
+				}
+			}
+			var sel, isSelector = call.Fun.(*SelectorExpr)
+			if (isSelector) {
+				var base, baseIsName = sel.X.(*Name)
+				if (baseIsName && base.Value == "_geckoFmt") {
+					return "string"
+				}
+				var results = v.funcResults[sel.Sel.Value]
+				if (len(results) == 1) {
+					return results[0]
+				}
+			}
+			return ""
+		}
+	}
+	{
+		var lit, ok = x.(*CompositeLit)
+		if (ok) {
+			return geckoTypeString(lit.Type)
+		}
+	}
+	{
+		var assert, ok = x.(*AssertExpr)
+		if (ok) {
+			return geckoTypeString(assert.Type)
+		}
+	}
+	{
+		var op, ok = x.(*Operation)
+		if (ok) {
+			switch (op.Op) {
+			case Eql, Neq, Lss, Leq, Gtr, Geq, AndAnd, OrOr, Not: {
+				return "bool"
+			}
+			case Add, Sub, Mul, Div, Rem, And: {
+				if (op.Y == null) {
+					if (op.Op == Mul) {
+						var typ = v.geckoStaticType(op.X, parents, pos)
+						return strings.TrimPrefix(typ, "*")
+					}
+					if (op.Op == And) {
+						var typ = v.geckoStaticType(op.X, parents, pos)
+						if (typ != "") {
+							return "*" + typ
+						}
+					}
+					return v.geckoStaticType(op.X, parents, pos)
+				}
+				var left = v.geckoStaticType(op.X, parents, pos)
+				var right = v.geckoStaticType(op.Y, parents, pos)
+				if (op.Op == Add && (left == "string" || right == "string")) {
+					return "string"
+				}
+				if (left == "float64" || right == "float64" || left == "float32" || right == "float32") {
+					return "float64"
+				}
+				if (left != "") {
+					return left
+				}
+				return right
+			}
+			}
+		}
+	}
+	return ""
+}
+
+/**
+ * geckoPrimitiveCategory classifies a type spelling for format checks.
+ * Named types are "named": their underlying type and String/Format
+ * methods are not visible here, so they are never rejected.
+ */
+func geckoPrimitiveCategory(typ: string): string {
+	switch (typ) {
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune": {
+		return "int"
+	}
+	case "float32", "float64": {
+		return "float"
+	}
+	case "complex64", "complex128": {
+		return "complex"
+	}
+	case "string", "bool", "error", "null": {
+		return typ
+	}
+	case "[]byte": {
+		return "bytes"
+	}
+	case "any": {
+		return "any"
+	}
+	}
+	if (strings.HasPrefix(typ, "*")) {
+		return "pointer"
+	}
+	if (strings.HasPrefix(typ, "[]") || strings.HasPrefix(typ, "map[") || strings.HasPrefix(typ, "chan") || strings.HasPrefix(typ, "func(")) {
+		return "reference"
+	}
+	return "named"
+}
+
+/**
+ * geckoVerbAccepts reports whether a format verb can format a value of
+ * the given static type. Only primitive mismatches are rejected; a
+ * named type may implement Stringer/Formatter or have a suitable
+ * underlying type, and any may hold anything.
+ */
+func geckoVerbAccepts(verb: byte, typ: string): boolean {
+	var category = geckoPrimitiveCategory(typ)
+	if (category == "any" || category == "named") {
+		return true
+	}
+	switch (verb) {
+	case 'v', 'T': {
+		return true
+	}
+	case 'd', 'b', 'o', 'O', 'c', 'U': {
+		return category == "int"
+	}
+	case 'x', 'X': {
+		return category == "int" || category == "string" || category == "bytes" || category == "float"
+	}
+	case 'e', 'E', 'f', 'F', 'g', 'G': {
+		return category == "float" || category == "complex"
+	}
+	case 's': {
+		return category == "string" || category == "bytes" || category == "error" || category == "null"
+	}
+	case 'q': {
+		return category == "string" || category == "bytes" || category == "int" || category == "error" || category == "null"
+	}
+	case 't': {
+		return category == "bool"
+	}
+	case 'p': {
+		return category == "pointer" || category == "reference" || category == "null"
+	}
+	}
+	return true
+}
+
+/**
+ * geckoWrapEvalArgs wraps each argument in an identity call so the
+ * arguments evaluate strictly left to right. Function calls are
+ * evaluated in lexical order, but a plain operand (a dereference, an
+ * index, a field read) may be evaluated before an earlier argument's
+ * call: without the wrapper, println(set(100), *i, set(7)) could read
+ * *i after set(7) ran. The wrapper is the identity on any, so writer
+ * detection and null normalization still happen in the print helpers,
+ * after evaluation. A lone spread (println(xs...)) or lone call
+ * (println(pair()), which may return several values) is left alone:
+ * there is no later argument whose side effects could be observed
+ * early, and wrapping would break the multi-value form.
+ */
+func geckoWrapEvalArgs(call: *CallExpr) {
+	if (call.HasDots || len(call.ArgList) < 2) {
+		return
+	}
+	{
+		var i: int
+		var arg: Expr
+		for (i, arg = range call.ArgList) {
+			call.ArgList[i] = geckoCallNode(arg.Pos(), NewName(arg.Pos(), "_geckoEvalArg"), []Expr{arg})
+		}
+	}
+}
+
+// geckoRoleForType maps a declared type spelling to a print role.
+func geckoRoleForType(typ: string): (out: int, out2: boolean) {
+	switch (strings.TrimPrefix(typ, "...")) {
+	case "string": {
+		return geckoPrintString, true
+	}
+	case "error": {
+		return geckoPrintErrorContext, true
+	}
+	}
+	return geckoPrintOutput, false
+}
+
+func geckoSameCall(x: Expr, call: *CallExpr): boolean {
+	var c, ok = x.(*CallExpr)
+	if (ok && c == call) {
+		return true
+	}
+	var paren, isParen = x.(*ParenExpr)
+	if (isParen) {
+		var inner, innerOk = paren.X.(*CallExpr)
+		return innerOk && inner == call
+	}
+	return false
+}
+
+// geckoListIndex returns the position of call inside a ListExpr, or -1.
+func geckoListIndex(list: *ListExpr, call: *CallExpr): int {
+	{
+		var i: int
+		var elem: Expr
+		for (i, elem = range list.ElemList) {
+			if (geckoSameCall(elem, call)) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+/**
+ * geckoResultTypes returns the result type spellings of the function
+ * enclosing the call, or null when there is none.
+ */
+func geckoResultTypes(parents: []Node): []string {
+	{
+		var i: int
+		for (i = len(parents) - 1; i >= 0; i--) {
+			var fn, isDecl = parents[i].(*FuncDecl)
+			if (isDecl) {
+				if (fn.Type == null) {
+					return null
+				}
+				return geckoFieldTypes(fn.Type.ResultList)
+			}
+			var lit, isLit = parents[i].(*FuncLit)
+			if (isLit) {
+				if (lit.Type == null) {
+					return null
+				}
+				return geckoFieldTypes(lit.Type.ResultList)
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * geckoStringish reports whether expr is visibly a string: a string
+ * literal, a template (already lowered to concatenation or a Sprint
+ * call), a quote/print call, or a name declared as string.
+ */
+func (v: *GeckoPrintVisitor) geckoStringish(expr: Expr, parents: []Node, pos: Pos): boolean {
+	{
+		var lit, ok = expr.(*BasicLit)
+		if (ok) {
+			return lit.Kind == StringLit
+		}
+	}
+	{
+		var name, ok = expr.(*Name)
+		if (ok) {
+			return v.lookupType(name.Value, parents, pos) == "string"
+		}
+	}
+	{
+		var paren, ok = expr.(*ParenExpr)
+		if (ok) {
+			return v.geckoStringish(paren.X, parents, pos)
+		}
+	}
+	{
+		var op, ok = expr.(*Operation)
+		if (ok) {
+			return op.Op == Add && op.Y != null && (v.geckoStringish(op.X, parents, pos) || v.geckoStringish(op.Y, parents, pos))
+		}
+	}
+	{
+		var call, ok = expr.(*CallExpr)
+		if (ok) {
+			var id, isName = call.Fun.(*Name)
+			if (isName) {
+				switch (id.Value) {
+				case "print", "println", "quote", "input": {
+					return true
+				}
+				}
+			}
+			var sel, isSelector = call.Fun.(*SelectorExpr)
+			if (isSelector) {
+				var base, baseIsName = sel.X.(*Name)
+				if (baseIsName && base.Value == "_geckoFmt") {
+					return sel.Sel.Value == "Sprint" || sel.Sel.Value == "Sprintf"
+				}
+			}
+		}
+	}
+	return false
+}
+
+/**
+ * geckoLhsType returns the declared type spelling of an assignment
+ * target, or "" when it cannot be read from this file.
+ */
+func (v: *GeckoPrintVisitor) geckoLhsType(lhs: Expr, parents: []Node, pos: Pos): string {
+	{
+		var name, ok = lhs.(*Name)
+		if (ok) {
+			return v.lookupType(name.Value, parents, pos)
+		}
+	}
+	{
+		var sel, ok = lhs.(*SelectorExpr)
+		if (ok) {
+			return v.fieldTypes[sel.Sel.Value]
+		}
+	}
+	{
+		var index, ok = lhs.(*IndexExpr)
+		if (ok) {
+			// errs[i] = print(...) with errs declared []error: rejected.
+			var typ = v.geckoLhsType(index.X, parents, pos)
+			if (strings.HasPrefix(typ, "[]")) {
+				return typ[2:]
+			}
+			if (strings.HasPrefix(typ, "map[")) {
+				var close = strings.Index(typ, "]")
+				if (close >= 0) {
+					return typ[close+1:]
+				}
+			}
+			return ""
+		}
+	}
+	{
+		var paren, ok = lhs.(*ParenExpr)
+		if (ok) {
+			return v.geckoLhsType(paren.X, parents, pos)
+		}
+	}
+	return ""
+}
+
+/**
+ * geckoPrintRoleOf decides which role a print/println call plays from
+ * its syntactic context. The parser has no type information, so only
+ * contexts whose destination type is spelled in the source pick the
+ * string role; anything else keeps the historical output role
+ * returning (int, error), which is also what a statement or a
+ * two-value assignment expects. Ambiguous string positions name the
+ * destination explicitly instead: print(string, ...).
+ *
+ * A context that spells an error destination is the removed idiom: it
+ * records a diagnostic teaching error(...) / throw with a template in
+ * pc.reject and lowers to the error constructor, so the diagnostic is
+ * the only error the program reports.
+ */
+func (v: *GeckoPrintVisitor) geckoPrintRoleOf(pc: *GeckoPrintCall): int {
+	var call = pc.call
+	var pos = call.Pos()
+	var name = "print"
+	{
+		var id, ok = call.Fun.(*Name)
+		if (ok) {
+			name = id.Value
+		}
+	}
+	var rejectErrorContext = func() {
+		pc.reject = name + "(...) does not build an error; use error(...) instead"
+	}
+	var roleFor = func(typ: string): (int, boolean) {
+		var role, ok = geckoRoleForType(typ)
+		if (ok && role == geckoPrintErrorContext) {
+			rejectErrorContext()
+		}
+		return role, ok
+	}
+	/**
+	 * Explicit destination: print(string, ...) formats to a string.
+	 * print(error, ...) is the removed idiom. A user declaration named
+	 * string/error shadows the destination spelling.
+	 */
+	if (len(call.ArgList) > 0) {
+		var id, ok = call.ArgList[0].(*Name)
+		if (ok && (id.Value == "string" || id.Value == "error") && !v.declared(id.Value, pos)) {
+			call.ArgList = call.ArgList[1:]
+			if (id.Value == "string") {
+				return geckoPrintString
+			}
+			pc.reject = name + "(error, ...) is not supported: " + name + " does not build an error; use error(...) instead"
+			return geckoPrintErrorContext
+		}
+	}
+	// Nearest structural parent, skipping parentheses.
+	var parents = pc.parents
+	for (len(parents) > 0) {
+		var _, ok = parents[len(parents)-1].(*ParenExpr)
+		if (!ok) {
+			break
+		}
+		parents = parents[:len(parents)-1]
+	}
+	if (len(parents) == 0) {
+		return geckoPrintOutput
+	}
+	var parent = parents[len(parents)-1]
+	{
+		var _, ok = parent.(*ExprStmt)
+		if (ok) {
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*ReturnStmt)
+		if (ok) {
+			var results = geckoResultTypes(pc.parents)
+			var list, isList = p.Results.(*ListExpr)
+			if (isList) {
+				var i = geckoListIndex(list, call)
+				if (results != null && i >= 0 && i < len(results)) {
+					var role, roleOk = roleFor(results[i])
+					if (roleOk) {
+						return role
+					}
+				}
+				return geckoPrintOutput
+			}
+			if (results != null && len(results) == 1) {
+				var role, roleOk = roleFor(results[0])
+				if (roleOk) {
+					return role
+				}
+			}
+			/**
+			 * return println(w, x) forwarding the (int, error) pair, and
+			 * every other shape, keep the output role.
+			 */
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*AssignStmt)
+		if (ok) {
+			if (p.Op != 0) {
+				// msg += print(...) appends formatted text.
+				if (p.Op == Add && v.geckoLhsType(p.Lhs, pc.parents, pos) == "string") {
+					return geckoPrintString
+				}
+				return geckoPrintOutput
+			}
+			var list, isList = p.Rhs.(*ListExpr)
+			if (isList) {
+				var i = geckoListIndex(list, call)
+				var lhs, lhsIsList = p.Lhs.(*ListExpr)
+				if (lhsIsList && i >= 0 && i < len(lhs.ElemList)) {
+					var role, roleOk = roleFor(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos))
+					if (roleOk) {
+						return role
+					}
+				}
+				return geckoPrintOutput
+			}
+			var _, lhsIsList = p.Lhs.(*ListExpr)
+			if (lhsIsList) {
+				// n, err = println(w, x): the (int, error) pair.
+				return geckoPrintOutput
+			}
+			var role, roleOk = roleFor(v.geckoLhsType(p.Lhs, pc.parents, pos))
+			if (roleOk) {
+				return role
+			}
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*VarDecl)
+		if (ok) {
+			if (len(p.NameList) > 1) {
+				return geckoPrintOutput
+			}
+			var role, roleOk = roleFor(geckoTypeString(p.Type))
+			if (roleOk) {
+				return role
+			}
+			if (p.Type == null) {
+				// var msg = print(...) formats to a string.
+				return geckoPrintString
+			}
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*Operation)
+		if (ok) {
+			var other = p.X
+			if (geckoSameCall(other, call)) {
+				other = p.Y
+			}
+			if ((p.Op == Add || p.Op == Eql || p.Op == Neq) && other != null && v.geckoStringish(other, pc.parents, pos)) {
+				return geckoPrintString
+			}
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*CallExpr)
+		if (ok) {
+			// Argument position.
+			var id, isName = p.Fun.(*Name)
+			if (isName) {
+				switch (id.Value) {
+				case "_geckoThrow": {
+					// throw print(...) is the removed idiom.
+					pc.reject = "throw " + name + "(...) is not supported: " + name + " does not build an error; use throw `message: ${err}` or throw error(...) instead"
+					return geckoPrintErrorContext
+				}
+				case "panic": {
+					pc.reject = "panic(" + name + "(...)) is not supported: " + name + " does not build an error; use panic(error(...)) or throw a template string instead"
+					return geckoPrintErrorContext
+				}
+				case "print", "println", "quote", "input", "string", "error": {
+					/**
+					 * Nested formatting, a string conversion, or the
+					 * message of the error constructor: format to text.
+					 */
+					return geckoPrintString
+				}
+				}
+				/**
+				 * A function declared in this file: its parameter type at
+				 * this position decides.
+				 */
+				var params, hasParams = v.funcParams[id.Value]
+				if (hasParams && params != null && len(params) > 0) {
+					var i: int
+					var arg: Expr
+					for (i, arg = range p.ArgList) {
+						if (geckoSameCall(arg, call)) {
+							var j = i
+							if (j >= len(params)) {
+								j = len(params) - 1
+							}
+							if (j >= 0) {
+								var role, roleOk = roleFor(params[j])
+								if (roleOk) {
+									return role
+								}
+							}
+						}
+					}
+				}
+			}
+			var sel, isSelector = p.Fun.(*SelectorExpr)
+			if (isSelector) {
+				/**
+				 * A template interpolation or quote(...) formats the
+				 * value to text.
+				 */
+				var base, baseIsName = sel.X.(*Name)
+				if (baseIsName && base.Value == "_geckoFmt" && (sel.Sel.Value == "Sprint" || sel.Sel.Value == "Sprintf")) {
+					return geckoPrintString
+				}
+				/**
+				 * errors.Is(err, target) / errors.As(err, &target) /
+				 * errors.Join(errs...): the argument is an error by
+				 * construction.
+				 */
+				if (((sel.Sel.Value == "Is" || sel.Sel.Value == "As") && len(p.ArgList) > 0 && geckoSameCall(p.ArgList[0], call)) || (sel.Sel.Value == "Join" && baseIsName && base.Value == "errors")) {
+					rejectErrorContext()
+					return geckoPrintErrorContext
+				}
+				var params, hasParams = v.funcParams[sel.Sel.Value]
+				if (hasParams && params != null) {
+					var i: int
+					var arg: Expr
+					for (i, arg = range p.ArgList) {
+						if (geckoSameCall(arg, call) && i < len(params)) {
+							var role, roleOk = roleFor(params[i])
+							if (roleOk) {
+								return role
+							}
+						}
+					}
+				}
+			}
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*CompositeLit)
+		if (ok) {
+			/**
+			 * []error{print(...)} / map[string]error{...: print(...)}:
+			 * the element type is spelled in the literal.
+			 */
+			var role, roleOk = roleFor(geckoElemType(geckoTypeString(p.Type)))
+			if (roleOk) {
+				return role
+			}
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*KeyValueExpr)
+		if (ok) {
+			if (len(parents) >= 2) {
+				var grand, grandOk = parents[len(parents)-2].(*CompositeLit)
+				if (grandOk) {
+					var role, roleOk = roleFor(geckoElemType(geckoTypeString(grand.Type)))
+					if (roleOk) {
+						return role
+					}
+				}
+			}
+			var key, keyOk = p.Key.(*Name)
+			if (keyOk) {
+				var role, roleOk = roleFor(v.fieldTypes[key.Value])
+				if (roleOk) {
+					return role
+				}
+			}
+			return geckoPrintOutput
+		}
+	}
+	{
+		var p, ok = parent.(*ListExpr)
+		if (ok) {
+			/**
+			 * A list element whose container decides: return and
+			 * assignment lists are handled by their own parents above
+			 * only when the call is a direct element, so look through.
+			 */
+			if (len(parents) >= 2) {
+				var grandReturn, isReturn = parents[len(parents)-2].(*ReturnStmt)
+				if (isReturn) {
+					_ = grandReturn
+					var results = geckoResultTypes(pc.parents)
+					var i = geckoListIndex(p, call)
+					if (results != null && i >= 0 && i < len(results)) {
+						var role, roleOk = roleFor(results[i])
+						if (roleOk) {
+							return role
+						}
+					}
+				}
+				var grandAssign, isAssign = parents[len(parents)-2].(*AssignStmt)
+				if (isAssign) {
+					var lhs, lhsIsList = grandAssign.Lhs.(*ListExpr)
+					if (lhsIsList) {
+						var i = geckoListIndex(p, call)
+						if (i >= 0 && i < len(lhs.ElemList)) {
+							var role, roleOk = roleFor(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos))
+							if (roleOk) {
+								return role
+							}
+						}
+					}
+				}
+				var grandVar, isVar = parents[len(parents)-2].(*VarDecl)
+				if (isVar) {
+					var role, roleOk = roleFor(geckoTypeString(grandVar.Type))
+					if (roleOk) {
+						return role
+					}
+					if (grandVar.Type == null) {
+						return geckoPrintString
+					}
+				}
+			}
+			return geckoPrintOutput
+		}
+	}
+	return geckoPrintOutput
+}
+
+/**
+ * GeckoTemplateRewrite binds every interpolation of a message template
+ * to a temporary, in source order, so the value is evaluated once and
+ * can join the error chain when it is itself an error. Only the
+ * template shape the parser produces is rewritten: string literals,
+ * concatenation, parentheses and the _geckoFmt Sprint/Sprintf leaves
+ * an interpolation (or quote) lowers to. Anything else is an opaque
+ * operand evaluated in place, and an error hidden inside it (for
+ * example throw load(`failed: ${err}`)) contributes its text only;
+ * pass it as an explicit cause to error(...) to keep the chain.
+ */
+interface GeckoTemplateRewrite {
+	temps: []Stmt
+	candidates: []Expr
+	next: int
+}
+
+func geckoDefineNode(pos: Pos, name: string, rhs: Expr): *AssignStmt {
+	var s = new(AssignStmt)
+	s.simpleStmt.stmt.node.pos = pos
+	s.Op = Def
+	s.Lhs = NewName(pos, name)
+	s.Rhs = rhs
+	return s
+}
+
+func (r: *GeckoTemplateRewrite) bind(pos: Pos, value: Expr): Expr {
+	var name = "_geckoInterp" + strconv.Itoa(r.next)
+	r.next++
+	/**
+	 * The identity wrapper gives the temporary the any type, so an
+	 * interpolation that is null binds as a nil any instead of the
+	 * invalid short declaration `_geckoInterp0 := nil`.
+	 */
+	var wrapped = geckoCallNode(pos, NewName(pos, "_geckoEvalArg"), []Expr{value})
+	r.temps = append(r.temps, geckoDefineNode(pos, name, wrapped))
+	r.candidates = append(r.candidates, NewName(pos, name))
+	return NewName(pos, name)
+}
+
+func (r: *GeckoTemplateRewrite) rewrite(expr: Expr): Expr {
+	{
+		var paren, ok = expr.(*ParenExpr)
+		if (ok) {
+			paren.X = r.rewrite(paren.X)
+			return paren
+		}
+	}
+	{
+		var op, ok = expr.(*Operation)
+		if (ok) {
+			if (op.Op == Add && op.Y != null) {
+				op.X = r.rewrite(op.X)
+				op.Y = r.rewrite(op.Y)
+			}
+			return op
+		}
+	}
+	{
+		var call, ok = expr.(*CallExpr)
+		if (ok) {
+			var name, isName = call.Fun.(*Name)
+			if (isName && len(call.ArgList) == 1 && (name.Value == "_geckoPrintArg" || name.Value == "_geckoEvalArg")) {
+				/**
+				 * The null-normalizing wrapper around an interpolation:
+				 * bind the value inside it, so an error there (including
+				 * one nested in an inner template) still joins the chain
+				 * instead of arriving as rendered text.
+				 */
+				call.ArgList[0] = r.bind(call.Pos(), r.rewrite(call.ArgList[0]))
+				return call
+			}
+			var sel, isSelector = call.Fun.(*SelectorExpr)
+			if (!isSelector || len(call.ArgList) == 0) {
+				return call
+			}
+			var base, baseIsName = sel.X.(*Name)
+			if (!baseIsName || base.Value != "_geckoFmt" || (sel.Sel.Value != "Sprint" && sel.Sel.Value != "Sprintf")) {
+				return call
+			}
+			/**
+			 * The interpolated value is the last argument; any earlier
+			 * Sprintf arguments are the format and dynamic width or
+			 * precision. A nested template rewrites inside first, so its
+			 * own interpolations keep their causes.
+			 */
+			var last = len(call.ArgList) - 1
+			call.ArgList[last] = r.bind(call.Pos(), r.rewrite(call.ArgList[last]))
+			return call
+		}
+	}
+	return expr
+}
+
+// geckoAnySlice builds a []any literal, or null for no elements.
+func geckoAnySlice(pos: Pos, elems: []Expr): Expr {
+	if (len(elems) == 0) {
+		return NewName(pos, "nil")
+	}
+	var typ = new(SliceType)
+	typ.expr.node.pos = pos
+	typ.Elem = NewName(pos, "any")
+	var lit = new(CompositeLit)
+	lit.expr.node.pos = pos
+	lit.Type = typ
+	lit.ElemList = elems
+	lit.Rbrace = pos
+	return lit
+}
+
+// geckoErrorClosure wraps statements returning an error in an
+// immediately invoked func() error.
+func geckoErrorClosure(pos: Pos, body: []Stmt): Expr {
+	var ft = new(FuncType)
+	ft.expr.node.pos = pos
+	var result = new(Field)
+	result.node.pos = pos
+	result.Type = NewName(pos, "error")
+	ft.ResultList = []*Field{result}
+	var block = new(BlockStmt)
+	block.stmt.node.pos = pos
+	block.List = body
+	block.Rbrace = pos
+	var lit = new(FuncLit)
+	lit.expr.node.pos = pos
+	lit.Type = ft
+	lit.Body = block
+	return geckoCallNode(pos, lit, null)
+}
+
+/**
+ * geckoErrorTemplateCall builds the error for a message template whose
+ * interpolations were bound by GeckoTemplateRewrite, plus any explicit
+ * cause arguments, bound to temporaries in source order after the
+ * interpolations.
+ */
+func geckoErrorTemplateCall(pos: Pos, rw: *GeckoTemplateRewrite, message: Expr, rest: []Expr): Expr {
+	var body: []Stmt
+	body = append(body, rw.temps...)
+	var restNames: []Expr
+	{
+		var arg: Expr
+		for (_, arg = range rest) {
+			var name = "_geckoInterp" + strconv.Itoa(rw.next)
+			rw.next++
+			// Same any-typed binding as bind: a null cause must compile
+			// and then be dropped by the helper, not fail as `:= nil`.
+			var wrapped = geckoCallNode(pos, NewName(pos, "_geckoEvalArg"), []Expr{arg})
+			body = append(body, geckoDefineNode(pos, name, wrapped))
+			restNames = append(restNames, NewName(pos, name))
+		}
+	}
+	var result = geckoCallNode(pos, NewName(pos, "_geckoErrorTemplate"), []Expr{message, geckoAnySlice(pos, rw.candidates), geckoAnySlice(pos, restNames)})
+	body = append(body, geckoReturn(pos, result))
+	return geckoErrorClosure(pos, body)
+}
+
+/**
+ * geckoLowerErrorCall lowers the error(message, causes...) constructor.
+ * It reports whether the call was lowered: a declaration named error
+ * visible in this file shadows the constructor and keeps its meaning.
+ */
+func (v: *GeckoPrintVisitor) geckoLowerErrorCall(p: *Parser, pc: *GeckoPrintCall): boolean {
+	var call = pc.call
+	var pos = call.Pos()
+	if (v.shadowed("error", pc.parents, pos)) {
+		return false
+	}
+	if (len(call.ArgList) == 0) {
+		p.errorAt(pos, "error(...) requires a message; use error(`message`) or error(`message`, cause)")
+		call.Fun = NewName(pos, "_geckoError")
+		call.ArgList = []Expr{geckoStringLit("", pos)}
+		return true
+	}
+	var message = call.ArgList[0]
+	if (len(call.ArgList) == 1 && !v.geckoStringish(message, pc.parents, pos)) {
+		/**
+		 * error(err) / error(null) / error(SomeError(...)): the
+		 * conversion spelling, left exactly as written.
+		 */
+		return false
+	}
+	/**
+	 * Causes are errors: a cause whose type is visibly not an error is
+	 * a compile error, not text glued onto the message. A null cause
+	 * is accepted and dropped by the helper; a cause of unknown or
+	 * named type may implement error and is left to run time.
+	 */
+	{
+		var cause: Expr
+		for (_, cause = range call.ArgList[1:]) {
+			var typ = v.geckoStaticType(cause, pc.parents, cause.Pos())
+			if (typ != "") {
+				switch (geckoPrimitiveCategory(typ)) {
+				case "error", "null", "any", "named", "pointer": {
+				}
+				default {
+					p.errorAt(cause.Pos(), "error(...) cause must be an error, not "+typ+": interpolate it into the message or pass an error value")
+				}
+				}
+			}
+		}
+	}
+	if (v.geckoStringish(message, pc.parents, pos)) {
+		var rw = new(GeckoTemplateRewrite)
+		var rewritten = rw.rewrite(message)
+		if (len(rw.candidates) > 0) {
+			var closure = geckoErrorTemplateCall(pos, rw, rewritten, call.ArgList[1:])
+			var closureCall, ok = closure.(*CallExpr)
+			if (ok) {
+				call.Fun = closureCall.Fun
+				call.ArgList = closureCall.ArgList
+				call.HasDots = closureCall.HasDots
+			}
+			return true
+		}
+	}
+	call.Fun = NewName(pos, "_geckoError")
+	geckoWrapEvalArgs(call)
+	return true
+}
+
+/**
+ * geckoLowerThrowCall lowers a throw statement, parsed as a placeholder
+ * _geckoThrow(value) call, to panic with the thrown value converted:
+ * a string or template becomes an error (keeping an interpolated error
+ * as cause), an error value is raised unchanged, and any other value
+ * is raised as-is. The string/error decision for a value whose type is
+ * not spelled in the source is made by _geckoThrowValue at run time,
+ * so throw msg and throw load() behave like throw `message` when they
+ * produce a string, and like throw err when they produce an error.
+ */
+func (v: *GeckoPrintVisitor) geckoLowerThrowCall(pc: *GeckoPrintCall) {
+	var call = pc.call
+	var pos = call.Pos()
+	call.Fun = NewName(pos, "panic")
+	if (len(call.ArgList) != 1) {
+		return
+	}
+	var arg = call.ArgList[0]
+	{
+		var inner, ok = arg.(*CallExpr)
+		if (ok) {
+			var id, isName = inner.Fun.(*Name)
+			if (isName) {
+				switch (id.Value) {
+				case "print", "println": {
+					/**
+					 * Rejected in geckoPrintRoleOf; lower to the error
+					 * constructor so no cascading type error follows.
+					 */
+					inner.Fun = NewName(inner.Pos(), "_geckoError")
+					geckoWrapEvalArgs(inner)
+					return
+				}
+				case "error": {
+					/**
+					 * throw error(...) raises the constructed error; the
+					 * constructor lowering handles the call itself.
+					 */
+					if (!v.shadowed("error", pc.parents, pos)) {
+						return
+					}
+				}
+				}
+			}
+		}
+	}
+	if (v.geckoStringish(arg, pc.parents, pos)) {
+		var rw = new(GeckoTemplateRewrite)
+		var rewritten = rw.rewrite(arg)
+		if (len(rw.candidates) > 0) {
+			call.ArgList[0] = geckoErrorTemplateCall(pos, rw, rewritten, null)
+			return
+		}
+		call.ArgList[0] = geckoCallNode(pos, NewName(pos, "_geckoError"), []Expr{arg})
+		return
+	}
+	call.ArgList[0] = geckoCallNode(pos, NewName(pos, "_geckoThrowValue"), []Expr{arg})
+}
+
+/**
+ * geckoValidateSprintfCalls checks each template format spec against
+ * the interpolated value's static type, so `${"abc":05d}` is a compile
+ * error instead of fmt's %!d(string=...) at run time. Dynamic
+ * width/precision arguments must likewise be integers when their type
+ * is known. Specs with explicit argument indexes are left to fmt: the
+ * value argument is not necessarily the last one there.
+ */
+func (v: *GeckoPrintVisitor) geckoValidateSprintfCalls(p: *Parser) {
+	{
+		var pc: *GeckoPrintCall
+		for (_, pc = range v.sprintfCalls) {
+			var call = pc.call
+			if (len(call.ArgList) < 2) {
+				continue
+			}
+			var lit, ok = call.ArgList[0].(*BasicLit)
+			if (!ok || lit.Kind != StringLit) {
+				continue
+			}
+			var format, err = strconv.Unquote(lit.Value)
+			if (err != null || len(format) < 2 || format[0] != '%' || strings.Contains(format, "[")) {
+				continue
+			}
+			var spec = format[1:]
+			var verb = spec[len(spec)-1]
+			if (geckoValidateFormatSpec(spec, len(call.ArgList)-2) != "") {
+				continue // already reported when the template was parsed
+			}
+			var arg: Expr
+			for (_, arg = range call.ArgList[1 : len(call.ArgList)-1]) {
+				var typ = v.geckoStaticType(arg, pc.parents, arg.Pos())
+				if (typ != "" && geckoPrimitiveCategory(typ) != "int" && geckoPrimitiveCategory(typ) != "any" && geckoPrimitiveCategory(typ) != "named") {
+					p.errorAt(arg.Pos(), "invalid template format spec "+strconv.Quote(spec)+": dynamic width/precision must be an integer, not "+typ)
+				}
+			}
+			var value = call.ArgList[len(call.ArgList)-1]
+			var typ = v.geckoStaticType(value, pc.parents, value.Pos())
+			if (typ != "" && !geckoVerbAccepts(verb, typ)) {
+				p.errorAt(value.Pos(), "invalid template format spec "+strconv.Quote(spec)+": verb "+string([]byte{verb})+" does not accept "+typ)
+			}
+		}
+	}
+}
+
+/**
+ * geckoLowerPrints lowers print/println/quote/input calls, the
+ * error(...) constructor and throw statements. It reports whether any
+ * call was lowered (runtime helpers are needed) and whether the
+ * lowered code references _geckoFmt directly (quote and templates
+ * only; print and println go through the helpers, which import fmt
+ * themselves).
+ */
+func geckoLowerPrints(p: *Parser, f: *File): (lowered: boolean, needsFmt: boolean) {
+	var v = new(GeckoPrintVisitor)
+	v.p = p
+	Walk(f, v)
+	v.geckoValidateSprintfCalls(p)
+	if (len(v.calls) == 0 && len(v.errorCalls) == 0 && len(v.throwCalls) == 0) {
+		return false, false
+	}
+	{
+		var pc: *GeckoPrintCall
+		for (_, pc = range v.calls) {
+			var id, ok = pc.call.Fun.(*Name)
+			if (ok && (id.Value == "print" || id.Value == "println")) {
+				pc.role = v.geckoPrintRoleOf(pc)
+				if (pc.reject != "") {
+					p.errorAt(pc.call.Pos(), pc.reject)
+				}
+			}
+		}
+	}
+	/**
+	 * The migrated runtime implementation spells panic as throw and
+	 * cannot import the helpers the error conversion needs, so its
+	 * throw stays plain panic. The path check keeps a user package
+	 * that merely happens to be named runtime on the language rule
+	 * unless it also lives in a src/runtime directory.
+	 */
+	var runtimeImpl = f.PkgName != null && f.PkgName.Value == "runtime" && strings.Contains(p.file.Filename(), "/src/runtime/")
+	{
+		var pc: *GeckoPrintCall
+		for (_, pc = range v.throwCalls) {
+			if (runtimeImpl) {
+				pc.call.Fun = NewName(pc.call.Pos(), "panic")
+				continue
+			}
+			v.geckoLowerThrowCall(pc)
+			lowered = true
+		}
+	}
+	{
+		var pc: *GeckoPrintCall
+		for (_, pc = range v.errorCalls) {
+			if (v.geckoLowerErrorCall(p, pc)) {
+				lowered = true
+			}
+		}
+	}
+	var name = NewName(f.PkgName.Pos(), "_geckoFmt")
+	{
+		var pc: *GeckoPrintCall
+		for (_, pc = range v.calls) {
+			var call = pc.call
+			var id, ok = call.Fun.(*Name)
+			if (!ok) {
+				continue
+			}
+			switch (id.Value) {
+			case "print", "println", "quote", "input": {
+				lowered = true
+			}
+			default {
+				// Already consumed by throw lowering.
+				continue
+			}
+			}
+			if (id.Value == "input") {
+				// input(prompt?) reads one line from stdin; see _geckoInput.
+				call.Fun = NewName(id.Pos(), "_geckoInput")
+				geckoWrapEvalArgs(call)
+				continue
+			}
+			if (id.Value == "print" || id.Value == "println") {
+				/**
+				 * The parser has no type information, so whether the first
+				 * argument is a writer is decided at run time by the
+				 * helper, exactly like the bridge: a first argument
+				 * implementing Write([]byte) (int, error) is the output
+				 * target (os.Stdout, os.Stderr, a bytes.Buffer, an
+				 * http.ResponseWriter, ...), even when it is the only
+				 * argument. Anything else prints to stdout. See
+				 * _geckoSplitWriter.
+				 */
+				var helper = "_geckoPrint"
+				switch (pc.role) {
+				case geckoPrintString: {
+					helper = "_geckoSprint"
+					if (id.Value == "println") {
+						helper = "_geckoSprintln"
+					}
+				}
+				case geckoPrintErrorContext: {
+					/**
+					 * Rejected above; the error constructor keeps the rest
+					 * of the program type-checking.
+					 */
+					helper = "_geckoError"
+				}
+				default {
+					if (id.Value == "println") {
+						helper = "_geckoPrintln"
+					}
+				}
+				}
+				call.Fun = NewName(id.Pos(), helper)
+				geckoWrapEvalArgs(call)
+				continue
+			}
+			/**
+			 * quote(value) quotes one string value. A declaration named
+			 * quote in this file shadows the builtin, like error.
+			 */
+			if (v.shadowed("quote", pc.parents, id.Pos())) {
+				continue
+			}
+			if (len(call.ArgList) != 1) {
+				p.errorAt(id.Pos(), "quote(...) requires exactly one argument: use quote(value)")
+				if (len(call.ArgList) == 0) {
+					call.ArgList = []Expr{geckoStringLit("", id.Pos())}
+				} else {
+					call.ArgList = call.ArgList[:1]
+				}
+			} else {
+				var typ = v.geckoStaticType(call.ArgList[0], pc.parents, id.Pos())
+				if (typ != "") {
+					switch (geckoPrimitiveCategory(typ)) {
+					case "string", "bytes", "error", "any", "named": {
+					}
+					default {
+						p.errorAt(call.ArgList[0].Pos(), "quote(...) requires a string argument, not "+typ)
+					}
+					}
+				}
+			}
+			needsFmt = true
+			var sel = new(SelectorExpr)
+			sel.expr.node.pos = id.Pos()
+			sel.X = name
+			// quote(x) is fmt.Sprintf("%q", x).
+			sel.Sel = NewName(id.Pos(), "Sprintf")
+			var spec = geckoBasicLit("\"%q\"", id.Pos())
+			call.ArgList = append([]Expr{spec}, call.ArgList...)
+			call.Fun = sel
+			{
+				var i: int
+				for (i = 1; i < len(call.ArgList); i++) {
+					var arg = call.ArgList[i]
+					call.ArgList[i] = geckoCallNode(arg.Pos(), NewName(arg.Pos(), "_geckoPrintArg"), []Expr{arg})
+				}
+			}
+		}
+	}
+	return lowered, needsFmt
+}
+
+/**
+ * geckoThrowStmt parses Gecko's prefix `throw expr` as a placeholder
+ * _geckoThrow(expr) call. geckoLowerThrowCall turns it into panic with
+ * the value converted (a string becomes an error); keeping throw
+ * distinct from a written panic(...) is what lets panic keep its
+ * legacy meaning while throw gains the error conversion.
+ */
+func (p: *Parser) geckoThrowStmt(): Stmt {
+	var pos = p.pos()
+	p.next() // throw
+	var arg = p.expr()
+	var s = new(ExprStmt)
+	s.simpleStmt.stmt.node.pos = pos
+	s.X = geckoCallNode(pos, NewName(pos, "_geckoThrow"), []Expr{arg})
+	return s
 }
 
 // emphasize returns a string representation of x, with (top-level)
@@ -3638,7 +6157,7 @@ func (p: *Parser) ifStmt(): *IfStmt {
 		case _Lbrace: {
 			s.Else = p.blockStmt("")
 		}
-		default: {
+		default {
 			p.syntaxError("else must be followed by if or statement block")
 			p.advance(_Name, _Rbrace)
 		}
@@ -3691,6 +6210,7 @@ func (p: *Parser) caseClause(): *CaseClause {
 	}
 	var c = new(CaseClause)
 	c.node.pos = p.pos()
+	var isDefault = p.scanner.tok == _Default
 	switch (p.scanner.tok) {
 	case _Case: {
 		p.next()
@@ -3699,16 +6219,24 @@ func (p: *Parser) caseClause(): *CaseClause {
 	case _Default: {
 		p.next()
 	}
-	default: {
+	default {
 		p.syntaxError("expected case or default or }")
 		p.advance(_Colon, _Case, _Default, _Rbrace)
 	}
 	}
 	c.Colon = p.pos()
-	if (!(p.gecko && c.Cases == null && p.scanner.tok == _Lbrace)) {
-		// Gecko writes the default clause without a colon:
-		// 'default { ... }'. The legacy 'default: { ... }' spelling
-		// stays accepted.
+	if (p.gecko && isDefault) {
+		/**
+		 * Gecko writes the default clause without a colon:
+		 * 'default { ... }' is the only spelling, in switch as in
+		 * select. A colon is an error, not a legacy alias; consume
+		 * it so the body still parses and no cascade follows.
+		 */
+		if (p.scanner.tok == _Colon) {
+			p.syntaxError("'default:' is not Gecko syntax: use 'default { ... }'")
+			p.next()
+		}
+	} else {
 		p.want(_Colon)
 	}
 	c.Body = p.stmtList()
@@ -3721,6 +6249,7 @@ func (p: *Parser) commClause(): *CommClause {
 	}
 	var c = new(CommClause)
 	c.node.pos = p.pos()
+	var isDefault = p.scanner.tok == _Default
 	switch (p.scanner.tok) {
 	case _Case: {
 		p.next()
@@ -3740,15 +6269,23 @@ func (p: *Parser) commClause(): *CommClause {
 	case _Default: {
 		p.next()
 	}
-	default: {
+	default {
 		p.syntaxError("expected case or default or }")
 		p.advance(_Colon, _Case, _Default, _Rbrace)
 	}
 	}
 	c.Colon = p.pos()
-	if (!(p.gecko && c.Comm == null && p.scanner.tok == _Lbrace)) {
-		// Gecko writes the default clause without a colon, in select
-		// as in switch; the legacy colon spelling stays accepted.
+	if (p.gecko && isDefault) {
+		/**
+		 * Gecko writes the default clause without a colon, in select
+		 * as in switch: 'default { ... }' is the only spelling and
+		 * a colon is an error (see caseClause).
+		 */
+		if (p.scanner.tok == _Colon) {
+			p.syntaxError("'default:' is not Gecko syntax: use 'default { ... }'")
+			p.next()
+		}
+	} else {
 		p.want(_Colon)
 	}
 	c.Body = p.stmtList()
@@ -3767,6 +6304,17 @@ func (p: *Parser) commClause(): *CommClause {
 func (p: *Parser) stmtOrNil(): Stmt {
 	if (trace) {
 		defer p.trace("stmt " + p.scanner.tok.String())()
+	}
+	// Gecko throw is a prefix statement; see geckoThrowStmt.
+	if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "throw") {
+		p.clearPragma()
+		return p.geckoThrowStmt()
+	}
+	if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "try") {
+		// try/catch/finally lowering has not moved to this frontend yet.
+		p.syntaxError("try/catch is not yet supported by this compiler frontend")
+		p.next()
+		return p.blockStmt("try clause")
 	}
 	// Most statements (assignments) start with an identifier;
 	// look for it first before doing anything more expensive.
@@ -3975,7 +6523,7 @@ func (p: *Parser) qualifiedName(name: *Name): Expr {
 			x = p.name()
 		}
 	}
-	default: {
+	default {
 		x = NewName(p.pos(), "_")
 		p.syntaxError("expected name")
 		p.advance(_Dot, _Semi, _Rbrace)
@@ -4090,7 +6638,7 @@ func UnpackListExpr(x: Expr): []Expr {
 		var x = xListExpr6
 		return x.ElemList
 	}
-	default: {
+	default {
 		return []Expr{x}
 	}
 	}
