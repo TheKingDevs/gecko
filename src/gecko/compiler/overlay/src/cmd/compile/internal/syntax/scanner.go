@@ -784,7 +784,7 @@ func (s *scanner) rawString() {
  */
 func (s *scanner) geckoTemplateString() {
 	ok := true
-	s.nextch() // opening backtick
+	// The opening backtick has already been consumed, as in rawString.
 	type frame struct {
 		kind  rune // '`' template text, '{' interpolation, '"' or '\'' quoted
 		depth int  // brace depth for interpolations
