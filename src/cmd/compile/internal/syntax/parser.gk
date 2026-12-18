@@ -7,6 +7,7 @@ package syntax
 import fmt from "fmt"
 import constraint from "go/build/constraint"
 import io from "io"
+import os from "os"
 import filepath from "path/filepath"
 import strconv from "strconv"
 import strings from "strings"
@@ -576,6 +577,9 @@ func (p: *Parser) fileOrNil(): *File {
 	p.clearPragma()
 	f.EOF = p.pos()
 	if (p.gecko) {
+		p.geckoResolveLoopScopes(f)
+		geckoInferCommonTypes(f)
+		geckoResolveUntypedParams(f)
 		var lowered, needsFmt = geckoLowerPrints(p, f)
 		if (lowered) {
 			p.geckoUseRuntime = true
@@ -2584,19 +2588,23 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 	if (p.gecko && !p.geckoFuncResult && f.Name != null && f.Type == null) {
 		/**
 		 * Gecko common mode allows untyped parameters and infers
-		 * their types from the whole file; that inference has not
-		 * moved to this frontend yet. Reject instead of letting the
-		 * parameter list distribute a neighbour's type onto this
-		 * name, which would compile a different program. Result
-		 * lists are exempt: "func f(): (ok, label: string)" keeps
-		 * the distribution the production frontend applies there.
+		 * their types from the whole file. The sentinel keeps the
+		 * parameter list from distributing a neighbour's type onto
+		 * this name, which would compile a different program;
+		 * geckoInferCommonTypes replaces it after the file is
+		 * parsed, and geckoResolveUntypedParams turns whatever
+		 * inference did not claim into any. Result lists are
+		 * exempt: "func f(): (ok, label: string)" keeps the
+		 * distribution the production frontend applies there. A
+		 * type parameter is not a value parameter, so a missing
+		 * constraint stays an error instead of an inference.
 		 */
 		if (typeSetsOk) {
 			p.syntaxErrorAt(f.Name.Pos(), "type parameter requires a constraint in this compiler frontend: write T: Constraint")
+			f.Type = NewName(pos, "any")
 		} else {
-			p.syntaxErrorAt(f.Name.Pos(), "untyped parameter is not yet supported by this compiler frontend: write name: Type")
+			f.Type = NewName(pos, geckoUntypedParam)
 		}
-		f.Type = NewName(pos, "any")
 	}
 	if (f.Name != null || f.Type != null) {
 		return f
@@ -4947,6 +4955,1644 @@ func geckoLowerFirst(s: string): string {
 		return s
 	}
 	return strings.ToLower(s[:1]) + s[1:]
+}
+
+/**
+ * Loop variable scope resolution.
+ *
+ * A bare name in a for header reuses the variable it names when one is
+ * already declared in an enclosing scope, and creates a loop-scoped
+ * variable when none is:
+ *
+ *	var i = 99
+ *	for (i = 0; i < 3; i++) {}   // reuses i; i is 3 after the loop
+ *	for (j = 0; j < 3; j++) {}   // creates j for the loop only
+ *	for (user of users) {}        // creates user, unless one exists
+ *
+ * The parser cannot know package-level declarations from other files
+ * while parsing one file, so this pass runs after the whole file is
+ * parsed, with the package's other top-level names supplied by the
+ * driver through GECKO_PACKAGE_GLOBALS. A header that would create
+ * some variables and reuse others is rejected instead of guessing:
+ * declare the new ones before the loop. Class source names are not
+ * declared here yet: class declarations are still rejected by this
+ * frontend, so no class name can be a loop target in a file it
+ * accepts. A const declaration still carries its ConstDecl node in
+ * this frontend (the runtime-const lowering has not moved yet), so
+ * const targets are read from the declaration kind directly.
+ */
+interface GeckoScope {
+	parent: *GeckoScope
+	names: map[string]boolean // name -> declared with const
+}
+
+func (s: *GeckoScope) child(): *GeckoScope {
+	var scope = new(GeckoScope)
+	scope.parent = s
+	scope.names = make(map[string]boolean)
+	return scope
+}
+
+func (s: *GeckoScope) declare(name: string) {
+	if (name != "" && name != "_") {
+		var _, ok = s.names[name]
+		if (!ok) {
+			s.names[name] = false
+		}
+	}
+}
+
+func (s: *GeckoScope) declareConst(name: string) {
+	if (name != "" && name != "_") {
+		s.names[name] = true
+	}
+}
+
+func (s: *GeckoScope) visible(name: string): boolean {
+	var _, found = s.lookup(name)
+	return found
+}
+
+// lookup returns the nearest binding of name and whether it is const.
+func (s: *GeckoScope) lookup(name: string): (isConst: boolean, found: boolean) {
+	var scope = s
+	for (scope != null) {
+		var value, ok = scope.names[name]
+		if (ok) {
+			return value, true
+		}
+		scope = scope.parent
+	}
+	return false, false
+}
+
+// geckoTopDeclNames lists the names one top-level declaration introduces.
+func geckoTopDeclNames(decl: Decl): []string {
+	{
+		var d, ok = decl.(*FuncDecl)
+		if (ok && d.Recv == null && d.Name != null) {
+			return []string{d.Name.Value}
+		}
+	}
+	{
+		var d, ok = decl.(*ConstDecl)
+		if (ok) {
+			var names: []string
+			var name: *Name
+			for (_, name = range d.NameList) {
+				names = append(names, name.Value)
+			}
+			return names
+		}
+	}
+	{
+		var d, ok = decl.(*VarDecl)
+		if (ok) {
+			var names: []string
+			var name: *Name
+			for (_, name = range d.NameList) {
+				names = append(names, name.Value)
+			}
+			return names
+		}
+	}
+	{
+		var d, ok = decl.(*TypeDecl)
+		if (ok && d.Name != null) {
+			return []string{d.Name.Value}
+		}
+	}
+	{
+		var d, ok = decl.(*ImportDecl)
+		if (ok && d.LocalPkgName != null) {
+			return []string{d.LocalPkgName.Value}
+		}
+	}
+	return null
+}
+
+func geckoParseExportedFields(raw: string): map[string]boolean {
+	if (raw == "") {
+		return null
+	}
+	var fields = make(map[string]boolean)
+	var name: string
+	for (_, name = range strings.Split(raw, ",")) {
+		name = strings.TrimSpace(name)
+		if (name != "") {
+			fields[name] = true
+		}
+	}
+	return fields
+}
+
+/**
+ * geckoInGoroot reports whether filename is a standard-library source
+ * inside the bundled goroot, where user-package environment context
+ * (package globals) must never apply.
+ */
+func geckoInGoroot(filename: string): boolean {
+	var slash = strings.ReplaceAll(filename, "\\", "/")
+	return strings.Contains(slash, "/goroot/src/")
+}
+
+// geckoStagedDir reads a staged source path as the package directory
+// the driver names in its environment context ('.' for the root).
+func geckoStagedDir(filename: string): string {
+	var slash = strings.ReplaceAll(filename, "\\", "/")
+	var dir = "."
+	var at = strings.LastIndex(slash, "/")
+	if (at >= 0) {
+		dir = slash[:at]
+	}
+	var base = os.Getenv("GECKO_IMPORT_BASE")
+	if (base != "") {
+		base = strings.TrimSuffix(strings.ReplaceAll(base, "\\", "/"), "/")
+		if (dir == base) {
+			return "."
+		}
+		if (strings.HasPrefix(dir, base+"/")) {
+			return strings.TrimPrefix(dir, base+"/")
+		}
+	}
+	dir = strings.TrimPrefix(dir, "./")
+	if (dir == "") {
+		dir = "."
+	}
+	return dir
+}
+
+/**
+ * geckoEnvNamesForFile reads a driver-supplied name set scoped by
+ * package directory: entries are "dir=name1,name2" separated by ';',
+ * with dir relative to the staged work module ('.' for the root
+ * package). A plain comma list without directories applies to every
+ * file, which is how the direct compiler gate passes a single
+ * package. Standard-library files get no names at all.
+ */
+func geckoEnvNamesForFile(raw: string, filename: string): map[string]boolean {
+	var names = make(map[string]boolean)
+	if (raw == "" || geckoInGoroot(filename)) {
+		return names
+	}
+	var dir = geckoStagedDir(filename)
+	var entry: string
+	for (_, entry = range strings.Split(raw, ";")) {
+		entry = strings.TrimSpace(entry)
+		if (entry == "") {
+			continue
+		}
+		var eq = strings.Index(entry, "=")
+		if (eq >= 0) {
+			var entryDir = strings.TrimPrefix(entry[:eq], "./")
+			if (entryDir != dir && !strings.HasSuffix(dir, "/"+entryDir)) {
+				continue
+			}
+			entry = entry[eq+1:]
+		}
+		var name: string
+		for (name = range geckoParseExportedFields(entry)) {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+func (p: *Parser) geckoResolveLoopScopes(f: *File) {
+	var fileScope = new(GeckoScope)
+	fileScope.names = make(map[string]boolean)
+	var globalName: string
+	for (globalName = range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), p.file.Filename())) {
+		fileScope.declare(globalName)
+	}
+	var decl: Decl
+	for (_, decl = range f.DeclList) {
+		var _, isConst = decl.(*ConstDecl)
+		var name: string
+		for (_, name = range geckoTopDeclNames(decl)) {
+			if (isConst) {
+				fileScope.declareConst(name)
+			} else {
+				fileScope.declare(name)
+			}
+		}
+	}
+	for (_, decl = range f.DeclList) {
+		p.geckoResolveDecl(decl, fileScope)
+	}
+}
+
+func (p: *Parser) geckoResolveDecl(decl: Decl, scope: *GeckoScope) {
+	{
+		var d, ok = decl.(*FuncDecl)
+		if (ok) {
+			var fnScope = scope.child()
+			if (d.Recv != null && d.Recv.Name != null) {
+				fnScope.declare(d.Recv.Name.Value)
+			}
+			var field: *Field
+			for (_, field = range d.TParamList) {
+				if (field != null && field.Name != null) {
+					fnScope.declare(field.Name.Value)
+				}
+			}
+			if (d.Type != null) {
+				geckoDeclareFields(fnScope, d.Type.ParamList)
+				geckoDeclareFields(fnScope, d.Type.ResultList)
+			}
+			if (d.Body != null) {
+				p.geckoResolveBlock(d.Body, fnScope)
+			}
+			return
+		}
+	}
+	{
+		var d, ok = decl.(*VarDecl)
+		if (ok) {
+			p.geckoResolveExpr(d.Values, scope)
+			return
+		}
+	}
+	{
+		var d, ok = decl.(*ConstDecl)
+		if (ok) {
+			p.geckoResolveExpr(d.Values, scope)
+			return
+		}
+	}
+	{
+		var d, ok = decl.(*TypeDecl)
+		if (ok) {
+			p.geckoResolveExpr(d.Type, scope)
+		}
+	}
+}
+
+func geckoDeclareFields(scope: *GeckoScope, fields: []*Field) {
+	var field: *Field
+	for (_, field = range fields) {
+		if (field != null && field.Name != null) {
+			scope.declare(field.Name.Value)
+		}
+	}
+}
+
+/**
+ * geckoResolveExpr finds function literals inside an expression and
+ * resolves the loops in their bodies with their parameters in scope.
+ */
+func (p: *Parser) geckoResolveExpr(x: Expr, scope: *GeckoScope) {
+	if (x == null) {
+		return
+	}
+	var v = new(GeckoFuncLitResolver)
+	v.p = p
+	v.scope = scope
+	Walk(x, v)
+}
+
+interface GeckoFuncLitResolver {
+	p: *Parser
+	scope: *GeckoScope
+}
+
+func (v: *GeckoFuncLitResolver) Visit(n: Node): Visitor {
+	var lit, ok = n.(*FuncLit)
+	if (!ok) {
+		return v
+	}
+	var fnScope = v.scope.child()
+	if (lit.Type != null) {
+		geckoDeclareFields(fnScope, lit.Type.ParamList)
+		geckoDeclareFields(fnScope, lit.Type.ResultList)
+	}
+	if (lit.Body != null) {
+		v.p.geckoResolveBlock(lit.Body, fnScope)
+	}
+	return null
+}
+
+func (p: *Parser) geckoResolveBlock(block: *BlockStmt, scope: *GeckoScope) {
+	if (block == null) {
+		return
+	}
+	var child = scope.child()
+	var stmt: Stmt
+	for (_, stmt = range block.List) {
+		p.geckoResolveStmt(stmt, child)
+	}
+}
+
+func (p: *Parser) geckoResolveStmt(stmt: Stmt, scope: *GeckoScope) {
+	if (stmt == null) {
+		return
+	}
+	var block, isBlock = stmt.(*BlockStmt)
+	var declStmt, isDeclStmt = stmt.(*DeclStmt)
+	var assign, isAssign = stmt.(*AssignStmt)
+	var forStmt, isFor = stmt.(*ForStmt)
+	var ifStmt, isIf = stmt.(*IfStmt)
+	var switchStmt, isSwitch = stmt.(*SwitchStmt)
+	var selectStmt, isSelect = stmt.(*SelectStmt)
+	var labeled, isLabeled = stmt.(*LabeledStmt)
+	var returnStmt, isReturn = stmt.(*ReturnStmt)
+	var exprStmt, isExpr = stmt.(*ExprStmt)
+	var sendStmt, isSend = stmt.(*SendStmt)
+	var callStmt, isCall = stmt.(*CallStmt)
+	switch () {
+	case isBlock: {
+		p.geckoResolveBlock(block, scope)
+	}
+	case isDeclStmt: {
+		var decl: Decl
+		for (_, decl = range declStmt.DeclList) {
+			p.geckoResolveDecl(decl, scope)
+			var _, isConst = decl.(*ConstDecl)
+			var name: string
+			for (_, name = range geckoTopDeclNames(decl)) {
+				if (isConst) {
+					scope.declareConst(name)
+				} else {
+					scope.declare(name)
+				}
+			}
+		}
+	}
+	case isAssign: {
+		p.geckoResolveExpr(assign.Rhs, scope)
+		p.geckoResolveExpr(assign.Lhs, scope)
+		if (assign.Op != Def) {
+			p.geckoCheckConstAssign(assign.Lhs, scope)
+		}
+		if (assign.Op == Def) {
+			var name: *Name
+			for (_, name = range geckoLhsNames(assign.Lhs)) {
+				scope.declare(name.Value)
+			}
+		}
+	}
+	case isFor: {
+		var loopScope = scope.child()
+		if (forStmt.Init != null) {
+			p.geckoResolveForInit(forStmt.Init, scope, loopScope)
+		}
+		p.geckoResolveExpr(forStmt.Cond, loopScope)
+		if (forStmt.Post != null) {
+			p.geckoResolveStmt(forStmt.Post, loopScope)
+		}
+		p.geckoResolveBlock(forStmt.Body, loopScope)
+	}
+	case isIf: {
+		var ifScope = scope.child()
+		if (ifStmt.Init != null) {
+			p.geckoResolveStmt(ifStmt.Init, ifScope)
+		}
+		p.geckoResolveExpr(ifStmt.Cond, ifScope)
+		p.geckoResolveBlock(ifStmt.Then, ifScope)
+		if (ifStmt.Else != null) {
+			p.geckoResolveStmt(ifStmt.Else, ifScope)
+		}
+	}
+	case isSwitch: {
+		var switchScope = scope.child()
+		if (switchStmt.Init != null) {
+			p.geckoResolveStmt(switchStmt.Init, switchScope)
+		}
+		var guard, isGuard = switchStmt.Tag.(*TypeSwitchGuard)
+		if (isGuard) {
+			p.geckoResolveExpr(guard.X, switchScope)
+			if (guard.Lhs != null) {
+				switchScope.declare(guard.Lhs.Value)
+			}
+		} else {
+			p.geckoResolveExpr(switchStmt.Tag, switchScope)
+		}
+		var clause: *CaseClause
+		for (_, clause = range switchStmt.Body) {
+			var clauseScope = switchScope.child()
+			p.geckoResolveExpr(clause.Cases, switchScope)
+			var inner: Stmt
+			for (_, inner = range clause.Body) {
+				p.geckoResolveStmt(inner, clauseScope)
+			}
+		}
+	}
+	case isSelect: {
+		var clause: *CommClause
+		for (_, clause = range selectStmt.Body) {
+			var clauseScope = scope.child()
+			if (clause.Comm != null) {
+				p.geckoResolveStmt(clause.Comm, clauseScope)
+			}
+			var inner: Stmt
+			for (_, inner = range clause.Body) {
+				p.geckoResolveStmt(inner, clauseScope)
+			}
+		}
+	}
+	case isLabeled: {
+		p.geckoResolveStmt(labeled.Stmt, scope)
+	}
+	case isReturn: {
+		p.geckoResolveExpr(returnStmt.Results, scope)
+	}
+	case isExpr: {
+		p.geckoResolveExpr(exprStmt.X, scope)
+	}
+	case isSend: {
+		p.geckoResolveExpr(sendStmt.Chan, scope)
+		p.geckoResolveExpr(sendStmt.Value, scope)
+	}
+	case isCall: {
+		p.geckoResolveExpr(callStmt.Call, scope)
+	}
+	}
+}
+
+/**
+ * geckoLhsNames lists the plain names on the left of an assignment or
+ * range clause; selector and index targets are not declarations.
+ */
+func geckoLhsNames(lhs: Expr): []*Name {
+	{
+		var name, ok = lhs.(*Name)
+		if (ok) {
+			return []*Name{name}
+		}
+	}
+	{
+		var list, ok = lhs.(*ListExpr)
+		if (ok) {
+			var names: []*Name
+			var elem: Expr
+			for (_, elem = range list.ElemList) {
+				var name, isName = elem.(*Name)
+				if (isName) {
+					names = append(names, name)
+				}
+			}
+			return names
+		}
+	}
+	return null
+}
+
+/**
+ * geckoCheckConstAssign rejects assigning to a const binding. The
+ * check is scoped, so a local variable shadowing a const is fine.
+ */
+func (p: *Parser) geckoCheckConstAssign(lhs: Expr, scope: *GeckoScope) {
+	var name: *Name
+	for (_, name = range geckoLhsNames(lhs)) {
+		var isConst, found = scope.lookup(name.Value)
+		if (found && isConst) {
+			p.syntaxErrorAt(name.Pos(), "cannot assign to const \""+name.Value+"\": const bindings are immutable, use 'var "+name.Value+" = ...' for a variable")
+		}
+	}
+}
+
+/**
+ * geckoResolveForInit decides, for one for initializer, whether its
+ * bare names reuse enclosing variables or declare loop-scoped ones.
+ * The var form and := already declare; they only register their names
+ * for the condition, post statement and body.
+ */
+func (p: *Parser) geckoResolveForInit(init: SimpleStmt, scope: *GeckoScope, loopScope: *GeckoScope) {
+	{
+		var s, ok = init.(*RangeClause)
+		if (ok) {
+			p.geckoResolveExpr(s.X, scope)
+			if (!s.Def) {
+				p.geckoCheckConstAssign(s.Lhs, scope)
+			}
+			var names = geckoLhsNames(s.Lhs)
+			if (s.Def) {
+				var name: *Name
+				for (_, name = range names) {
+					loopScope.declare(name.Value)
+				}
+				return
+			}
+			if (p.geckoDecideLoopNames(names, geckoLhsTargets(s.Lhs), scope, loopScope)) {
+				s.Def = true
+			}
+			return
+		}
+	}
+	{
+		var s, ok = init.(*AssignStmt)
+		if (ok) {
+			p.geckoResolveExpr(s.Rhs, scope)
+			if (s.Op != Def) {
+				p.geckoCheckConstAssign(s.Lhs, scope)
+			}
+			var names = geckoLhsNames(s.Lhs)
+			if (s.Op == Def) {
+				var name: *Name
+				for (_, name = range names) {
+					loopScope.declare(name.Value)
+				}
+				return
+			}
+			if (s.Op == 0 && len(names) > 0 && p.geckoDecideLoopNames(names, geckoLhsTargets(s.Lhs), scope, loopScope)) {
+				s.Op = Def
+			}
+			return
+		}
+	}
+	p.geckoResolveStmt(init, loopScope)
+}
+
+/**
+ * geckoDecideLoopNames reports whether the names should be declared
+ * for the loop. All of them must agree: every name already visible
+ * means reuse, none visible means create. A mix, or a new name next
+ * to a selector/index target that cannot be created, is an error
+ * teaching the explicit declaration.
+ */
+func (p: *Parser) geckoDecideLoopNames(names: []*Name, targets: int, scope: *GeckoScope, loopScope: *GeckoScope): boolean {
+	var plain: []*Name
+	var name: *Name
+	for (_, name = range names) {
+		if (name.Value != "_") {
+			plain = append(plain, name)
+		}
+	}
+	if (len(plain) == 0) {
+		return false
+	}
+	var visible = 0
+	for (_, name = range plain) {
+		if (scope.visible(name.Value)) {
+			visible++
+		}
+	}
+	if (visible == len(plain)) {
+		return false
+	}
+	if (visible > 0 || targets > len(plain)) {
+		for (_, name = range plain) {
+			if (!scope.visible(name.Value)) {
+				p.syntaxErrorAt(name.Pos(), "for loop variable \""+name.Value+"\" is not declared, while the other loop targets are: declare it before the loop with 'var "+name.Value+" = ...', or use 'var' in the header to declare every loop variable")
+			}
+		}
+		return false
+	}
+	for (_, name = range plain) {
+		loopScope.declare(name.Value)
+	}
+	return true
+}
+
+/**
+ * geckoLhsTargets counts assignment targets that are not the blank
+ * identifier, plain names and selector/index targets alike.
+ */
+func geckoLhsTargets(lhs: Expr): int {
+	if (lhs == null) {
+		return 0
+	}
+	{
+		var name, ok = lhs.(*Name)
+		if (ok) {
+			if (name.Value == "_") {
+				return 0
+			}
+			return 1
+		}
+	}
+	{
+		var list, ok = lhs.(*ListExpr)
+		if (ok) {
+			var count = 0
+			var elem: Expr
+			for (_, elem = range list.ElemList) {
+				count += geckoLhsTargets(elem)
+			}
+			return count
+		}
+	}
+	return 1
+}
+
+/**
+ * Common-mode type inference.
+ *
+ * A parameter written without a type, and a function written without
+ * a result list, get their types from the whole file: arithmetic and
+ * other operations against typed operands, calls to the function
+ * from other functions in the file, range clauses, and return
+ * statements. The passes repeat until nothing changes, so a type
+ * learned in one function feeds the next. A parameter nothing in the
+ * file pins down is any, exactly as a method or function-literal
+ * parameter is; that fallback is only reached when the file carries
+ * no evidence, never instead of evidence it does carry.
+ *
+ * The contracts this frontend does not have yet are the package
+ * graph (sibling files and imported packages) and classes: a call
+ * through a package, a method result, or a class constructor does
+ * not feed inference here, and two class pointer types do not join
+ * to their common base. Those shapes keep the unknown type instead
+ * of a guessed one, so they fail loudly at the type checker when
+ * the body needs the concrete type, the same way an unpinned
+ * parameter does in production.
+ */
+
+// geckoUntypedParam marks parameters whose type was omitted in Gecko
+// source. It is replaced during whole-file inference or falls back
+// to any.
+const geckoUntypedParam = "__geckoUntyped"
+
+// geckoInferredElem marks a shorthand literal element type that
+// inference has not claimed; it is never a known type.
+const geckoInferredElem = "__geckoInferredElem"
+
+interface GeckoCommonFunc {
+	decl: *FuncDecl
+	name: string
+	params: map[string]string
+	order: []string
+	result: string
+	results: []string
+	variadic: boolean
+	explicit: boolean
+}
+
+interface GeckoCommonCtx {
+	infos: []*GeckoCommonFunc
+	byName: map[string]*GeckoCommonFunc
+	funcs: map[string]string
+	globals: map[string]string
+}
+
+func geckoKnownType(typ: string): boolean {
+	return typ != "" && typ != "any" && typ != "null" && typ != geckoUntypedParam && !strings.Contains(typ, geckoUntypedParam) && !strings.Contains(typ, geckoInferredElem)
+}
+
+func geckoMatchClose(s: string, open: byte, close: byte): int {
+	var depth = 0
+	var i: int
+	for (i = 0; i < len(s); i++) {
+		switch (s[i]) {
+		case open: {
+			depth++
+		}
+		case close: {
+			depth--
+			if (depth == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+func geckoSplitTypeList(s: string): []string {
+	if (strings.TrimSpace(s) == "") {
+		return null
+	}
+	var parts: []string
+	var start = 0
+	var depth = 0
+	var i: int
+	for (i = 0; i < len(s); i++) {
+		switch (s[i]) {
+		case '(', '[': {
+			depth++
+		}
+		case ')', ']': {
+			depth--
+		}
+		case ',': {
+			if (depth == 0) {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
+}
+
+func geckoFuncResult(typ: string): string {
+	if (!strings.HasPrefix(typ, "func(")) {
+		return ""
+	}
+	var end = geckoMatchClose(typ[4:], '(', ')')
+	if (end < 0) {
+		return ""
+	}
+	var rest = strings.TrimSpace(typ[4+end+1:])
+	if (rest == "") {
+		return ""
+	}
+	if (strings.HasPrefix(rest, "(")) {
+		return "any"
+	}
+	return rest
+}
+
+func geckoFieldExpr(pos: Pos, name: string, typ: Expr): *Field {
+	var f = new(Field)
+	f.node.pos = pos
+	if (name != "") {
+		f.Name = NewName(pos, name)
+	}
+	f.Type = typ
+	return f
+}
+
+func geckoFieldNode(pos: Pos, name: string, typ: string): *Field {
+	return geckoFieldExpr(pos, name, geckoTypeExpr(pos, typ))
+}
+
+// geckoTypeExpr builds the type expression one type spelling names.
+func geckoTypeExpr(pos: Pos, name: string): Expr {
+	name = strings.TrimSpace(name)
+	if (strings.HasPrefix(name, "...")) {
+		var t = new(DotsType)
+		t.expr.node.pos = pos
+		t.Elem = geckoTypeExpr(pos, strings.TrimSpace(name[3:]))
+		return t
+	}
+	if (strings.HasPrefix(name, "*")) {
+		return geckoUnaryNode(pos, Mul, geckoTypeExpr(pos, strings.TrimSpace(strings.TrimPrefix(name, "*"))))
+	}
+	if (strings.HasPrefix(name, "[]")) {
+		var t = new(SliceType)
+		t.expr.node.pos = pos
+		t.Elem = geckoTypeExpr(pos, strings.TrimSpace(strings.TrimPrefix(name, "[]")))
+		return t
+	}
+	if (strings.HasPrefix(name, "map[")) {
+		var end = geckoMatchClose(name[3:], '[', ']')
+		if (end >= 0) {
+			var t = new(MapType)
+			t.expr.node.pos = pos
+			t.Key = geckoTypeExpr(pos, strings.TrimSpace(name[4:3+end]))
+			t.Value = geckoTypeExpr(pos, strings.TrimSpace(name[3+end+1:]))
+			return t
+		}
+	}
+	var prefix: string
+	for (_, prefix = range []string{"chan<- ", "<-chan ", "chan "}) {
+		if (strings.HasPrefix(name, prefix)) {
+			var t = new(ChanType)
+			t.expr.node.pos = pos
+			t.Elem = geckoTypeExpr(pos, strings.TrimSpace(strings.TrimPrefix(name, prefix)))
+			switch (prefix) {
+			case "chan<- ": {
+				t.Dir = SendOnly
+			}
+			case "<-chan ": {
+				t.Dir = RecvOnly
+			}
+			}
+			return t
+		}
+	}
+	if (strings.HasPrefix(name, "func(")) {
+		var end = geckoMatchClose(name[4:], '(', ')')
+		if (end >= 0) {
+			var ft = new(FuncType)
+			ft.expr.node.pos = pos
+			var part: string
+			for (_, part = range geckoSplitTypeList(name[5:4+end])) {
+				ft.ParamList = append(ft.ParamList, geckoFieldExpr(pos, "", geckoTypeExpr(pos, part)))
+			}
+			var result = strings.TrimSpace(name[4+end+1:])
+			if (result != "") {
+				if (strings.HasPrefix(result, "(") && strings.HasSuffix(result, ")")) {
+					for (_, part = range geckoSplitTypeList(result[1:len(result)-1])) {
+						ft.ResultList = append(ft.ResultList, geckoFieldExpr(pos, "", geckoTypeExpr(pos, part)))
+					}
+				} else {
+					ft.ResultList = []*Field{geckoFieldExpr(pos, "", geckoTypeExpr(pos, result))}
+				}
+			}
+			return ft
+		}
+	}
+	if (strings.HasPrefix(name, "[")) {
+		var end = geckoMatchClose(name, '[', ']')
+		if (end >= 0) {
+			var t = new(ArrayType)
+			t.expr.node.pos = pos
+			var lit = new(BasicLit)
+			lit.expr.node.pos = pos
+			lit.Value = name[1:end]
+			lit.Kind = IntLit
+			t.Len = lit
+			t.Elem = geckoTypeExpr(pos, strings.TrimSpace(name[end+1:]))
+			return t
+		}
+	}
+	var at = strings.Index(name, "[")
+	if (at > 0 && strings.HasSuffix(name, "]")) {
+		var args = geckoSplitTypeList(name[at+1:len(name)-1])
+		var index: Expr
+		if (len(args) == 1) {
+			index = geckoTypeExpr(pos, args[0])
+		} else {
+			var list = new(ListExpr)
+			list.expr.node.pos = pos
+			var arg: string
+			for (_, arg = range args) {
+				list.ElemList = append(list.ElemList, geckoTypeExpr(pos, arg))
+			}
+			index = list
+		}
+		var t = new(IndexExpr)
+		t.expr.node.pos = pos
+		t.X = geckoTypeExpr(pos, name[:at])
+		t.Index = index
+		return t
+	}
+	var dot = strings.LastIndex(name, ".")
+	if (dot > 0) {
+		var sel = new(SelectorExpr)
+		sel.expr.node.pos = pos
+		sel.X = NewName(pos, name[:dot])
+		sel.Sel = NewName(pos, name[dot+1:])
+		return sel
+	}
+	return NewName(pos, name)
+}
+
+func geckoBinaryType(x: *Operation, env: map[string]string, ctx: *GeckoCommonCtx): string {
+	var left = geckoExprType(x.X, env, ctx)
+	var right = ""
+	if (x.Y != null) {
+		right = geckoExprType(x.Y, env, ctx)
+	}
+	if (geckoKnownType(left)) {
+		return left
+	}
+	if (geckoKnownType(right)) {
+		return right
+	}
+	return ""
+}
+
+/**
+ * geckoExprType reads the type spelling of an expression from the
+ * file alone: literals, names in env, calls to functions whose
+ * result is known, and the operations over them. Anything else is
+ * "", and callers must not guess.
+ */
+func geckoExprType(x: Expr, env: map[string]string, ctx: *GeckoCommonCtx): string {
+	if (x == null) {
+		return ""
+	}
+	{
+		var lit, ok = x.(*BasicLit)
+		if (ok) {
+			switch (lit.Kind) {
+			case StringLit: {
+				return "string"
+			}
+			case IntLit: {
+				return "int"
+			}
+			case FloatLit: {
+				return "float64"
+			}
+			case RuneLit: {
+				return "rune"
+			}
+			}
+			return ""
+		}
+	}
+	{
+		var name, ok = x.(*Name)
+		if (ok) {
+			var typ, found = env[name.Value]
+			if (found) {
+				return typ
+			}
+			if (ctx != null) {
+				var funcTyp, isFunc = ctx.funcs[name.Value]
+				if (isFunc) {
+					return funcTyp
+				}
+			}
+			switch (name.Value) {
+			case "true", "false": {
+				return "bool"
+			}
+			case "nil", "null": {
+				return "null"
+			}
+			}
+			return ""
+		}
+	}
+	{
+		var call, ok = x.(*CallExpr)
+		if (ok) {
+			var id, isName = call.Fun.(*Name)
+			if (isName) {
+				switch (id.Value) {
+				case "error": {
+					return "error"
+				}
+				case "len", "cap": {
+					return "int"
+				}
+				case "new": {
+					if (len(call.ArgList) > 0) {
+						var typ = geckoTypeString(call.ArgList[0])
+						if (typ != "") {
+							return "*" + typ
+						}
+					}
+					return ""
+				}
+				case "make": {
+					if (len(call.ArgList) > 0) {
+						return geckoTypeString(call.ArgList[0])
+					}
+					return ""
+				}
+				case "append": {
+					if (len(call.ArgList) > 0) {
+						var typ = geckoExprType(call.ArgList[0], env, ctx)
+						if (geckoKnownType(typ)) {
+							return typ
+						}
+					}
+					return ""
+				}
+				case "recover": {
+					return "any"
+				}
+				}
+				var envTyp, inEnv = env[id.Value]
+				if (inEnv) {
+					var result = geckoFuncResult(envTyp)
+					if (result != "") {
+						return result
+					}
+				}
+				if (ctx != null) {
+					var callee, isCallee = ctx.byName[id.Value]
+					if (isCallee && geckoKnownType(callee.result)) {
+						return callee.result
+					}
+					var funcTyp, isFunc = ctx.funcs[id.Value]
+					if (isFunc) {
+						var result = geckoFuncResult(funcTyp)
+						if (geckoKnownType(result)) {
+							return result
+						}
+					}
+				}
+			}
+			return ""
+		}
+	}
+	{
+		var op, ok = x.(*Operation)
+		if (ok) {
+			switch (op.Op) {
+			case And: {
+				if (op.Y == null) {
+					var typ = geckoExprType(op.X, env, ctx)
+					if (geckoKnownType(typ)) {
+						return "*" + typ
+					}
+					return ""
+				}
+				return geckoBinaryType(op, env, ctx)
+			}
+			case Mul: {
+				if (op.Y == null) {
+					var typ = geckoExprType(op.X, env, ctx)
+					if (geckoKnownType(typ)) {
+						return geckoElemType(typ)
+					}
+					return ""
+				}
+				return geckoBinaryType(op, env, ctx)
+			}
+			case Recv: {
+				if (op.Y == null) {
+					var typ = geckoExprType(op.X, env, ctx)
+					if (geckoKnownType(typ)) {
+						return geckoElemType(typ)
+					}
+				}
+				return ""
+			}
+			case Eql, Neq, Lss, Leq, Gtr, Geq, OrOr, AndAnd: {
+				return "bool"
+			}
+			default {
+				return geckoBinaryType(op, env, ctx)
+			}
+			}
+		}
+	}
+	{
+		var index, ok = x.(*IndexExpr)
+		if (ok) {
+			var typ = geckoExprType(index.X, env, ctx)
+			if (geckoKnownType(typ)) {
+				return geckoElemType(typ)
+			}
+			return ""
+		}
+	}
+	{
+		var slice, ok = x.(*SliceExpr)
+		if (ok) {
+			return geckoExprType(slice.X, env, ctx)
+		}
+	}
+	{
+		var lit, ok = x.(*CompositeLit)
+		if (ok) {
+			return geckoTypeString(lit.Type)
+		}
+	}
+	{
+		var lit, ok = x.(*FuncLit)
+		if (ok) {
+			return geckoTypeString(lit.Type)
+		}
+	}
+	{
+		var paren, ok = x.(*ParenExpr)
+		if (ok) {
+			return geckoExprType(paren.X, env, ctx)
+		}
+	}
+	{
+		var assert, ok = x.(*AssertExpr)
+		if (ok) {
+			return geckoTypeString(assert.Type)
+		}
+	}
+	return ""
+}
+
+interface GeckoInferVisitor {
+	ctx: *GeckoCommonCtx
+	info: *GeckoCommonFunc
+	env: map[string]string
+	returns: []string
+}
+
+func (v: *GeckoInferVisitor) setParam(name: string, typ: string): boolean {
+	if (v.info == null || name == "" || !geckoKnownType(typ)) {
+		return false
+	}
+	var current, ok = v.info.params[name]
+	if (!ok || geckoKnownType(current) || strings.Contains(current, geckoUntypedParam)) {
+		return false
+	}
+	v.info.params[name] = typ
+	v.env[name] = typ
+	return true
+}
+
+func geckoInferOperandParam(v: *GeckoInferVisitor, x: Expr, other: string) {
+	var id, ok = x.(*Name)
+	if (!ok) {
+		return
+	}
+	v.setParam(id.Value, other)
+}
+
+func (v: *GeckoInferVisitor) Visit(n: Node): Visitor {
+	if (n == null) {
+		return null
+	}
+	var _, isFuncLit = n.(*FuncLit)
+	if (isFuncLit) {
+		return null
+	}
+	var varDecl, isVarDecl = n.(*VarDecl)
+	var constDecl, isConstDecl = n.(*ConstDecl)
+	var assign, isAssign = n.(*AssignStmt)
+	var rangeClause, isRange = n.(*RangeClause)
+	var operation, isOperation = n.(*Operation)
+	var call, isCall = n.(*CallExpr)
+	var returnStmt, isReturn = n.(*ReturnStmt)
+	switch () {
+	case isVarDecl: {
+		if (len(varDecl.NameList) == 1 && varDecl.Type != null) {
+			var typ = geckoTypeString(varDecl.Type)
+			if (geckoKnownType(typ)) {
+				v.env[varDecl.NameList[0].Value] = typ
+			}
+		}
+		if (len(varDecl.NameList) == 1 && varDecl.Values != null) {
+			var _, isList = varDecl.Values.(*ListExpr)
+			if (!isList) {
+				var typ = geckoExprType(varDecl.Values, v.env, v.ctx)
+				if (geckoKnownType(typ)) {
+					v.env[varDecl.NameList[0].Value] = typ
+				}
+			}
+		}
+	}
+	case isConstDecl: {
+		if (len(constDecl.NameList) == 1 && constDecl.Values != null) {
+			var _, isList = constDecl.Values.(*ListExpr)
+			if (!isList) {
+				var typ = geckoExprType(constDecl.Values, v.env, v.ctx)
+				if (geckoKnownType(typ)) {
+					v.env[constDecl.NameList[0].Value] = typ
+				}
+			}
+		}
+	}
+	case isAssign: {
+		if (assign.Op == Def) {
+			var id, ok = assign.Lhs.(*Name)
+			if (ok) {
+				var typ = geckoExprType(assign.Rhs, v.env, v.ctx)
+				if (geckoKnownType(typ)) {
+					v.env[id.Value] = typ
+				}
+			}
+		} else if (assign.Op != 0) {
+			// Compound assignment (n += 1) pins an untyped parameter
+			// to the type of the right-hand side.
+			geckoInferOperandParam(v, assign.Lhs, geckoExprType(assign.Rhs, v.env, v.ctx))
+		}
+	}
+	case isRange: {
+		/**
+		 * for (_, part = range parts): when the value variable has a
+		 * known type, an untyped ranged parameter is a slice of it.
+		 */
+		var id, ok = rangeClause.X.(*Name)
+		if (ok) {
+			var list, isList = rangeClause.Lhs.(*ListExpr)
+			if (isList && len(list.ElemList) == 2) {
+				var value, isName = list.ElemList[1].(*Name)
+				if (isName) {
+					var typ, found = v.env[value.Value]
+					if (found && geckoKnownType(typ)) {
+						v.setParam(id.Value, "[]"+typ)
+					}
+				}
+			}
+		}
+	}
+	case isOperation: {
+		if (operation.Y != null && operation.Op != Lss && operation.Op != Leq && operation.Op != Gtr && operation.Op != Geq && operation.Op != Eql && operation.Op != Neq && operation.Op != OrOr && operation.Op != AndAnd) {
+			var left = geckoExprType(operation.X, v.env, v.ctx)
+			var right = geckoExprType(operation.Y, v.env, v.ctx)
+			geckoInferOperandParam(v, operation.X, right)
+			geckoInferOperandParam(v, operation.Y, left)
+		}
+	}
+	case isCall: {
+		var id, ok = call.Fun.(*Name)
+		if (ok && v.ctx != null) {
+			var callee, isCallee = v.ctx.byName[id.Value]
+			if (isCallee && callee != v.info && len(callee.order) > 0) {
+				var i: int
+				var arg: Expr
+				for (i, arg = range call.ArgList) {
+					if (i >= len(callee.order)) {
+						/**
+						 * More arguments than parameters: the last
+						 * untyped parameter is variadic (join("g",
+						 * "e", ...) for a one-parameter join whose
+						 * body ranges over its parameter).
+						 */
+						var name = callee.order[len(callee.order)-1]
+						var typ = geckoExprType(arg, v.env, v.ctx)
+						if (geckoKnownType(typ)) {
+							callee.variadic = true
+							var current = callee.params[name]
+							var elem = geckoElemType(current)
+							if (geckoKnownType(elem)) {
+								// A second element type joins only
+								// through classes, which this frontend
+								// does not have yet; the first stays.
+							} else if (!geckoKnownType(current)) {
+								callee.params[name] = "[]" + typ
+							}
+						}
+						continue
+					}
+					var name = callee.order[i]
+					/**
+					 * An annotated parameter keeps its written type;
+					 * only an untyped common-mode parameter is
+					 * inferred from calls.
+					 */
+					if (i < len(callee.decl.Type.ParamList) && geckoTypeString(callee.decl.Type.ParamList[i].Type) != geckoUntypedParam) {
+						continue
+					}
+					var typ = geckoExprType(arg, v.env, v.ctx)
+					if (geckoKnownType(typ)) {
+						var current = callee.params[name]
+						if (callee.variadic && i == len(callee.order)-1) {
+							var elem = geckoElemType(current)
+							if (geckoKnownType(elem)) {
+								// See the variadic case above.
+							} else if (!geckoKnownType(current)) {
+								callee.params[name] = "[]" + typ
+							}
+						} else if (!geckoKnownType(current)) {
+							callee.params[name] = typ
+						}
+						// A second concrete type joins only through
+						// classes; without them the first type stays,
+						// as it does in production for non-class types.
+					}
+				}
+			}
+		}
+	}
+	case isReturn: {
+		if (returnStmt.Results != null) {
+			var list, isList = returnStmt.Results.(*ListExpr)
+			if (isList) {
+				var parts: []string
+				var elem: Expr
+				for (_, elem = range list.ElemList) {
+					parts = append(parts, geckoExprType(elem, v.env, v.ctx))
+				}
+				v.returns = append(v.returns, strings.Join(parts, "\x00"))
+			} else {
+				v.returns = append(v.returns, geckoExprType(returnStmt.Results, v.env, v.ctx))
+			}
+		}
+	}
+	}
+	return v
+}
+
+func geckoFuncTypeString(info: *GeckoCommonFunc): string {
+	if (info == null || info.decl == null || info.decl.Type == null) {
+		return ""
+	}
+	var parts: []string
+	var i: int
+	var name: string
+	for (i, name = range info.order) {
+		var typ = info.params[name]
+		if (!geckoKnownType(typ)) {
+			typ = geckoUntypedParam
+		}
+		if (info.variadic && i == len(info.order)-1) {
+			typ = "..." + geckoElemType(typ)
+		}
+		parts = append(parts, typ)
+	}
+	var out = "func(" + strings.Join(parts, ", ") + ")"
+	if (len(info.results) > 1) {
+		return out + " (" + strings.Join(info.results, ", ") + ")"
+	}
+	var result = info.result
+	if (result == "" && info.decl.Type.ResultList != null && len(info.decl.Type.ResultList) > 0) {
+		result = geckoTypeString(info.decl.Type.ResultList[0].Type)
+	}
+	if (result == "") {
+		result = geckoUntypedParam
+	}
+	return out + " " + result
+}
+
+func geckoRebuildFuncTypes(ctx: *GeckoCommonCtx) {
+	var info: *GeckoCommonFunc
+	for (_, info = range ctx.infos) {
+		ctx.funcs[info.name] = geckoFuncTypeString(info)
+	}
+}
+
+/**
+ * geckoCommonInfo records one function declaration for inference:
+ * its parameters in order, which of them are untyped, and its
+ * written result when it has one. The second result reports whether
+ * anything in the signature still needs inference: an untyped
+ * parameter, or a missing result list, which is inferred from
+ * return statements even when every parameter is explicitly typed
+ * (func find(id: int) { return id * 2 }).
+ */
+func geckoCommonInfo(fn: *FuncDecl): (info: *GeckoCommonFunc, hasUntyped: boolean) {
+	info = new(GeckoCommonFunc)
+	info.decl = fn
+	info.name = fn.Name.Value
+	info.params = make(map[string]string)
+	var field: *Field
+	for (_, field = range fn.Type.ParamList) {
+		if (field == null || field.Name == null) {
+			continue
+		}
+		var name = field.Name.Value
+		info.order = append(info.order, name)
+		var typ = geckoTypeString(field.Type)
+		if (typ == geckoUntypedParam) {
+			hasUntyped = true
+			typ = ""
+		}
+		info.params[name] = typ
+	}
+	if (fn.Type.ResultList == null) {
+		hasUntyped = true
+	} else if (len(fn.Type.ResultList) > 0) {
+		for (_, field = range fn.Type.ResultList) {
+			if (field != null) {
+				info.results = append(info.results, geckoTypeString(field.Type))
+			}
+		}
+		var typ = geckoTypeString(fn.Type.ResultList[0].Type)
+		if (typ != "") {
+			info.result = typ
+			info.explicit = true
+		}
+	}
+	return info, hasUntyped
+}
+
+func geckoInferCommonTypes(f: *File) {
+	var ctx = new(GeckoCommonCtx)
+	ctx.byName = make(map[string]*GeckoCommonFunc)
+	ctx.funcs = make(map[string]string)
+	ctx.globals = make(map[string]string)
+	var hasUntyped = false
+	var declIndex: int
+	var decl: Decl
+	for (declIndex, decl = range f.DeclList) {
+		var varDecl, isVar = decl.(*VarDecl)
+		var constDecl, isConst = decl.(*ConstDecl)
+		var nameList: []*Name
+		var declType: Expr
+		var values: Expr
+		if (isVar) {
+			nameList = varDecl.NameList
+			declType = varDecl.Type
+			values = varDecl.Values
+		} else if (isConst) {
+			nameList = constDecl.NameList
+			declType = constDecl.Type
+			values = constDecl.Values
+		}
+		if ((isVar || isConst) && len(nameList) == 1) {
+			var lit, isLit = values.(*FuncLit)
+			if (isConst && !isLit) {
+				// A plain const is not a global for inference; only
+				// a const function binding infers like a declaration.
+				continue
+			}
+			if (isLit && lit.Type != null && lit.Body != null) {
+				/**
+				 * A top-level function binding (var handler =
+				 * func(n) { return n + 1 }, and the const spelling
+				 * of the same binding) infers its untyped
+				 * parameters and result exactly like a function
+				 * declaration of the same name.
+				 */
+				var fn = new(FuncDecl)
+				fn.decl.node.pos = decl.Pos()
+				fn.Name = nameList[0]
+				fn.Type = lit.Type
+				fn.Body = lit.Body
+				if (fn.Type.ResultList != null && len(fn.Type.ResultList) > 0 && strings.Contains(geckoTypeString(fn.Type.ResultList[0].Type), geckoUntypedParam)) {
+					// A result guessed from untyped parameters is
+					// inferred for real from the body and call sites.
+					fn.Type.ResultList = null
+				}
+				var info, needs = geckoCommonInfo(fn)
+				if (needs) {
+					hasUntyped = true
+				}
+				ctx.infos = append(ctx.infos, info)
+				ctx.byName[info.name] = info
+				if (isConst && constDecl.Group == null) {
+					/**
+					 * The const spelling is an immutable binding
+					 * initialized once, not a compile-time
+					 * constant: it lowers to a variable
+					 * declaration, as the runtime-const lowering
+					 * does in production for every runtime
+					 * initializer. Only the function binding
+					 * inference claims is lowered here; other
+					 * runtime consts still wait for that slice
+					 * and fail loudly. Immutability is already
+					 * enforced: the loop scope pass ran before
+					 * this one and read the ConstDecl kind, so
+					 * assigning to the name was rejected there.
+					 * A grouped const is left alone, because a
+					 * group using iota stays constant as a whole.
+					 */
+					var lowered = new(VarDecl)
+					lowered.decl.node.pos = constDecl.Pos()
+					lowered.Pragma = constDecl.Pragma
+					lowered.NameList = constDecl.NameList
+					lowered.Type = constDecl.Type
+					lowered.Values = constDecl.Values
+					f.DeclList[declIndex] = lowered
+				}
+			}
+			// Package-level vars are visible inside every function
+			// body during inference.
+			var typ = ""
+			if (declType != null) {
+				typ = geckoTypeString(declType)
+			} else if (values != null) {
+				var _, isList = values.(*ListExpr)
+				if (!isList) {
+					typ = geckoExprType(values, ctx.globals, ctx)
+				}
+			}
+			if (geckoKnownType(typ)) {
+				ctx.globals[nameList[0].Value] = typ
+			}
+			continue
+		}
+		var fn, isFunc = decl.(*FuncDecl)
+		if (!isFunc || fn.Name == null || fn.Body == null || fn.Recv != null || fn.Type == null) {
+			continue
+		}
+		var info, needs = geckoCommonInfo(fn)
+		if (needs) {
+			hasUntyped = true
+		}
+		ctx.infos = append(ctx.infos, info)
+		ctx.byName[info.name] = info
+	}
+	if (!hasUntyped) {
+		return
+	}
+	geckoRebuildFuncTypes(ctx)
+
+	var pass: int
+	for (pass = 0; pass < 12; pass++) {
+		var before = make([]string, len(ctx.infos))
+		var i: int
+		var info: *GeckoCommonFunc
+		for (i, info = range ctx.infos) {
+			before[i] = geckoFuncTypeString(info)
+		}
+		for (_, info = range ctx.infos) {
+			var env = make(map[string]string)
+			var name: string
+			var typ: string
+			for (name, typ = range ctx.globals) {
+				env[name] = typ
+			}
+			for (name, typ = range info.params) {
+				if (geckoKnownType(typ)) {
+					env[name] = typ
+				}
+			}
+			var v = new(GeckoInferVisitor)
+			v.ctx = ctx
+			v.info = info
+			v.env = env
+			Walk(info.decl.Body, v)
+			if (!info.explicit && len(v.returns) > 0) {
+				/**
+				 * Resolve per result position so multi-value
+				 * returns (return label, ok) infer each result
+				 * independently.
+				 */
+				var resolved: []string
+				var returned: string
+				for (_, returned = range v.returns) {
+					var parts = strings.Split(returned, "\x00")
+					if (resolved == null) {
+						resolved = make([]string, len(parts))
+					}
+					if (len(parts) != len(resolved)) {
+						continue
+					}
+					var at: int
+					var part: string
+					for (at, part = range parts) {
+						if (part != "null" && !geckoKnownType(part)) {
+							continue
+						}
+						if (resolved[at] == "") {
+							resolved[at] = part
+						} else if (resolved[at] != part) {
+							/**
+							 * null returns type as any; they must not
+							 * downgrade a concrete nullable result.
+							 * Two other concrete types join only
+							 * through classes, so without them the
+							 * result is any, as in production.
+							 */
+							if (part == "null" && (strings.HasPrefix(resolved[at], "*") || strings.HasPrefix(resolved[at], "[]") || strings.HasPrefix(resolved[at], "map[") || strings.HasPrefix(resolved[at], "func("))) {
+								continue
+							}
+							if (resolved[at] == "null" && (strings.HasPrefix(part, "*") || strings.HasPrefix(part, "[]") || strings.HasPrefix(part, "map[") || strings.HasPrefix(part, "func("))) {
+								resolved[at] = part
+								continue
+							}
+							resolved[at] = "any"
+						}
+					}
+				}
+				var at: int
+				var typ2: string
+				for (at, typ2 = range resolved) {
+					if (typ2 == "null") {
+						resolved[at] = "any"
+					}
+				}
+				var complete = len(resolved) > 0
+				for (_, typ2 = range resolved) {
+					if (typ2 == "") {
+						complete = false
+					}
+				}
+				if (complete) {
+					info.results = resolved
+					info.result = resolved[0]
+				}
+			}
+		}
+		geckoRebuildFuncTypes(ctx)
+		var unchanged = true
+		for (i, info = range ctx.infos) {
+			if (geckoFuncTypeString(info) != before[i]) {
+				unchanged = false
+				break
+			}
+		}
+		if (unchanged) {
+			break
+		}
+	}
+
+	var info: *GeckoCommonFunc
+	for (_, info = range ctx.infos) {
+		var fields = info.decl.Type.ParamList
+		var i: int
+		var field: *Field
+		for (i, field = range fields) {
+			if (field == null || field.Name == null) {
+				continue
+			}
+			if (geckoTypeString(field.Type) != geckoUntypedParam) {
+				continue // explicit type: inference must not rewrite it
+			}
+			var typ = info.params[field.Name.Value]
+			if (!geckoKnownType(typ)) {
+				typ = "any"
+			}
+			if (info.variadic && i == len(fields)-1) {
+				var dots = new(DotsType)
+				dots.expr.node.pos = field.Pos()
+				dots.Elem = geckoTypeExpr(field.Pos(), geckoElemType(typ))
+				field.Type = dots
+			} else {
+				field.Type = geckoTypeExpr(field.Pos(), typ)
+			}
+		}
+		if (info.decl.Type.ResultList == null && len(info.results) > 0) {
+			var typ: string
+			for (_, typ = range info.results) {
+				info.decl.Type.ResultList = append(info.decl.Type.ResultList, geckoFieldNode(info.decl.Pos(), "", typ))
+			}
+		}
+	}
+}
+
+/**
+ * geckoResolveUntypedParams replaces the inference sentinel that
+ * whole-file inference did not claim: method parameters and
+ * function-literal parameters, which the language defines as any
+ * when unannotated. Without this pass the sentinel reached the type
+ * checker as an undefined identifier.
+ */
+func geckoResolveUntypedParams(f: *File) {
+	var v = new(GeckoUntypedResolver)
+	Walk(f, v)
+}
+
+interface GeckoUntypedResolver {
+}
+
+func (v: *GeckoUntypedResolver) Visit(n: Node): Visitor {
+	var ft, ok = n.(*FuncType)
+	if (ok) {
+		var field: *Field
+		for (_, field = range ft.ParamList) {
+			if (field != null && geckoTypeString(field.Type) == geckoUntypedParam) {
+				field.Type = NewName(field.Pos(), "any")
+			}
+		}
+		for (_, field = range ft.ResultList) {
+			if (field != null && strings.Contains(geckoTypeString(field.Type), geckoUntypedParam)) {
+				field.Type = NewName(field.Pos(), "any")
+			}
+		}
+	}
+	return v
 }
 
 /**

@@ -7,7 +7,9 @@
 # overlay in slices: scanner, tokens and the while loop first, then
 # typed declarations, parenthesized headers and ES imports, then
 # null-safety lowering, then templates and print/error/throw, then
-# try/catch/finally with its control-flow frame.
+# try/catch/finally with its control-flow frame, then bare loop
+# variable scope resolution and common-mode type inference for
+# untyped parameters and missing result lists.
 # This gate
 # builds a compile tool whose syntax package is the migrated one and
 # runs both compilers over the same programs:
@@ -792,6 +794,29 @@ done:
 	total++
 }
 EOF
+cat > "$fixtures/try-terminating.gk" <<'EOF'
+package main
+
+func rethrow(): int {
+	try {
+		throw "boom"
+	} catch (e) {
+		throw e
+	}
+}
+
+func rethrowFinally(): int {
+	try {
+		throw "boom"
+	} finally {
+		throw "cleanup"
+	}
+}
+
+func main() {
+	println(rethrow(), rethrowFinally())
+}
+EOF
 cat > "$fixtures/try-goto-cross.gk" <<'EOF'
 package main
 
@@ -896,6 +921,54 @@ package main
 func greet(name) {
 	_ = name
 }
+
+func double(n) {
+	return n * 2
+}
+
+func hello(name) {
+	return "hello " + name
+}
+
+func show(value) {
+	println(value)
+}
+
+func pair(n) {
+	return n, "x"
+}
+
+func bump(n) {
+	n += 1
+	return n
+}
+
+func total(xs) {
+	var sum: int = 0
+	for (var x of xs) {
+		sum += x
+	}
+	return sum
+}
+
+func find(id: int) {
+	return id * 2
+}
+
+var handler = func(n) {
+	return n + 1
+}
+
+const handler2 = func(s) {
+	return s + "!"
+}
+
+func main() {
+	greet("gecko")
+	show("shown")
+	var n, label = pair(7)
+	println(double(21), hello("gecko"), bump(1), total([]int{1, 2}), find(3), handler(1), handler2("a"), n, label)
+}
 EOF
 cat > "$fixtures/class.gk" <<'EOF'
 package main
@@ -916,6 +989,7 @@ cat > "$fixtures/bare-loop-var.gk" <<'EOF'
 package main
 
 var total: int
+var scores: map[string]int = map[string]int{"a": 1, "b": 2}
 
 func main() {
 	for (i = 0; i < 3; i++) {
@@ -924,6 +998,75 @@ func main() {
 	for (v of []int{1, 2}) {
 		total += v
 	}
+	for (k in []int{10, 20}) {
+		total += k
+	}
+	var i: int = 99
+	for (i = 0; i < 3; i++) {
+		total += i
+	}
+	total += i
+	var v: int = 0
+	for (v of []int{1, 2}) {
+		total += v
+	}
+	total += v
+	for (key in scores) {
+		total += scores[key]
+	}
+	for (value of scores) {
+		total += value
+	}
+	for (index, item = range []int{5, 6}) {
+		total += index + item
+	}
+	var index: int = 0
+	var item: int = 0
+	for (index, item = range []int{7, 8}) {
+		total += index + item
+	}
+	total += index + item
+	try {
+		for (i = 0; i < 2; i++) {
+			total += i
+		}
+	} catch (e) {
+		println(e)
+	}
+	total += i
+}
+EOF
+cat > "$fixtures/bare-loop-mixed.gk" <<'EOF'
+package main
+
+func main() {
+	var i: int = 0
+	for (i, v = range []int{1, 2}) {
+		println(i, v)
+	}
+}
+EOF
+cat > "$fixtures/bare-loop-const.gk" <<'EOF'
+package main
+
+const limit: int = 3
+
+func main() {
+	for (limit = 0; limit < 3; limit++) {
+		println(limit)
+	}
+}
+EOF
+cat > "$fixtures/bare-loop-created-scope.gk" <<'EOF'
+package main
+
+var total: int
+
+func main() {
+	for (i = 0; i < 3; i++) {
+		total += i
+	}
+	total += i
 }
 EOF
 cat > "$fixtures/import-grouped.gk" <<'EOF'
@@ -1085,11 +1228,12 @@ expect_parity try-return.gk
 expect_parity try-loop.gk
 expect_parity try-nested.gk
 expect_parity try-goto.gk
+expect_parity try-terminating.gk
+expect_parity untyped-param.gk
+expect_parity bare-loop-var.gk
 
-expect_pending untyped-param.gk 'untyped parameter is not yet supported by this compiler frontend'
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
 expect_pending export.gk 'export declarations are not yet supported by this compiler frontend'
-expect_pending bare-loop-var.gk 'undefined: i'
 
 expect_invalid while-noparens.gk 'while requires parentheses'
 expect_invalid while-empty.gk 'while requires a condition'
@@ -1115,6 +1259,9 @@ expect_invalid default-colon.gk "'default:' is not Gecko syntax"
 expect_invalid try-goto-cross.gk 'goto done crosses a try clause boundary'
 expect_invalid try-fallthrough.gk 'fallthrough inside try is not supported'
 expect_invalid try-void-return.gk 'too many return values'
+expect_invalid bare-loop-mixed.gk 'for loop variable "v" is not declared'
+expect_invalid bare-loop-const.gk 'cannot assign to const "limit"'
+expect_invalid bare-loop-created-scope.gk 'undefined: i'
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2

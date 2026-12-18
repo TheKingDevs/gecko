@@ -4628,9 +4628,15 @@ func (p *parser) geckoTryStmt() Stmt {
 		return call
 	}
 
-	zero := &BasicLit{Value: "0", Kind: IntLit}
-	zero.pos = pos
-	block := []Stmt{geckoDefineNode(pos, transform.actionName, zero)}
+	var block []Stmt
+	if len(transform.actions) > 0 {
+		// A terminating try with no escape still needs the block
+		// below for its terminating mark, but no action variable:
+		// defining one would be declared and not used.
+		zero := &BasicLit{Value: "0", Kind: IntLit}
+		zero.pos = pos
+		block = append(block, geckoDefineNode(pos, transform.actionName, zero))
+	}
 	if transform.finallyEscaped {
 		block = append(block, geckoDefineNode(pos, transform.finallyName,
 			NewName(pos, "false")))
