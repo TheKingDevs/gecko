@@ -68,8 +68,8 @@
 ## Toolchain and env
 
 - Gecko env vars are `GK*` (`GKOS`, `GKARCH`, `GKPROXY`, `GKSUMDB`,
-  `GKCACHE`, `GKFLAGS`, ...). `gecko env` prints the bundled toolchain root,
-  driver and version. `GECKO_HOME` points at a distribution directory.
+  `GKCACHE`, `GKFLAGS`, ...). `gecko env` prints the installation root, the Gecko
+  version and the GK* variables in effect. `GECKO_HOME` points at a distribution directory.
 - The driver runs with `GOTOOLCHAIN=local`, `GOENV=off`, `GOWORK=off` and
   `CGO_ENABLED=0` by default: no toolchain downloads, no user Go config
   leaking in, no C compiler required unless a module opts into cgo.
