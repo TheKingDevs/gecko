@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Exercise every user-facing GK* environment variable against the built
 # distribution: mapping visibility (gecko env), behavioral effect on a real
 # build, forced values (GKENV/GKTOOLCHAIN/GKWORK), ignored checksum-bypass

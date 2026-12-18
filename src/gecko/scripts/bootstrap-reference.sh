@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Build the pinned bootstrap reference tree: the one recipe every
 # contributor and CI job uses to go from a clean checkout to `make dist`.
 #

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Materialize the Gecko compiler into a stock Go tree copy.
 #
 # The compiler source of truth is the overlay tree in

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Regression checks for the security fixes: manifest/lockfile confinement,
 # go.mod injection, cache-key traversal, symlink handling, checksum
 # verification, cloned-project sources (local/SSRF/credentials), GKSUMDB,

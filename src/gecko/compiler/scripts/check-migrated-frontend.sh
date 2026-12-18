@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Parity gate between the production compiler frontend (stock tree plus
 # the overlay in src/gecko/compiler/overlay) and the migrated frontend
 # (src/cmd/compile/internal/syntax/*.gk, written in Gecko).

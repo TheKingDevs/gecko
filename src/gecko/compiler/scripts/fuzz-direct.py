@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 """Smoke fuzz for the direct Gecko compiler with a Python oracle.
 
 For each deterministic generated program, the expected stdout is computed

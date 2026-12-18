@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Compile a Gecko source file or project directly to a binary with no
 # intermediate Go source text. The installed Go toolchain is copied once, its
 # syntax frontend and package loader are patched, and go build discovers real

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
 # Runs every Gecko example and validates output, formatting and diagnostics.
 set -euo pipefail
 
@@ -497,15 +501,15 @@ check_type_error_diagnostic() {
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
 	grep -Fxq 'gecko: TypeError: Expected a value string in x' <<<"$output" ||
 		die "type mismatch did not print one typed headline: $output"
-	grep -Fxq '  --> main.gk:4:18' <<<"$output" ||
+	grep -Fxq '  --> main.gk:7:18' <<<"$output" ||
 		die "type mismatch did not show the source location: $output"
-	grep -Fq '  03 | func main() {' <<<"$output" ||
+	grep -Fq '  06 | func main() {' <<<"$output" ||
 		die "type mismatch did not show the preceding numbered line: $output"
-	grep -Fq '> 04 |     var x: string = 19;' <<<"$output" ||
+	grep -Fq '> 07 |     var x: string = 19;' <<<"$output" ||
 		die "type mismatch did not show the numbered source line: $output"
 	grep -Fq '|                     ^^' <<<"$output" ||
 		die "type mismatch did not underline the value: $output"
-	grep -Fq '  05 |     println(x)' <<<"$output" ||
+	grep -Fq '  08 |     println(x)' <<<"$output" ||
 		die "type mismatch did not show the following numbered line: $output"
 	if grep -q '^  = ' <<<"$output"; then
 		die "type mismatch repeated the exception: $output"
@@ -529,9 +533,9 @@ check_type_error_diagnostic() {
 		die "forced color did not paint the source pointer: $output"
 	grep -Fq $'\x1b[4m\x1b[36mmain.gk\x1b[0m' <<<"$output" ||
 		die "forced color did not underline the source path: $output"
-	grep -Fq $'\x1b[2m03\x1b[0m' <<<"$output" ||
+	grep -Fq $'\x1b[2m06\x1b[0m' <<<"$output" ||
 		die "forced color did not paint context line numbers: $output"
-	grep -Fq $'\x1b[1m\x1b[91m04\x1b[0m' <<<"$output" ||
+	grep -Fq $'\x1b[1m\x1b[91m07\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the offending line number: $output"
 	grep -Fq $'\x1b[1m\x1b[91m> \x1b[0m' <<<"$output" ||
 		die "forced color did not paint the line marker: $output"
@@ -902,75 +906,75 @@ check_invalid_import_config
 	test -f hello-arm64
 ) || die 'build or cross build failed'
 
-check_invalid missing-parens 'main.gk:4:2 if requires parentheses: use if (...) { ... }' 'invalid_missing_parens.gk'
-check_invalid case-block 'main.gk:6:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid_case_block.gk'
-check_invalid public-case 'main.gk:5:2 public case is not supported: use case <expr>: { ... }' 'invalid_public_case.gk'
-check_invalid private-case 'main.gk:5:2 private case is not supported: use case <expr>: { ... }' 'invalid_private_case.gk'
-check_invalid switch-decl 'main.gk:5:2 switch declarations must be var statements: use '\''var name = value'\'' before the first case' 'invalid_switch_decl.gk'
-check_invalid switch-duplicate 'main.gk:6:6 switch variable "label" is already declared in this switch' 'invalid_switch_duplicate.gk'
-check_invalid typed-switch-var 'main.gk:5:12 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
+check_invalid missing-parens 'main.gk:7:2 if requires parentheses: use if (...) { ... }' 'invalid_missing_parens.gk'
+check_invalid case-block 'main.gk:9:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid_case_block.gk'
+check_invalid public-case 'main.gk:8:2 public case is not supported: use case <expr>: { ... }' 'invalid_public_case.gk'
+check_invalid private-case 'main.gk:8:2 private case is not supported: use case <expr>: { ... }' 'invalid_private_case.gk'
+check_invalid switch-decl 'main.gk:8:2 switch declarations must be var statements: use '\''var name = value'\'' before the first case' 'invalid_switch_decl.gk'
+check_invalid switch-duplicate 'main.gk:9:6 switch variable "label" is already declared in this switch' 'invalid_switch_duplicate.gk'
+check_invalid typed-switch-var 'main.gk:8:12 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
 check_backend_failure switch-shared-scope 'undefined: label' 'switch_shared_scope.gk'
-check_invalid nil "main.gk:4:10 'nil' is not Gecko syntax: use 'null'" 'invalid_nil.gk'
-check_invalid null-deref "main.gk:9:10 \"user\" is always null here: use 'user?.name' or assign a value first" 'invalid_null_deref.gk'
+check_invalid nil "main.gk:7:10 'nil' is not Gecko syntax: use 'null'" 'invalid_nil.gk'
+check_invalid null-deref "main.gk:12:10 \"user\" is always null here: use 'user?.name' or assign a value first" 'invalid_null_deref.gk'
 check_null_deref_guard
-check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
-check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid_super.gk'
-check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'
-check_invalid interface-name "main.gk:3:11 interface name must be PascalCase: use 'interface User'" 'invalid_interface_name.gk'
-check_invalid class-name "main.gk:3:7 class name must be PascalCase: use 'class Person'" 'invalid_class_name.gk'
-check_invalid parent-name "main.gk:3:19 parent class name must be PascalCase: use 'class Animal'" 'invalid_parent_class_name.gk'
-check_invalid export-list 'main.gk:3:10 export list cannot be empty' 'invalid_export.gk'
-check_invalid export-interface-field 'main.gk:7:8 cannot export interface field "name" directly: use '\''export { User }'\''' 'invalid_export_interface_field.gk'
-check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { ... }' 'invalid_func_literal.gk'
-check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
-check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
-check_invalid default-block 'main.gk:9:3 default clause requires a braced block: use default { ... }' 'invalid_default_block.gk'
-check_invalid default-colon "main.gk:8:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon.gk'
-check_invalid default-colon-select "main.gk:10:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon_select.gk'
-check_invalid var-type "main.gk:4:8 variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
-check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
-check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid_result_type.gk'
-check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
-check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid_template_expr.gk'
-check_invalid template-format 'main.gk:4:16 invalid template format spec "z": unknown verb "z"' 'invalid_template_format.gk'
-check_invalid template-format-args 'main.gk:4:18 invalid template format spec "*.*f": requires 2 dynamic arguments after the spec, found 1' 'invalid_template_format_args.gk'
-check_invalid var-no-value "main.gk:4:6 var x requires a type or a value: use 'var x: Type' or 'var x = value'" 'invalid_var_no_value.gk'
-check_invalid const-no-value "main.gk:4:8 const x requires a value: use 'const x = value'" 'invalid_const_no_value.gk'
-check_invalid export-nonexistent 'main.gk:3:8 cannot export "naoExiste": no declaration named "naoExiste" in this package' 'invalid_export_nonexistent.gk'
-check_invalid export-duplicate 'main.gk:6:8 duplicate export "x": "x" is already exported in this file' 'invalid_export_duplicate.gk'
-check_invalid export-duplicate-prefix 'main.gk:6:10 duplicate export "f": "f" is already exported in this file' 'invalid_export_duplicate_prefix.gk'
-check_invalid const-for 'main.gk:4:7 const cannot be a for loop variable' 'invalid_const_for.gk'
-check_invalid for-literal 'main.gk:4:7 for loop variable must be a name' 'invalid_for_literal.gk'
-check_invalid while-nonbool 'main.gk:5:9 while condition must be boolean' 'invalid_while_nonbool.gk'
-check_invalid range-arity 'main.gk:4:10 range(...) takes 1 to 3 arguments' 'invalid_range_arity.gk'
-check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'
-check_invalid throw-print 'main.gk:4:8 throw print(...) is not supported: print does not build an error; use throw `message: ${err}` or throw error(...) instead' 'invalid_throw_print.gk'
-check_invalid print-error 'main.gk:4:9 print(error, ...) is not supported: print does not build an error; use error(...) instead' 'invalid_print_error.gk'
-check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid_try.gk'
-check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'
-check_invalid import-empty 'main.gk:3:8 import name list cannot be empty' 'invalid_import.gk'
-check_invalid import-syntax 'main.gk:3:8 invalid import syntax' 'invalid_import_no_from.gk'
-check_invalid import-go 'main.gk:3:8 go-style imports are not supported: use import name from "module"' 'invalid_go_import.gk'
-check_invalid import-grouped 'main.gk:3:8 grouped imports are not supported: use import name from "module"' 'invalid_grouped_import.gk'
-check_invalid shorthand-object "main.gk:4:13 shorthand object entries require ':': use name: value" 'invalid_shorthand_object.gk'
-check_invalid typed-var "main.gk:4:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_var.gk'
-check_invalid typed-arrow "main.gk:4:4 typed mode requires explicit types: use 'v: Type'" 'invalid_typed_arrow.gk'
-check_invalid typed-ctor-param "main.gk:4:14 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_ctor_param.gk'
-check_invalid typed-method-param "main.gk:4:8 typed mode requires explicit types: use 'value: Type'" 'invalid_typed_method_param.gk'
-check_invalid typed-method-result "main.gk:4:2 typed mode requires explicit types: use '): Type'" 'invalid_typed_method_result.gk'
-check_invalid typed-func-param "main.gk:3:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_func_param.gk'
-check_invalid typed-func-result "main.gk:3:1 typed mode requires explicit types: use '): Type'" 'invalid_typed_func_result.gk'
-check_invalid type-error 'main.gk:4:18 Expected a value string in x' 'invalid_type_error.gk'
-check_invalid gkdoc 'main.gk:4:22 GkDoc @param "wrong" does not match a parameter in Auth' 'invalid_gkdoc.gk'
-check_invalid gkdoc-type 'main.gk:4:13 GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid_gkdoc_type.gk'
-check_invalid gkdoc-mismatch 'main.gk:4:13 GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid_gkdoc_mismatch.gk'
+check_invalid short-decl "main.gk:7:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
+check_invalid super 'main.gk:9:3 super requires a class with extends' 'invalid_super.gk'
+check_invalid interface-field "main.gk:7:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'
+check_invalid interface-name "main.gk:6:11 interface name must be PascalCase: use 'interface User'" 'invalid_interface_name.gk'
+check_invalid class-name "main.gk:6:7 class name must be PascalCase: use 'class Person'" 'invalid_class_name.gk'
+check_invalid parent-name "main.gk:6:19 parent class name must be PascalCase: use 'class Animal'" 'invalid_parent_class_name.gk'
+check_invalid export-list 'main.gk:6:10 export list cannot be empty' 'invalid_export.gk'
+check_invalid export-interface-field 'main.gk:10:8 cannot export interface field "name" directly: use '\''export { User }'\''' 'invalid_export_interface_field.gk'
+check_invalid func-literal 'main.gk:8:3 if requires parentheses: use if (...) { ... }' 'invalid_func_literal.gk'
+check_invalid method 'main.gk:8:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
+check_invalid range-short-decl "main.gk:8:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
+check_invalid default-block 'main.gk:12:3 default clause requires a braced block: use default { ... }' 'invalid_default_block.gk'
+check_invalid default-colon "main.gk:11:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon.gk'
+check_invalid default-colon-select "main.gk:13:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon_select.gk'
+check_invalid var-type "main.gk:7:8 variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
+check_invalid param-type "main.gk:6:13 parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
+check_invalid result-type "main.gk:6:15 function results require ':': use '): Type'" 'invalid_result_type.gk'
+check_invalid struct "main.gk:6:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
+check_invalid template-expr 'main.gk:7:13 empty template expression' 'invalid_template_expr.gk'
+check_invalid template-format 'main.gk:7:16 invalid template format spec "z": unknown verb "z"' 'invalid_template_format.gk'
+check_invalid template-format-args 'main.gk:7:18 invalid template format spec "*.*f": requires 2 dynamic arguments after the spec, found 1' 'invalid_template_format_args.gk'
+check_invalid var-no-value "main.gk:7:6 var x requires a type or a value: use 'var x: Type' or 'var x = value'" 'invalid_var_no_value.gk'
+check_invalid const-no-value "main.gk:7:8 const x requires a value: use 'const x = value'" 'invalid_const_no_value.gk'
+check_invalid export-nonexistent 'main.gk:6:8 cannot export "naoExiste": no declaration named "naoExiste" in this package' 'invalid_export_nonexistent.gk'
+check_invalid export-duplicate 'main.gk:9:8 duplicate export "x": "x" is already exported in this file' 'invalid_export_duplicate.gk'
+check_invalid export-duplicate-prefix 'main.gk:9:10 duplicate export "f": "f" is already exported in this file' 'invalid_export_duplicate_prefix.gk'
+check_invalid const-for 'main.gk:7:7 const cannot be a for loop variable' 'invalid_const_for.gk'
+check_invalid for-literal 'main.gk:7:7 for loop variable must be a name' 'invalid_for_literal.gk'
+check_invalid while-nonbool 'main.gk:8:9 while condition must be boolean' 'invalid_while_nonbool.gk'
+check_invalid range-arity 'main.gk:7:10 range(...) takes 1 to 3 arguments' 'invalid_range_arity.gk'
+check_invalid bare-catch 'main.gk:7:2 catch is only valid after try' 'invalid_catch.gk'
+check_invalid throw-print 'main.gk:7:8 throw print(...) is not supported: print does not build an error; use throw `message: ${err}` or throw error(...) instead' 'invalid_throw_print.gk'
+check_invalid print-error 'main.gk:7:9 print(error, ...) is not supported: print does not build an error; use error(...) instead' 'invalid_print_error.gk'
+check_invalid try-no-catch 'main.gk:7:2 try requires catch or finally' 'invalid_try.gk'
+check_invalid arrow-block 'main.gk:7:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'
+check_invalid import-empty 'main.gk:6:8 import name list cannot be empty' 'invalid_import.gk'
+check_invalid import-syntax 'main.gk:6:8 invalid import syntax' 'invalid_import_no_from.gk'
+check_invalid import-go 'main.gk:6:8 go-style imports are not supported: use import name from "module"' 'invalid_go_import.gk'
+check_invalid import-grouped 'main.gk:6:8 grouped imports are not supported: use import name from "module"' 'invalid_grouped_import.gk'
+check_invalid shorthand-object "main.gk:7:13 shorthand object entries require ':': use name: value" 'invalid_shorthand_object.gk'
+check_invalid typed-var "main.gk:7:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_var.gk'
+check_invalid typed-arrow "main.gk:7:4 typed mode requires explicit types: use 'v: Type'" 'invalid_typed_arrow.gk'
+check_invalid typed-ctor-param "main.gk:7:14 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_ctor_param.gk'
+check_invalid typed-method-param "main.gk:7:8 typed mode requires explicit types: use 'value: Type'" 'invalid_typed_method_param.gk'
+check_invalid typed-method-result "main.gk:7:2 typed mode requires explicit types: use '): Type'" 'invalid_typed_method_result.gk'
+check_invalid typed-func-param "main.gk:6:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_func_param.gk'
+check_invalid typed-func-result "main.gk:6:1 typed mode requires explicit types: use '): Type'" 'invalid_typed_func_result.gk'
+check_invalid type-error 'main.gk:7:18 Expected a value string in x' 'invalid_type_error.gk'
+check_invalid gkdoc 'main.gk:7:22 GkDoc @param "wrong" does not match a parameter in Auth' 'invalid_gkdoc.gk'
+check_invalid gkdoc-type 'main.gk:7:13 GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid_gkdoc_type.gk'
+check_invalid gkdoc-mismatch 'main.gk:7:13 GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid_gkdoc_mismatch.gk'
 check_type_error_diagnostic
 check_gkdoc_hint
 check_missing_type_default
-check_invalid throw-null 'main.gk:4:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid_throw_null.gk'
-check_invalid slice-compare 'main.gk:6:10 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
-check_invalid missing-method 'main.gk:11:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
-check_invalid func-literal-no-result "main.gk:4:26 func literal returns a value but declares no result type: write 'func(): Type { ... }' with the result type, or use an arrow '(...) => { ... }', whose result is inferred" 'invalid_func_literal_no_result.gk'
+check_invalid throw-null 'main.gk:7:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid_throw_null.gk'
+check_invalid slice-compare 'main.gk:9:10 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
+check_invalid missing-method 'main.gk:14:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
+check_invalid func-literal-no-result "main.gk:7:26 func literal returns a value but declares no result type: write 'func(): Type { ... }' with the result type, or use an arrow '(...) => { ... }', whose result is inferred" 'invalid_func_literal_no_result.gk'
 check_invalid_manifest_type
 
 echo "examples: ok"
