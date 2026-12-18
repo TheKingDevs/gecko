@@ -50,6 +50,7 @@ interface Parser {
 	gecko: boolean // source file uses the Gecko grammar
 	geckoNamedImports: map[string]string // named import local name -> backing selector
 	geckoFuncResult: boolean // parsing a function result list
+	geckoUseRuntime: boolean // Gecko null-safety helpers are needed
 	top: boolean   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -120,6 +121,7 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.scanner.gecko = p.gecko
 	p.geckoNamedImports = null
 	p.geckoFuncResult = false
+	p.geckoUseRuntime = false
 	p.base = file
 	p.first = null
 	p.errcnt = 0
@@ -563,6 +565,9 @@ func (p: *Parser) fileOrNil(): *File {
 	// p.tok == _EOF
 	p.clearPragma()
 	f.EOF = p.pos()
+	if (p.gecko && p.geckoUseRuntime) {
+		p.geckoEnsureRuntimeHelpers(f)
+	}
 	return f
 }
 
@@ -1268,13 +1273,30 @@ func (p: *Parser) binaryExpr(x: Expr, prec: int): Expr {
 	for ((p.scanner.tok == _Operator || p.scanner.tok == _Star) && p.scanner.prec > prec) {
 		if (p.gecko && (p.scanner.op == GeckoCoalesce || p.scanner.op == GeckoQuestion)) {
 			/**
-			 * The scanner already knows ?: and ??; their lowering has
-			 * not moved to this frontend yet. Reject them here instead
-			 * of building an operation the type checker cannot read.
+			 * Gecko ?: and ?? bind less tightly than every Go operator.
+			 * Accept them only where a low-precedence expression is
+			 * allowed, and parse their operands with the same low
+			 * precedence so that ordinary Go operators remain part of
+			 * the operand.
 			 */
-			p.syntaxError("the " + p.scanner.op.String() + " operator is not yet supported by this compiler frontend")
+			if (prec > precGecko) {
+				break
+			}
+			p.geckoUseRuntime = true
+			var lhs = x
+			var op = p.scanner.op
+			var pos = p.pos()
 			p.next()
-			var _ = p.binaryExpr(null, precGecko)
+			if (op == GeckoCoalesce) {
+				x = geckoCoalesce(pos, lhs, p.binaryExpr(null, precGecko))
+				continue
+			}
+			var thenExpr = p.binaryExpr(null, 0)
+			if (!p.got(_Colon)) {
+				p.syntaxError("expected : in ternary expression")
+				p.advance(_Semi, _Rparen, _Rbrace)
+			}
+			x = geckoTernary(pos, lhs, thenExpr, p.binaryExpr(null, 0))
 			continue
 		}
 		var t = new(Operation)
@@ -1534,6 +1556,67 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 	for () {
 		var pos = p.pos()
 		switch (p.scanner.tok) {
+		case _Operator: {
+			if (!p.gecko) {
+				breakLoop = true
+				break
+			}
+			switch (p.scanner.op) {
+			case GeckoQuestion, GeckoCoalesce: {
+				// Leave these for binaryExpr, which owns their lowering.
+				breakLoop = true
+				break
+			}
+			case GeckoOptChain: {
+				p.geckoUseRuntime = true
+				p.next()
+				var recv = NewName(pos, "_geckoV")
+				switch (p.scanner.tok) {
+				case _Name: {
+					// u?.name: the member chain is parsed against
+					// the closure-local _geckoV, like u!.name.
+					var member = new(SelectorExpr)
+					member.expr.node.pos = pos
+					member.X = recv
+					member.Sel = p.name()
+					x = geckoOptChain(pos, x, p.pexpr(member, false))
+				}
+				case _Lbrack, _Lparen: {
+					/**
+					 * u?.[i] / u?.[lo:hi] / u?.(args): the index,
+					 * slice or call is parsed against _geckoV, so
+					 * it (and its index or arguments) only runs
+					 * when the receiver is non-null.
+					 */
+					x = geckoOptChain(pos, x, p.pexpr(recv, false))
+				}
+				default: {
+					p.syntaxError("expected name, [ or ( after ?.")
+					x = p.badExpr()
+				}
+				}
+			}
+			case Not: {
+				p.geckoUseRuntime = true
+				p.next()
+				if (p.scanner.tok == _Dot || p.scanner.tok == _Lbrack || p.scanner.tok == _Lparen) {
+					/**
+					 * u!.name / u![i] / u!(): parse the chain against
+					 * the closure-local _geckoV so it keeps the
+					 * optional's static type instead of any.
+					 */
+					var recv = NewName(pos, "_geckoV")
+					x = geckoUnwrapChain(pos, x, p.pexpr(recv, false))
+				} else {
+					x = geckoUnwrap(pos, x)
+				}
+			}
+			default: {
+				breakLoop = true
+				break
+			}
+			}
+		}
 		case _Dot: {
 			p.next()
 			switch (p.scanner.tok) {
@@ -1794,6 +1877,16 @@ func newIndirect(pos: Pos, typ: Expr): Expr {
  *		      SliceType | MapType | Channel_Type .
  */
 func (p: *Parser) typeOrNil(): Expr {
+	var typ = p.typeOrNilBase()
+	if (typ != null && p.gecko && p.scanner.tok == _Operator && p.scanner.op == GeckoQuestion) {
+		var pos = p.pos()
+		p.next() // Gecko: "User?" is *User
+		return newIndirect(pos, typ)
+	}
+	return typ
+}
+
+func (p: *Parser) typeOrNilBase(): Expr {
 	if (trace) {
 		defer p.trace("typeOrNil")()
 	}
@@ -3244,6 +3337,275 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 	}
 	p.xnest = outer
 	return
+}
+
+/**
+ * Null-safety lowering. The operators below never evaluate a receiver
+ * or a fallback twice and never evaluate a member chain on a null
+ * receiver: each one becomes a closure that binds the receiver once
+ * to _geckoV, checks it with the injected _geckoIsNil helper and only
+ * then runs the member expression, which was parsed against _geckoV.
+ */
+
+func geckoCallNode(pos: Pos, fun: Expr, args: []Expr): Expr {
+	var call = new(CallExpr)
+	call.expr.node.pos = pos
+	call.Fun = fun
+	call.ArgList = args
+	return call
+}
+
+func geckoClosure(pos: Pos, body: []Stmt): Expr {
+	var ft = new(FuncType)
+	ft.expr.node.pos = pos
+	var result = new(Field)
+	result.node.pos = pos
+	result.Type = NewName(pos, "any")
+	ft.ResultList = []*Field{result}
+	var block = new(BlockStmt)
+	block.stmt.node.pos = pos
+	block.List = body
+	block.Rbrace = pos
+	var lit = new(FuncLit)
+	lit.expr.node.pos = pos
+	lit.Type = ft
+	lit.Body = block
+	return geckoCallNode(pos, lit, null)
+}
+
+func geckoDefineV(pos: Pos, x: Expr): *AssignStmt {
+	var s = new(AssignStmt)
+	s.simpleStmt.stmt.node.pos = pos
+	s.Op = Def
+	s.Lhs = NewName(pos, "_geckoV")
+	s.Rhs = x
+	{
+		var name, ok = x.(*Name)
+		if (ok && name.Value == "nil") {
+			/**
+			 * `null ?? fallback`, `null?.name` and `null!` bind the
+			 * null literal itself: the identity wrapper gives
+			 * _geckoV the any type instead of the invalid
+			 * `_geckoV := nil`.
+			 */
+			s.Rhs = geckoCallNode(pos, NewName(pos, "_geckoEvalArg"), []Expr{x})
+		}
+	}
+	return s
+}
+
+func geckoReturn(pos: Pos, x: Expr): *ReturnStmt {
+	var s = new(ReturnStmt)
+	s.stmt.node.pos = pos
+	s.Results = x
+	return s
+}
+
+func geckoIfThen(pos: Pos, cond: Expr, then: Stmt): *IfStmt {
+	var s = new(IfStmt)
+	s.stmt.node.pos = pos
+	s.Cond = cond
+	var block = new(BlockStmt)
+	block.stmt.node.pos = pos
+	block.List = []Stmt{then}
+	block.Rbrace = pos
+	s.Then = block
+	return s
+}
+
+func geckoIsNilCall(pos: Pos): Expr {
+	return geckoCallNode(pos, NewName(pos, "_geckoIsNil"), []Expr{NewName(pos, "_geckoV")})
+}
+
+// geckoCoalesce lowers `lhs ?? rhs` to a nil-checking closure.
+func geckoCoalesce(pos: Pos, lhs: Expr, rhs: Expr): Expr {
+	var body = []Stmt{
+		geckoDefineV(pos, lhs),
+		geckoIfThen(pos, geckoIsNilCall(pos), geckoReturn(pos, rhs)),
+		geckoReturn(pos, NewName(pos, "_geckoV")),
+	}
+	return geckoClosure(pos, body)
+}
+
+/**
+ * geckoOptChain lowers `lhs?.member...`, `lhs?.[index]` and
+ * `lhs?.(args)` to a nil-short-circuiting closure. The member
+ * expression already refers to the closure-local `_geckoV`.
+ */
+func geckoOptChain(pos: Pos, lhs: Expr, member: Expr): Expr {
+	var body = []Stmt{
+		geckoDefineV(pos, lhs),
+		geckoIfThen(pos, geckoIsNilCall(pos), geckoReturn(pos, NewName(pos, "nil"))),
+		geckoReturn(pos, member),
+	}
+	return geckoClosure(pos, body)
+}
+
+func geckoUnwrapPanic(pos: Pos): Stmt {
+	var arg = new(BasicLit)
+	arg.expr.node.pos = pos
+	arg.Value = strconv.Quote("attempt to unwrap null")
+	arg.Kind = StringLit
+	var s = new(ExprStmt)
+	s.simpleStmt.stmt.node.pos = pos
+	s.X = geckoCallNode(pos, NewName(pos, "panic"), []Expr{arg})
+	return s
+}
+
+// geckoUnwrap lowers a postfix `lhs!` to a nil-panicking closure.
+func geckoUnwrap(pos: Pos, lhs: Expr): Expr {
+	var body = []Stmt{
+		geckoDefineV(pos, lhs),
+		geckoIfThen(pos, geckoIsNilCall(pos), geckoUnwrapPanic(pos)),
+		geckoReturn(pos, geckoCallNode(pos, NewName(pos, "_geckoUnwrap"), []Expr{NewName(pos, "_geckoV")})),
+	}
+	return geckoClosure(pos, body)
+}
+
+/**
+ * geckoUnwrapChain lowers `lhs!.member...`, `lhs![index]` and
+ * `lhs!()` with the member chain inside the nil-checking closure,
+ * where _geckoV still has the optional's static type. Lowering the
+ * unwrap alone would produce an any, and a selector on any does not
+ * compile, so the chain must be parsed against _geckoV exactly like
+ * an optional chain.
+ */
+func geckoUnwrapChain(pos: Pos, lhs: Expr, member: Expr): Expr {
+	var body = []Stmt{
+		geckoDefineV(pos, lhs),
+		geckoIfThen(pos, geckoIsNilCall(pos), geckoUnwrapPanic(pos)),
+		geckoReturn(pos, member),
+	}
+	return geckoClosure(pos, body)
+}
+
+// geckoTernary lowers `cond ? then : else` to a helper call.
+func geckoTernary(pos: Pos, cond: Expr, thenExpr: Expr, elseExpr: Expr): Expr {
+	return geckoCallNode(pos, NewName(pos, "_geckoTernary"), []Expr{cond, thenExpr, elseExpr})
+}
+
+func geckoRenameHelpers(root: Node, rewrites: map[string]string) {
+	Inspect(root, func(n: Node): boolean {
+		var name, ok = n.(*Name)
+		if (ok) {
+			var replacement, found = rewrites[name.Value]
+			if (found) {
+				name.Value = replacement
+			}
+		}
+		return true
+	})
+}
+
+/**
+ * geckoEnsureRuntimeHelpers injects the helpers used by lowered
+ * null-safety expressions. They come from a small auxiliary parser so
+ * the compiler never needs a generated Go file on disk.
+ */
+func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
+	/**
+	 * Helpers are injected per file, so their names carry a per-file
+	 * suffix: two files of one package using null-safety would
+	 * otherwise redeclare the same helpers.
+	 */
+	var hash: uint32 = 2166136261
+	{
+		var i: int
+		var filename = p.file.Filename()
+		for (i = 0; i < len(filename); i++) {
+			hash ^= uint32(filename[i])
+			hash *= 16777619
+		}
+	}
+	var suffix = "_" + strconv.FormatUint(uint64(hash), 16)
+	var rewrites = make(map[string]string)
+	{
+		var helper: string
+		for (_, helper = range []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoEvalArg"}) {
+			rewrites[helper] = helper + suffix
+		}
+	}
+	{
+		var decl: Decl
+		for (_, decl = range f.DeclList) {
+			var fd, ok = decl.(*FuncDecl)
+			if (ok && fd.Name != null && fd.Name.Value == rewrites["_geckoIsNil"]) {
+				return
+			}
+		}
+	}
+	geckoRenameHelpers(f, rewrites)
+	/**
+	 * The helpers are parsed as part of the user file so their
+	 * positions have a real file base. //go:noinline keeps them out of
+	 * unified export data, which otherwise loses the synthetic
+	 * position base during inlining.
+	 */
+	const helpers = `package geckohelpers
+
+import _geckoReflect "reflect"
+
+//go:noinline
+func _geckoTernary(cond bool, thenValue any, elseValue any) any {
+	if cond {
+		return thenValue
+	}
+	return elseValue
+}
+
+//go:noinline
+func _geckoIsNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := _geckoReflect.ValueOf(v)
+	switch rv.Kind() {
+	case _geckoReflect.Chan, _geckoReflect.Func, _geckoReflect.Interface, _geckoReflect.Map, _geckoReflect.Ptr, _geckoReflect.Slice:
+		return rv.IsNil()
+	}
+	return false
+}
+
+//go:noinline
+func _geckoUnwrap(v any) any {
+	if _geckoIsNil(v) {
+		panic("attempt to unwrap null")
+	}
+	rv := _geckoReflect.ValueOf(v)
+	if rv.Kind() == _geckoReflect.Ptr {
+		return rv.Elem().Interface()
+	}
+	return v
+}
+
+// _geckoEvalArg is the identity. Null-safety lowering wraps the null
+// literal in it so the closure-local binding gets the any type.
+//
+//go:noinline
+func _geckoEvalArg(v any) any {
+	return v
+}
+`
+	var q = new(Parser)
+	var helperSrc = strings.Repeat("\n", int(f.EOF.Line())+2) + helpers
+	q.init(f.PkgName.Pos().Base(), strings.NewReader(helperSrc), func(_: error) {}, p.pragh, 0)
+	q.next()
+	var hf = q.fileOrNil()
+	if (hf == null) {
+		return
+	}
+	// Pin the helper import to the standard library path it names.
+	{
+		var decl: Decl
+		for (_, decl = range hf.DeclList) {
+			var imp, ok = decl.(*ImportDecl)
+			if (ok && imp.LocalPkgName != null && imp.Path != null && imp.LocalPkgName.Value == "_geckoReflect") {
+				imp.Path.Value = "\"reflect\""
+			}
+		}
+	}
+	geckoRenameHelpers(hf, rewrites)
+	f.DeclList = append(f.DeclList, hf.DeclList...)
 }
 
 // emphasize returns a string representation of x, with (top-level)

@@ -5,7 +5,8 @@
 #
 # The migrated syntax package is the language core moving out of the
 # overlay in slices: scanner, tokens and the while loop first, then
-# typed declarations, parenthesized headers and ES imports. This gate
+# typed declarations, parenthesized headers and ES imports, then
+# null-safety lowering. This gate
 # builds a compile tool whose syntax package is the migrated one and
 # runs both compilers over the same programs:
 #
@@ -431,6 +432,59 @@ package main
 func find() *int { return null }
 EOF
 
+cat > "$fixtures/null-safety.gk" <<'EOF'
+package main
+
+interface Point {
+	X: int
+}
+
+func find(): Point? {
+	return null
+}
+
+var p: Point? = find()
+var optX = p?.X
+var forcedX = p!.X
+var forced = (p!)
+var fallback = find() ?? Point{X: 1}
+var fromNull = null ?? 7
+var label = p == null ? "none" : "some"
+
+var xs: []int = []int{10, 20}
+var first = xs?.[0]
+var scores: map[string]int = map[string]int{"a": 1}
+var score = scores?.["a"]
+
+var fn: func(): int = func(): int { return 7 }
+var called = fn?.()
+var chained = find()?.X ?? 0
+
+func main() {
+	_ = optX
+	_ = forcedX
+	_ = forced
+	_ = fallback
+	_ = fromNull
+	_ = label
+	_ = first
+	_ = score
+	_ = called
+	_ = chained
+}
+EOF
+cat > "$fixtures/ternary-missing-colon.gk" <<'EOF'
+package main
+
+var label = 1 > 0 ? "pos" "neg"
+EOF
+cat > "$fixtures/optchain-bad.gk" <<'EOF'
+package main
+
+func find() *int { return null }
+
+var value = find()?. + 1
+EOF
 cat > "$fixtures/untyped-param.gk" <<'EOF'
 package main
 
@@ -611,12 +665,13 @@ expect_parity interface-shape.gk
 expect_parity headers.gk
 expect_parity loop-in-of.gk
 expect_parity imports.gk
+expect_parity ternary.gk
+expect_parity coalesce.gk
+expect_parity optchain.gk
+expect_parity null-safety.gk
 
-expect_pending ternary.gk 'the ? operator is not yet supported by this compiler frontend'
-expect_pending coalesce.gk 'the ?? operator is not yet supported by this compiler frontend'
 expect_pending template.gk 'template interpolation is not yet supported by this compiler frontend'
 expect_pending template-first.gk 'template interpolation is not yet supported by this compiler frontend'
-expect_pending optchain.gk 'syntax error'
 expect_pending untyped-param.gk 'untyped parameter is not yet supported by this compiler frontend'
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
 expect_pending export.gk 'export declarations are not yet supported by this compiler frontend'
@@ -633,6 +688,8 @@ expect_invalid header-const.gk 'const cannot be a for loop variable'
 expect_invalid if-empty.gk 'missing condition in if statement'
 expect_invalid inof-list.gk 'binds one variable'
 expect_invalid typed-var-missing-type.gk 'expected type'
+expect_invalid ternary-missing-colon.gk 'expected : in ternary expression'
+expect_invalid optchain-bad.gk 'expected name, [ or ( after ?.'
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2
