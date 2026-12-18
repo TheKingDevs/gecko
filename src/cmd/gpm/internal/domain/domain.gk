@@ -41,7 +41,12 @@ interface SourceConfig {
 interface Dependency {
 	Version: string `json:"version"`
 	Sum: string `json:"sum"`
-	GoModSum: string `json:"goModSum"`
+	// ManifestSum is the checksum of the package manifest alone;
+	// Sum covers the whole package contents.
+	ManifestSum: string `json:"manifestSum,omitempty"`
+	// LegacyGoModSum is the lockfileVersion 1 spelling of
+	// ManifestSum. It is read for migration and never written.
+	LegacyGoModSum: string `json:"goModSum,omitempty"`
 	Source: string `json:"source,omitempty"`
 	Path: string `json:"path,omitempty"`
 	Description: string `json:"description,omitempty"`
@@ -60,7 +65,7 @@ interface Lock {
 interface RegistryInfo {
 	Version: string `json:"Version"`
 	Sum: string `json:"Sum"`
-	GoModSum: string `json:"GoModSum"`
+	ManifestSum: string `json:"ManifestSum"`
 	Source: string `json:"Source"`
 	Description: string `json:"Description"`
 	Versions: []string `json:"Versions"`
@@ -294,18 +299,101 @@ func LockPathFor(configPath: string): string {
 }
 
 /**
- * Creates a new `Lock` from `cfg`: `name`, `lockfileVersion` 1,
- * `generatedFrom`, and empty `dependencies` and `devDependencies`.
+ * lockfileVersion is the current lockfile format. Version 2 records
+ * `manifestSum` and project-relative package paths, so a lockfile
+ * travels between machines; version 1 (`goModSum`, absolute paths)
+ * is still read and migrated on the next save.
+ */
+const lockfileVersion = 2
+
+/**
+ * Creates a new `Lock` from `cfg`: `name`, the current
+ * `lockfileVersion`, `generatedFrom`, and empty `dependencies` and
+ * `devDependencies`.
  * @param { *Config } cfg - source configuration.
  */
 func NewLock(cfg: *Config): Lock {
 	return Lock{
 		Name:            cfg.Name,
-		LockfileVersion: 1,
+		LockfileVersion: lockfileVersion,
 		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
 		Dependencies:    map[string]Dependency{},
 		DevDependencies: map[string]Dependency{},
 	}
+}
+
+/**
+ * NormalizeLock migrates a lock read from disk to the current format
+ * in memory: a version 1 `goModSum` becomes `manifestSum`, and a
+ * package path recorded relative to the lockfile directory becomes
+ * absolute again for the code that opens it. A lockfile from a newer
+ * Gecko is refused with the way out named, never half-read.
+ * @param { *Lock } lock - lock to migrate (mutated).
+ * @param { string } lockDir - directory holding the lockfile.
+ */
+func NormalizeLock(lock: *Lock, lockDir: string): error {
+	if (lock.LockfileVersion > lockfileVersion) {
+		return error(`lockfile version ${lock.LockfileVersion} needs a newer Gecko; upgrade Gecko, or delete gecko-lock.json and run 'gpm install' to regenerate it`)
+	}
+	EnsureLockMaps(lock)
+	var deps: map[string]Dependency
+	for (deps of []map[string]Dependency{lock.Dependencies, lock.DevDependencies}) {
+		var name: string
+		var dep: Dependency
+		for (name, dep = range deps) {
+			if (dep.ManifestSum == "") {
+				dep.ManifestSum = dep.LegacyGoModSum
+			}
+			dep.LegacyGoModSum = ""
+			if (dep.Path != "" && !filepath.IsAbs(dep.Path)) {
+				dep.Path = filepath.Join(lockDir, filepath.FromSlash(dep.Path))
+			}
+			deps[name] = dep
+		}
+	}
+	return null
+}
+
+/**
+ * SaveLock writes `lock` in the current format: the version is
+ * stamped, legacy fields are dropped, and a package path inside the
+ * lockfile directory is recorded relative to it (with `/`
+ * separators) so the file is portable between machines. The lock in
+ * memory keeps its absolute paths.
+ * @param { string } path - lockfile path to write.
+ * @param { Lock } lock - lock to write.
+ */
+func SaveLock(path: string, lock: Lock): error {
+	var lockDir: string = filepath.Dir(path)
+	lock.LockfileVersion = lockfileVersion
+	lock.Dependencies = portableDeps(lock.Dependencies, lockDir)
+	lock.DevDependencies = portableDeps(lock.DevDependencies, lockDir)
+	return WriteJSON(path, lock)
+}
+
+func portableDeps(deps: map[string]Dependency, lockDir: string): map[string]Dependency {
+	if (deps == null) {
+		return deps
+	}
+	var out: map[string]Dependency = make(map[string]Dependency, len(deps))
+	var name: string
+	var dep: Dependency
+	for (name, dep = range deps) {
+		if (dep.ManifestSum == "") {
+			dep.ManifestSum = dep.LegacyGoModSum
+		}
+		dep.LegacyGoModSum = ""
+		if (dep.Path != "" && filepath.IsAbs(dep.Path)) {
+			var rel: string
+			var err: error
+			rel, err = filepath.Rel(lockDir, dep.Path)
+			if (err == null && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+				dep.Path = filepath.ToSlash(rel)
+			}
+		}
+		out[name] = dep
+	}
+	return out
 }
 
 /**
@@ -328,7 +416,9 @@ func LoadLock(configPath: string, cfg: *Config): (lock: Lock, err: error) {
 	if (err = json.Unmarshal(data, &lock); err != null) {
 		return Lock{}, error(`invalid ${path}`, err)
 	}
-	EnsureLockMaps(&lock)
+	if (err = NormalizeLock(&lock, filepath.Dir(path)); err != null) {
+		return Lock{}, err
+	}
 	return lock, null
 }
 
@@ -967,11 +1057,13 @@ export {
 	LockedDependencyInfo,
 	ModuleBase,
 	NewUsageError,
+	NormalizeLock,
 	NormalizeVersion,
 	ParseSpec,
 	RedactSource,
 	RegistryInfo,
 	ResolveKnownName,
+	SaveLock,
 	Sanitize,
 	SearchOptions,
 	SearchResponse,

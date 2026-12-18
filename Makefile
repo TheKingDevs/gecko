@@ -200,7 +200,7 @@ smoke: build
 				"$(abspath $(GPM))" search cobra --json --limit 1 2>/dev/null | grep -q 'github.com/spf13/cobra'; then \
 				"$(abspath $(GPM))" add cobra@v1.8.1 >/dev/null && \
 				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if d.get("dependencies",{}).get("github.com/spf13/cobra")=="v1.8.1" else 1)' && \
-				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("goModSum","").startswith("h1:") else 1)' && \
+				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("manifestSum","").startswith("h1:") and d.get("lockfileVersion")==2 and not dep.get("path","/").startswith("/") else 1)' && \
 				ls .gecko/packages/github.com_spf13_cobra-*@v1.8.1/go.mod >/dev/null && \
 				"$(abspath $(GPM))" clean >/dev/null && \
 				test ! -e .gecko/packages && \
