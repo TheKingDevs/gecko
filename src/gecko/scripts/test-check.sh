@@ -127,6 +127,9 @@ check "name filter" 0 "$code" "Tests: 1 passed, 0 failed" "$out"
 out="$(run_gecko "$proj" test -name "no such case" 2>&1)"
 code=$?
 check "filter matching nothing fails" 1 "$code" "no tests matched" "$out"
+# The filtered count is cases, one unit everywhere: the two `it`
+# cases plus the plain TestSum, not the test functions on top.
+check "filter counts cases once" 1 "$code" "Tests: 0 passed, 0 failed, 3 filtered" "$out"
 
 # 3. Path arguments limit discovery to one package.
 out="$(run_gecko "$proj" test calc 2>&1)"
