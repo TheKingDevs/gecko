@@ -47,6 +47,7 @@ interface Parser {
 	pragma: Pragma   // pragmas
 	goVersion: string   // Go version from //go:build line
 
+	gecko: boolean // source file uses the Gecko grammar
 	top: boolean   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -54,6 +55,7 @@ interface Parser {
 }
 
 func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: PragmaHandler, mode: Mode) {
+	p.gecko = strings.HasSuffix(file.Filename(), ".gk")
 	p.top = true
 	p.file = file
 	p.errh = errh
@@ -113,6 +115,7 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 		},
 		directives,
 	)
+	p.scanner.gecko = p.gecko
 	p.base = file
 	p.first = null
 	p.errcnt = 0
@@ -986,6 +989,17 @@ func (p: *Parser) binaryExpr(x: Expr, prec: int): Expr {
 		x = p.unaryExpr()
 	}
 	for ((p.scanner.tok == _Operator || p.scanner.tok == _Star) && p.scanner.prec > prec) {
+		if (p.gecko && (p.scanner.op == GeckoCoalesce || p.scanner.op == GeckoQuestion)) {
+			/**
+			 * The scanner already knows ?: and ??; their lowering has
+			 * not moved to this frontend yet. Reject them here instead
+			 * of building an operation the type checker cannot read.
+			 */
+			p.syntaxError("the " + p.scanner.op.String() + " operator is not yet supported by this compiler frontend")
+			p.next()
+			var _ = p.binaryExpr(null, precGecko)
+			continue
+		}
 		var t = new(Operation)
 		t.expr.node.pos = p.pos()
 		t.Op = p.scanner.op
@@ -1890,6 +1904,15 @@ func (p: *Parser) arrayOrTArgs(): Expr {
 
 func (p: *Parser) oliteral(): *BasicLit {
 	if (p.scanner.tok == _Literal) {
+		if (p.gecko && p.scanner.kind == StringLit && strings.HasPrefix(p.scanner.lit, "`") && strings.Contains(p.scanner.lit, "${")) {
+			/**
+			 * The scanner already reads a whole template literal,
+			 * interpolations included; lowering them has not moved
+			 * to this frontend yet. Reject instead of compiling the
+			 * raw text as a plain string.
+			 */
+			p.syntaxError("template interpolation is not yet supported by this compiler frontend")
+		}
 		var b = new(BasicLit)
 		b.expr.node.pos = p.pos()
 		b.Value = p.scanner.lit
@@ -2493,10 +2516,62 @@ func (p: *Parser) forStmt(): Stmt {
 	if (trace) {
 		defer p.trace("forStmt")()
 	}
+	if (p.gecko && p.scanner.lit == "while") {
+		return p.geckoWhileStmt()
+	}
 	var s = new(ForStmt)
 	s.stmt.node.pos = p.pos()
 	s.Init, s.Cond, s.Post = p.header(_For)
 	s.Body = p.blockStmt("for clause")
+	return s
+}
+
+/**
+ * geckoWhileStmt parses the Gecko while loop: a single parenthesized
+ * boolean condition, no init or post clause. It lowers to the same
+ * ForStmt node a condition-only for loop produces.
+ */
+func (p: *Parser) geckoWhileStmt(): Stmt {
+	var s = new(ForStmt)
+	s.stmt.node.pos = p.pos()
+	p.want(_For) // while
+	if (!p.got(_Lparen)) {
+		p.syntaxErrorAt(s.Pos(), "while requires parentheses: use while (cond) { ... }")
+		s.Body = p.blockStmt("while clause")
+		return s
+	}
+	if (p.scanner.tok == _Rparen) {
+		p.syntaxErrorAt(s.Pos(), "while requires a condition: use while (cond) { ... }, or for () { ... } for an infinite loop")
+		p.next()
+		s.Body = p.blockStmt("while clause")
+		return s
+	}
+	var outer = p.xnest
+	p.xnest = -1
+	s.Cond = p.expr()
+	p.xnest = outer
+	if (p.scanner.tok == _Semi || p.scanner.tok == _Assign || p.scanner.tok == _Define) {
+		p.syntaxErrorAt(p.pos(), "while takes a single condition: use for (init; cond; post) { ... } for init and post clauses")
+		p.advance(_Rparen, _Rbrace)
+	}
+	if (p.scanner.tok == _Name && (p.scanner.lit == "in" || p.scanner.lit == "of")) {
+		p.syntaxErrorAt(p.pos(), "while takes a boolean condition, not an iteration: use for (value of xs) { ... } or for (key in xs) { ... }")
+		p.advance(_Rparen, _Rbrace)
+	}
+	p.want(_Rparen)
+	{
+		var lit, ok = s.Cond.(*BasicLit)
+		if (ok) {
+			p.syntaxErrorAt(lit.Pos(), "while condition must be boolean: use while (cond) with a boolean expression")
+		}
+	}
+	{
+		var name, ok = s.Cond.(*Name)
+		if (ok && name.Value == "nil") {
+			p.syntaxErrorAt(name.Pos(), "while condition must be boolean: use while (value != null) { ... }")
+		}
+	}
+	s.Body = p.blockStmt("while clause")
 	return s
 }
 

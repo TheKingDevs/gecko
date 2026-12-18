@@ -17,3 +17,15 @@ These files are Go because they build with the stock bootstrap compiler.
 As the `src/` tree migrates to native Gecko syntax, each file moves to its
 `.gk` counterpart under `src/cmd/compile`, `src/cmd/gecko` or `src/gecko`
 and leaves the overlay.
+
+The first slice of that move has landed in
+`src/cmd/compile/internal/syntax/*.gk`: the Gecko scanner and tokens
+(`?`, `??`, `?.`, `=>`, the `null`/`number`/`boolean` renames, template
+literal scanning) and the `while` loop. The overlay remains the
+production frontend; `scripts/check-migrated-frontend.sh` builds a
+compile tool with the migrated syntax package and compares both
+frontends over the same programs, so a slice only counts as moved when
+its fixtures reach parity there. Constructs whose lowering has not
+moved yet (template interpolation, `?:`, `??`, `?.`, classes, print,
+export, typed declarations) are rejected by the migrated frontend with
+a clear diagnostic instead of being silently compiled differently.

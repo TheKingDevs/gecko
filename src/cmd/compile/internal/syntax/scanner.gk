@@ -41,6 +41,7 @@ interface Scanner {
 	source: Source
 	mode: uint
 	nlsemi: boolean // if set '\n' and EOF translate to ';'
+	gecko: boolean // parse Gecko source; Go files keep the stock grammar
 
 	// current token, valid after calling next()
 	line: uint
@@ -337,7 +338,33 @@ func (s: *Scanner) next() {
 				s.tok = _Operator
 				break
 			}
+			if (s.gecko && s.source.ch == '>') {
+				s.nextch()
+				s.op, s.prec = GeckoArrow, 0
+				s.tok = _Operator
+				break
+			}
 			s.tok = _Assign
+		}
+		case '?': {
+			if (!s.gecko) {
+				s.errorf("invalid character %#U", '?')
+				continue
+			}
+			if (s.source.ch == '?') {
+				s.nextch()
+				s.op, s.prec = GeckoCoalesce, precGecko
+				s.tok = _Operator
+				break
+			}
+			if (s.source.ch == '.') {
+				s.nextch()
+				s.op, s.prec = GeckoOptChain, 0
+				s.tok = _Operator
+				break
+			}
+			s.op, s.prec = GeckoQuestion, precGecko
+			s.tok = _Operator
 		}
 		case '!': {
 			s.op, s.prec = Not, 0
@@ -406,6 +433,39 @@ func (s: *Scanner) ident() {
 				s.nlsemi = contains(1<<_Break|1<<_Continue|1<<_Fallthrough|1<<_Return, tok)
 				s.tok = tok
 			}
+		}
+	}
+	if (s.gecko) {
+		if (s.lit == "while") {
+			/**
+			 * Gecko: while is its own loop form. It shares the _For
+			 * token, but keeps its spelling so the parser can require
+			 * parentheses and a single condition for it.
+			 */
+			s.nlsemi = false
+			s.tok = _For
+			return
+		}
+		if (s.lit == "null") {
+			// Gecko: null is the nil literal.
+			s.nlsemi = true
+			s.lit = "nil"
+			s.tok = _Name
+			return
+		}
+		if (s.lit == "number") {
+			// Gecko's number type maps to float64 in the Go bridge.
+			s.nlsemi = true
+			s.lit = "float64"
+			s.tok = _Name
+			return
+		}
+		if (s.lit == "boolean") {
+			// Gecko's boolean type maps to bool in the Go bridge.
+			s.nlsemi = true
+			s.lit = "bool"
+			s.tok = _Name
+			return
 		}
 	}
 }
@@ -744,6 +804,10 @@ func (s: *Scanner) stdString() {
 }
 
 func (s: *Scanner) rawString() {
+	if (s.gecko) {
+		s.geckoTemplateString()
+		return
+	}
 	// opening ` has already been consumed
 	var ok = true
 	for () {
@@ -763,6 +827,98 @@ func (s: *Scanner) rawString() {
 	 * literal (even though they are not part of the literal
 	 * value).
 	 */
+	s.setLit(StringLit, ok)
+}
+
+/**
+ * geckoTemplateString scans a backtick literal in Gecko mode. Inside a
+ * ${...} interpolation, braces nest and quoted strings (including nested
+ * templates) may contain braces or backticks without ending the literal.
+ * The opening backtick has already been consumed, as in rawString.
+ */
+func (s: *Scanner) geckoTemplateString() {
+	var ok = true
+	// Frame kinds: '`' template text, '{' interpolation, '"' or '\'' quoted.
+	// depths holds the brace depth of each interpolation frame.
+	var kinds = []rune{'`'}
+	var depths = []int{0}
+	for (len(kinds) > 0) {
+		if (s.source.ch < 0) {
+			s.errorAtf(0, "string not terminated")
+			ok = false
+			break
+		}
+		var top = len(kinds) - 1
+		switch (kinds[top]) {
+		case '`': {
+			switch (s.source.ch) {
+			case '`': {
+				kinds = kinds[:top]
+				depths = depths[:top]
+				s.nextch()
+			}
+			case '$': {
+				s.nextch()
+				if (s.source.ch == '{') {
+					kinds = append(kinds, '{')
+					depths = append(depths, 1)
+					s.nextch()
+				}
+			}
+			default: {
+				s.nextch()
+			}
+			}
+		}
+		case '{': {
+			switch (s.source.ch) {
+			case '"', '\'', '`': {
+				kinds = append(kinds, s.source.ch)
+				depths = append(depths, 0)
+				s.nextch()
+			}
+			case '{': {
+				depths[top]++
+				s.nextch()
+			}
+			case '}': {
+				depths[top]--
+				s.nextch()
+				if (depths[top] == 0) {
+					kinds = kinds[:top]
+					depths = depths[:top]
+				}
+			}
+			default: {
+				s.nextch()
+			}
+			}
+		}
+		default: {
+			// quoted string or rune inside an interpolation
+			switch () {
+			case s.source.ch == '\\': {
+				s.nextch()
+				if (s.source.ch >= 0) {
+					s.nextch()
+				}
+			}
+			case s.source.ch == kinds[top]: {
+				kinds = kinds[:top]
+				depths = depths[:top]
+				s.nextch()
+			}
+			case s.source.ch == '\n': {
+				kinds = kinds[:top]
+				depths = depths[:top]
+			}
+			default: {
+				s.nextch()
+			}
+			}
+		}
+		}
+	}
 	s.setLit(StringLit, ok)
 }
 

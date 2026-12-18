@@ -103,6 +103,10 @@ check-direct: build
 	@echo "$(BOLD)$(GREEN)[CHECK-DIRECT]$(RESET) $(DARK)Running direct-build fixtures and fuzz gate...$(RESET)"
 	@bash src/gecko/compiler/scripts/check-direct.sh
 
+check-migrated-frontend: dist
+	@echo "$(BOLD)$(GREEN)[CHECK-MIGRATED-FRONTEND]$(RESET) $(DARK)Comparing migrated syntax frontend with production...$(RESET)"
+	@bash src/gecko/compiler/scripts/check-migrated-frontend.sh
+
 smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
