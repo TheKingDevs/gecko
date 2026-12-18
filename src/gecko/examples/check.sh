@@ -723,17 +723,17 @@ check_common_style() {
 		die 'common_interfaces.gk must keep its explicit pointer receiver'
 	grep -Fq 'func (e: *ValidationError) Error(): string' common_errors.gk ||
 		die 'common_errors.gk must keep its explicit pointer receiver'
-	grep -Fq 'export User' common_native_interface.gk ||
+	grep -Fq 'export { User }' common_native_interface.gk ||
 		die 'common_native_interface.gk must export the whole interface'
-	grep -Fq 'export User' typed/native_interface.gk ||
+	grep -Fq 'export { User }' typed/native_interface.gk ||
 		die 'typed/native_interface.gk must export the whole interface'
-	grep -Fq 'export Point' common_interfaces.gk ||
+	grep -Fq 'export { Point, String }' common_interfaces.gk ||
 		die 'common_interfaces.gk must export the whole interface'
-	grep -Fq 'export Point' typed/interfaces.gk ||
+	grep -Fq 'export { Point, String }' typed/interfaces.gk ||
 		die 'typed/interfaces.gk must export the whole interface'
-	grep -Fq 'export ValidationError' common_errors.gk ||
+	grep -Fq 'export { ValidationError, Error }' common_errors.gk ||
 		die 'common_errors.gk must export the whole interface'
-	grep -Fq 'export ValidationError' typed/errors.gk ||
+	grep -Fq 'export { ValidationError, Error }' typed/errors.gk ||
 		die 'typed/errors.gk must export the whole interface'
 	fields="$(grep -nE '^export (name|age|X|Y|field)$' common_native_interface.gk typed/native_interface.gk common_interfaces.gk typed/interfaces.gk common_errors.gk typed/errors.gk || true)"
 	[[ -z "$fields" ]] || die "interface fields cannot be exported directly: $fields"
@@ -920,7 +920,7 @@ check_invalid interface-name "main.gk:3:11 interface name must be PascalCase: us
 check_invalid class-name "main.gk:3:7 class name must be PascalCase: use 'class Person'" 'invalid_class_name.gk'
 check_invalid parent-name "main.gk:3:19 parent class name must be PascalCase: use 'class Animal'" 'invalid_parent_class_name.gk'
 check_invalid export-list 'main.gk:3:10 export list cannot be empty' 'invalid_export.gk'
-check_invalid export-interface-field 'main.gk:7:8 cannot export interface field "name" directly: use '\''export User'\''' 'invalid_export_interface_field.gk'
+check_invalid export-interface-field 'main.gk:7:8 cannot export interface field "name" directly: use '\''export { User }'\''' 'invalid_export_interface_field.gk'
 check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { ... }' 'invalid_func_literal.gk'
 check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
 check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
