@@ -48,6 +48,8 @@ interface Parser {
 	goVersion: string   // Go version from //go:build line
 
 	gecko: boolean // source file uses the Gecko grammar
+	geckoNamedImports: map[string]string // named import local name -> backing selector
+	geckoFuncResult: boolean // parsing a function result list
 	top: boolean   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -116,6 +118,8 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 		directives,
 	)
 	p.scanner.gecko = p.gecko
+	p.geckoNamedImports = null
+	p.geckoFuncResult = false
 	p.base = file
 	p.first = null
 	p.errcnt = 0
@@ -495,7 +499,11 @@ func (p: *Parser) fileOrNil(): *File {
 		switch (p.scanner.tok) {
 		case _Import: {
 			p.next()
-			f.DeclList = p.appendGroup(f.DeclList, p.importDecl)
+			if (p.gecko) {
+				f.DeclList = p.geckoImportDecls(f.DeclList)
+			} else {
+				f.DeclList = p.appendGroup(f.DeclList, p.importDecl)
+			}
 		}
 		case _Const: {
 			p.next()
@@ -504,6 +512,15 @@ func (p: *Parser) fileOrNil(): *File {
 		case _Type: {
 			p.next()
 			f.DeclList = p.appendGroup(f.DeclList, p.typeDecl)
+		}
+		case _Interface: {
+			if (!p.gecko) {
+				p.syntaxError("non-declaration statement outside function body")
+				p.advance(_Import, _Const, _Type, _Var, _Func)
+				continue
+			}
+			p.next()
+			f.DeclList = append(f.DeclList, p.geckoInterfaceDecl())
 		}
 		case _Var: {
 			p.next()
@@ -519,6 +536,12 @@ func (p: *Parser) fileOrNil(): *File {
 			}
 		}
 		default: {
+			if (p.gecko && p.scanner.tok == _Name && (p.scanner.lit == "class" || p.scanner.lit == "export")) {
+				// Their lowering has not moved to this frontend yet.
+				p.syntaxError(p.scanner.lit + " declarations are not yet supported by this compiler frontend")
+				p.advance(_Import, _Const, _Type, _Var, _Func)
+				continue
+			}
 			if (p.scanner.tok == _Lbrace && len(f.DeclList) > 0 && isEmptyFuncDecl(f.DeclList[len(f.DeclList)-1])) {
 				// opening { of function declaration on next line
 				p.syntaxError("unexpected semicolon or newline before {")
@@ -643,6 +666,244 @@ func (p: *Parser) importDecl(group: *Group): Decl {
 	return d
 }
 
+func geckoTitle(name: string): string {
+	if (name == "") {
+		return name
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
+}
+
+/**
+ * geckoImportDecls parses one Gecko ES-style import statement:
+ *
+ *	import fmt from "fmt"              default binding
+ *	import { Sprintf, Errorf } from "fmt"   named bindings
+ *	import f, { Sprintf as sp } from "fmt"  both, with a rename
+ *
+ * A named binding is recorded as the selector it stands for, so a use
+ * of the local name parses as that selector; the import itself is
+ * emitted under a generated alias. A combined import emits both the
+ * default binding and the alias import.
+ *
+ * The manifest alias map and source-root short imports are resolved
+ * by the package loader side of the overlay and have not moved yet:
+ * the path is taken as written here.
+ */
+func (p: *Parser) geckoImportDecls(list: []Decl): []Decl {
+	if (p.scanner.tok == _Lparen) {
+		p.syntaxError("grouped imports are not supported: use import name from \"module\"")
+		p.advance(_Semi, _Rparen)
+		p.want(_Rparen)
+		return list
+	}
+	var pos = p.pos()
+	var alias = "_geckoImport" + strconv.Itoa(int(pos.Line())) + "_" + strconv.Itoa(int(pos.Col()))
+	var def: *Name
+	var names = false
+	if (p.scanner.tok == _Lbrace) {
+		p.next()
+		names = true
+	} else if (p.scanner.tok == _Name) {
+		def = p.name()
+		if (p.got(_Comma)) {
+			if (!p.got(_Lbrace)) {
+				p.syntaxError("expected { after import name")
+				p.advance(_Semi)
+				return list
+			}
+			names = true
+		}
+	} else {
+		p.syntaxError("invalid import syntax: use import name from \"module\"")
+		p.advance(_Semi)
+		return list
+	}
+	if (names) {
+		for (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
+			if (p.got(_Semi) || p.got(_Comma)) {
+				continue
+			}
+			if (p.scanner.tok != _Name) {
+				p.syntaxError("import name requires an identifier")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
+			var name = p.name()
+			var local = name.Value
+			if (p.scanner.tok == _Name && p.scanner.lit == "as") {
+				// import { Animal as Bicho }: the local binding is
+				// Bicho, the exported name stays Animal.
+				p.next()
+				if (p.scanner.tok != _Name) {
+					p.syntaxError("import alias requires an identifier after 'as': use import { name as local }")
+					p.advance(_Semi, _Rbrace)
+					continue
+				}
+				local = p.name().Value
+			}
+			if (p.geckoNamedImports == null) {
+				p.geckoNamedImports = make(map[string]string)
+			}
+			p.geckoNamedImports[local] = alias + "." + geckoTitle(name.Value)
+			if (p.scanner.tok != _Rbrace && !p.got(_Comma)) {
+				p.syntaxError("expected , in import name list")
+				p.advance(_Semi, _Rbrace)
+			}
+		}
+		p.want(_Rbrace)
+	}
+	if (p.scanner.tok == _Name && p.scanner.lit == "from") {
+		p.next()
+	}
+	var path = p.oliteral()
+	if (path == null) {
+		p.syntaxError("import requires 'from \"module\"'")
+		p.advance(_Semi)
+		return list
+	}
+	if (!path.Bad && path.Kind != StringLit) {
+		p.syntaxErrorAt(path.Pos(), "import path must be a string")
+		path.Bad = true
+	}
+	if (def != null) {
+		var d = new(ImportDecl)
+		d.decl.node.pos = pos
+		d.LocalPkgName = def
+		d.Path = path
+		list = append(list, d)
+	}
+	if (names) {
+		var d = new(ImportDecl)
+		d.decl.node.pos = pos
+		d.LocalPkgName = NewName(pos, alias)
+		d.Path = path
+		list = append(list, d)
+	}
+	return list
+}
+
+/**
+ * geckoNamedImportExpr returns the selector a named import stands
+ * for, or null when name is not a named import in this file.
+ */
+func (p: *Parser) geckoNamedImportExpr(name: *Name): Expr {
+	if (!p.gecko || p.geckoNamedImports == null) {
+		return null
+	}
+	var backing, ok = p.geckoNamedImports[name.Value]
+	if (!ok) {
+		return null
+	}
+	var parts = strings.Split(backing, ".")
+	if (len(parts) != 2) {
+		return null
+	}
+	var s = new(SelectorExpr)
+	s.expr.node.pos = name.Pos()
+	s.X = NewName(name.Pos(), parts[0])
+	s.Sel = NewName(name.Pos(), parts[1])
+	return s
+}
+
+/**
+ * geckoEmbeddedType finishes an embedded type whose first name was
+ * already consumed while looking for the ':' of a named field. A bare
+ * name that came from a named import still resolves to the imported
+ * type, exactly as it would in type position.
+ */
+func (p: *Parser) geckoEmbeddedType(name: *Name): Expr {
+	if (p.scanner.tok != _Dot) {
+		var x = p.geckoNamedImportExpr(name)
+		if (x != null) {
+			if (p.scanner.tok == _Lbrack) {
+				x = p.typeInstance(x)
+			}
+			return x
+		}
+	}
+	return p.qualifiedName(name)
+}
+
+/**
+ * geckoInterfaceDecl parses a Gecko interface declaration. Gecko
+ * interfaces describe named field shapes, so the compiler AST
+ * receives a struct type. A member is either a named field, written
+ * "name: Type" with an optional tag, or an embedded type, written as
+ * the bare type name in the position the embedded field occupies:
+ *
+ *	interface NamedPoint {
+ *		Point
+ *		label: string
+ *	}
+ *
+ * The embedded spelling is "T", "*T", "pkg.T", "*pkg.T" or an
+ * instantiation of one of those ("Box[int]"), each with an optional
+ * tag. It lowers to the anonymous field of the same type in the same
+ * position, so field and method promotion, ambiguity errors and the
+ * memory layout are exactly those of the embedded field; there is no
+ * separate Gecko promotion rule to keep in sync.
+ */
+func (p: *Parser) geckoInterfaceDecl(): *TypeDecl {
+	var d = new(TypeDecl)
+	d.decl.node.pos = p.pos()
+	d.Name = p.name()
+	if (p.got(_Lbrack)) {
+		d.TParamList = p.paramList(null, null, _Rbrack, true, false)
+	}
+	var styp = new(StructType)
+	styp.expr.node.pos = p.pos()
+	if (!p.got(_Lbrace)) {
+		p.syntaxError("expected { after interface name")
+		p.advance(_Semi, _Rbrace)
+	}
+	for (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
+		if (p.scanner.tok == _Semi || p.scanner.tok == _Comma) {
+			p.next()
+			continue
+		}
+		if (p.scanner.tok == _Star) {
+			// Embedded pointer type: "*T", "*pkg.T" or "*Box[int]".
+			var pos = p.pos()
+			p.next()
+			if (p.scanner.tok != _Name) {
+				p.syntaxError("expected embedded type name after * in interface shape: use '*Point' to embed a pointer")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
+			var typ = newIndirect(pos, p.qualifiedName(null))
+			var tag = p.oliteral()
+			p.addField(styp, pos, null, typ, tag)
+		} else if (p.scanner.tok == _Name) {
+			var name = p.name()
+			if (p.got(_Colon)) {
+				var typ = p.type_()
+				var tag = p.oliteral()
+				p.addField(styp, name.Pos(), name, typ, tag)
+			} else if (p.scanner.tok == _Semi || p.scanner.tok == _Comma || p.scanner.tok == _Rbrace || p.scanner.tok == _Dot || p.scanner.tok == _Lbrack || p.scanner.tok == _Literal) {
+				// Embedded type: "T", "pkg.T" or "Box[int]".
+				var typ = p.geckoEmbeddedType(name)
+				var tag = p.oliteral()
+				p.addField(styp, name.Pos(), null, typ, tag)
+			} else {
+				p.syntaxError("expected : after interface field name, or a bare type name to embed it: use 'name: Type' for a field or 'Point' to embed Point")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
+		} else {
+			p.syntaxError("expected interface field name or embedded type: use 'name: Type' for a field or 'Point' to embed Point")
+			p.advance(_Semi, _Rbrace)
+			continue
+		}
+		if (p.scanner.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma)) {
+			p.syntaxError("expected , or newline after interface field")
+			p.advance(_Semi, _Rbrace)
+		}
+	}
+	p.want(_Rbrace)
+	d.Type = styp
+	return d
+}
+
 // ConstSpec = IdentifierList [ [ Type ] "=" ExpressionList ] .
 func (p: *Parser) constDecl(group: *Group): Decl {
 	if (trace) {
@@ -653,6 +914,14 @@ func (p: *Parser) constDecl(group: *Group): Decl {
 	d.Group = group
 	d.Pragma = p.takePragma()
 	d.NameList = p.nameList(p.name())
+	// Gecko: "const x: T = v"
+	if (p.gecko && p.got(_Colon)) {
+		d.Type = p.type_()
+		if (p.gotAssign()) {
+			d.Values = p.exprList()
+		}
+		return d
+	}
 	if (p.scanner.tok != _EOF && p.scanner.tok != _Semi && p.scanner.tok != _Rparen) {
 		d.Type = p.typeOrNil()
 		if (p.gotAssign()) {
@@ -893,6 +1162,14 @@ func (p: *Parser) varDecl(group: *Group): Decl {
 	d.Group = group
 	d.Pragma = p.takePragma()
 	d.NameList = p.nameList(p.name())
+	// Gecko: "var x: T = v"
+	if (p.gecko && p.got(_Colon)) {
+		d.Type = p.type_()
+		if (p.gotAssign()) {
+			d.Values = p.exprList()
+		}
+		return d
+	}
 	if (p.gotAssign()) {
 		d.Values = p.exprList()
 	} else {
@@ -1142,6 +1419,14 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 	}
 	switch (p.scanner.tok) {
 	case _Name: {
+		if (p.gecko) {
+			var name = p.name()
+			var x = p.geckoNamedImportExpr(name)
+			if (x != null) {
+				return x
+			}
+			return name
+		}
 		return p.name()
 	}
 	case _Literal: {
@@ -1736,6 +2021,18 @@ func (p: *Parser) funcResult(): []*Field {
 	if (trace) {
 		defer p.trace("funcResult")()
 	}
+	if (p.gecko) {
+		var oldResult = p.geckoFuncResult
+		p.geckoFuncResult = true
+		defer func() { p.geckoFuncResult = oldResult }()
+		p.got(_Colon) // Gecko: "func f(): T" or "func f(): (name: T)"
+		if (p.scanner.tok == _Name && (p.scanner.lit == "void" || p.scanner.lit == "Void")) {
+			p.next()
+			// Gecko: "func f(): void" is an annotated empty result,
+			// distinct from an inferred result (null).
+			return []*Field{}
+		}
+	}
 	if (p.got(_Lparen)) {
 		return p.paramList(null, null, _Rparen, false, false)
 	}
@@ -1785,6 +2082,13 @@ func (p: *Parser) fieldDecl(styp: *StructType) {
 	switch (p.scanner.tok) {
 	case _Name: {
 		var name = p.name()
+		// Gecko: field "X: T"
+		if (p.gecko && p.got(_Colon)) {
+			var typ = p.type_()
+			var tag = p.oliteral()
+			p.addField(styp, name.Pos(), name, typ, tag)
+			break
+		}
 		if (p.scanner.tok == _Dot || p.scanner.tok == _Literal || p.scanner.tok == _Semi || p.scanner.tok == _Rbrace) {
 			// embedded type
 			var typ = p.qualifiedName(name)
@@ -2122,6 +2426,22 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 			return p.embeddedElem(f)
 		}
 		f.Name = name
+		// Gecko: "name: Type"
+		if (p.gecko && p.got(_Colon)) {
+			if (p.scanner.tok == _DotDotDot) { // Gecko: "name: ...Type"
+				var t = new(DotsType)
+				t.expr.node.pos = p.pos()
+				p.next()
+				t.Elem = p.type_()
+				f.Type = t
+				return f
+			}
+			f.Type = p.typeOrNil()
+			if (f.Type == null) {
+				f.Type = p.badExpr()
+			}
+			return f
+		}
 	}
 	if (p.scanner.tok == _DotDotDot) {
 		// [name] "..." ...
@@ -2146,6 +2466,23 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 	if (typeSetsOk && p.scanner.tok == _Operator && p.scanner.op == Or && f.Type != null) {
 		// [name] type "|"
 		f = p.embeddedElem(f)
+	}
+	if (p.gecko && !p.geckoFuncResult && f.Name != null && f.Type == null) {
+		/**
+		 * Gecko common mode allows untyped parameters and infers
+		 * their types from the whole file; that inference has not
+		 * moved to this frontend yet. Reject instead of letting the
+		 * parameter list distribute a neighbour's type onto this
+		 * name, which would compile a different program. Result
+		 * lists are exempt: "func f(): (ok, label: string)" keeps
+		 * the distribution the production frontend applies there.
+		 */
+		if (typeSetsOk) {
+			p.syntaxErrorAt(f.Name.Pos(), "type parameter requires a constraint in this compiler frontend: write T: Constraint")
+		} else {
+			p.syntaxErrorAt(f.Name.Pos(), "untyped parameter is not yet supported by this compiler frontend: write name: Type")
+		}
+		f.Type = NewName(pos, "any")
 	}
 	if (f.Name != null || f.Type != null) {
 		return f
@@ -2341,6 +2678,9 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 	if (lhs == null) {
 		lhs = p.exprList()
 	}
+	if (keyword == _For && p.gecko && p.scanner.tok == _Name && (p.scanner.lit == "in" || p.scanner.lit == "of")) {
+		return p.geckoInOfClause(lhs)
+	}
 	{
 		var _, ok = lhs.(*ListExpr)
 		if (!ok && p.scanner.tok != _Assign && p.scanner.tok != _Define) {
@@ -2429,6 +2769,178 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 		return s
 	}
 	}
+}
+
+/**
+ * geckoInOfClause finishes a for header of the form 'for (target in xs)'
+ * or 'for (target of xs)'. The two prepositions never lie:
+ *
+ *	in binds the key: the index of a slice, array or string (the byte
+ *	offset of each rune), or the key of a map.
+ *	of binds the value: the element of a slice or array, the rune of a
+ *	string, or the value of a map.
+ *
+ * Both lower to the range clause they abbreviate, so iteration order
+ * and per-iteration binding match 'for (key, value = range xs)'.
+ * A channel has no key and its single range variable is the value, so
+ * in/of over a channel is rejected by the type checker instead of
+ * silently binding the wrong thing; receive with the range form.
+ */
+func (p: *Parser) geckoInOfClause(lhs: Expr): SimpleStmt {
+	var keyword = p.scanner.lit
+	var pos = p.pos()
+	p.next() // in / of
+	{
+		var _, ok = lhs.(*ListExpr)
+		if (ok) {
+			p.syntaxErrorAt(lhs.Pos(), "for (... "+keyword+" ...) binds one variable: use 'for (key, value = range xs)' to bind both")
+		}
+	}
+	var target = lhs
+	{
+		var list, ok = lhs.(*ListExpr)
+		if (ok && len(list.ElemList) > 0) {
+			target = list.ElemList[0]
+		}
+	}
+	{
+		var _, isName = target.(*Name)
+		var _, isSelector = target.(*SelectorExpr)
+		var _, isIndex = target.(*IndexExpr)
+		if (!isName && !isSelector && !isIndex) {
+			p.syntaxErrorAt(target.Pos(), "for loop variable must be a name: use 'for (i "+keyword+" xs)' with a variable name, not a literal or expression")
+		}
+	}
+	var r = new(RangeClause)
+	r.simpleStmt.stmt.node.pos = pos
+	if (keyword == "in") {
+		var list = new(ListExpr)
+		list.expr.node.pos = pos
+		list.ElemList = []Expr{target, NewName(pos, "_")}
+		r.Lhs = list
+	} else {
+		var list = new(ListExpr)
+		list.expr.node.pos = pos
+		list.ElemList = []Expr{NewName(pos, "_"), target}
+		r.Lhs = list
+	}
+	r.X = p.expr()
+	return r
+}
+
+/**
+ * geckoHeaderVarInit parses a statement initializer that starts with var:
+ *
+ *	for (var i = 0; i < 10; i++)   loop-scoped i, shadowing any outer i
+ *	for (var v of xs)               loop-scoped value variable
+ *	for (var k in xs)               loop-scoped key variable
+ *	for (var i, v = range xs)      loop-scoped range variables
+ *
+ * The variable never leaks past the statement and never reuses an outer
+ * variable of the same name; that is what the bare-name form is for.
+ * A type annotation converts the initializer: var i: number = 0 makes
+ * i a number.
+ */
+func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
+	var pos = p.pos()
+	p.next() // var
+	if (p.scanner.tok != _Name) {
+		p.syntaxErrorAt(p.pos(), "var in a "+keyword.String()+" initializer requires a name: use '"+keyword.String()+" (var i = 0; ...)'")
+		return p.simpleStmt(null, keyword)
+	}
+	var names = []*Name{p.name()}
+	for (p.got(_Comma)) {
+		if (p.scanner.tok != _Name) {
+			p.syntaxErrorAt(p.pos(), "expected a name in "+keyword.String()+" initializer")
+			break
+		}
+		names = append(names, p.name())
+	}
+	if (len(names) == 1 && p.scanner.tok == _Name && (p.scanner.lit == "in" || p.scanner.lit == "of")) {
+		var clause = p.geckoInOfClause(names[0])
+		{
+			var r, ok = clause.(*RangeClause)
+			if (ok) {
+				r.Def = true
+			}
+		}
+		return clause
+	}
+	var typ: Expr
+	if (p.got(_Colon)) {
+		typ = p.type_()
+	}
+	if (!p.gotAssign()) {
+		p.syntaxErrorAt(pos, "var in a "+keyword.String()+" initializer requires a value: use '"+keyword.String()+" (var i = 0; ...)'")
+		var stmt = new(AssignStmt)
+		stmt.simpleStmt.stmt.node.pos = pos
+		stmt.Op = Def
+		stmt.Lhs = names[0]
+		stmt.Rhs = NewName(pos, "nil")
+		return stmt
+	}
+	if (p.scanner.tok == _Range) {
+		var r = new(RangeClause)
+		r.simpleStmt.stmt.node.pos = p.pos()
+		p.next() // range
+		r.Def = true
+		if (len(names) == 1) {
+			r.Lhs = names[0]
+		} else {
+			var elems: []Expr
+			{
+				var name: *Name
+				for (_, name = range names) {
+					elems = append(elems, name)
+				}
+			}
+			var list = new(ListExpr)
+			list.expr.node.pos = pos
+			list.ElemList = elems
+			r.Lhs = list
+		}
+		r.X = p.expr()
+		return r
+	}
+	var values = p.exprList()
+	if (typ != null) {
+		if (len(names) != 1) {
+			p.syntaxErrorAt(pos, "a typed var in a "+keyword.String()+" initializer declares one variable: use '"+keyword.String()+" (var i: Type = value; ...)'")
+		} else {
+			// The annotation converts the initializer, so the loop
+			// variable has exactly the annotated type.
+			var conv = new(CallExpr)
+			conv.expr.node.pos = pos
+			var paren = new(ParenExpr)
+			paren.expr.node.pos = pos
+			paren.X = typ
+			conv.Fun = paren
+			conv.ArgList = []Expr{values}
+			values = conv
+		}
+	}
+	var lhs: Expr
+	if (len(names) == 1) {
+		lhs = names[0]
+	} else {
+		var elems: []Expr
+		{
+			var name: *Name
+			for (_, name = range names) {
+				elems = append(elems, name)
+			}
+		}
+		var list = new(ListExpr)
+		list.expr.node.pos = pos
+		list.ElemList = elems
+		lhs = list
+	}
+	var stmt = new(AssignStmt)
+	stmt.simpleStmt.stmt.node.pos = pos
+	stmt.Op = Def
+	stmt.Lhs = lhs
+	stmt.Rhs = values
+	return stmt
 }
 
 func (p: *Parser) newRangeClause(lhs: Expr, def: boolean): *RangeClause {
@@ -2577,26 +3089,60 @@ func (p: *Parser) geckoWhileStmt(): Stmt {
 
 func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: SimpleStmt) {
 	p.want(keyword)
-	if (p.scanner.tok == _Lbrace) {
+	var end = _Lbrace
+	if (p.gecko && p.got(_Lparen)) { // Gecko: parenthesized header
+		end = _Rparen
+	}
+	if (p.scanner.tok == end) {
+		if (end == _Rparen) {
+			p.next()
+		}
 		if (keyword == _If) {
 			p.syntaxError("missing condition in if statement")
 			cond = p.badExpr()
 		}
 		return
 	}
-	// p.tok != _Lbrace
+	// p.tok != end
 	var outer = p.xnest
 	p.xnest = -1
 	if (p.scanner.tok != _Semi) {
-		// accept potential varDecl but complain
-		if (p.got(_Var)) {
-			p.syntaxError(fmt.Sprintf("var declaration not allowed in %s initializer", keyword.String()))
+		if (p.gecko && end == _Rparen && p.scanner.tok == _Var && (keyword == _For || keyword == _If || keyword == _Switch)) {
+			/**
+			 * for (var i = 0; ...) declares a loop-scoped variable;
+			 * for (var v of xs) is the in/of form with the same scope.
+			 * if (var x = f(); x != null) and switch (var x = f(); x)
+			 * declare the same way, scoped to the statement.
+			 */
+			init = p.geckoHeaderVarInit(keyword)
+			if (keyword != _For) {
+				var _, ok = init.(*RangeClause)
+				if (ok) {
+					p.syntaxErrorAt(init.Pos(), "var in an "+keyword.String()+" initializer cannot iterate: use 'var name = value' here, or a for loop to iterate")
+					var stmt = new(ExprStmt)
+					stmt.simpleStmt.stmt.node.pos = init.Pos()
+					stmt.X = NewName(init.Pos(), "nil")
+					init = stmt
+				}
+			}
+		} else if (keyword == _For && p.gecko && end == _Rparen && p.scanner.tok == _Const) {
+			p.syntaxErrorAt(p.pos(), "const cannot be a for loop variable: the loop variable is reassigned by the loop, use 'var' for a loop-scoped variable or a bare name to reuse an existing one")
+			p.next() // const; recover as a plain assignment initializer
+			init = p.simpleStmt(null, keyword)
+		} else {
+			// accept potential varDecl but complain
+			if (p.got(_Var)) {
+				p.syntaxError(fmt.Sprintf("var declaration not allowed in %s initializer", keyword.String()))
+			}
+			init = p.simpleStmt(null, keyword)
 		}
-		init = p.simpleStmt(null, keyword)
 		// If we have a range clause, we are done (can only happen for keyword == _For).
 		{
 			var _, ok = init.(*RangeClause)
 			if (ok) {
+				if (end == _Rparen) {
+					p.want(_Rparen)
+				}
 				p.xnest = outer
 				return
 			}
@@ -2604,16 +3150,16 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 	}
 	var condStmt: SimpleStmt
 	var semi: SemiEntry
-	if (p.scanner.tok != _Lbrace) {
+	if (p.scanner.tok != end) {
 		if (p.scanner.tok == _Semi) {
 			semi.pos = p.pos()
 			semi.lit = p.scanner.lit
 			p.next()
 		} else {
-			// asking for a '{' rather than a ';' here leads to a better error message
-			p.want(_Lbrace)
-			if (p.scanner.tok != _Lbrace) {
-				p.advance(_Lbrace, _Rbrace) // for better synchronization (e.g., go.dev/issue/22581)
+			// asking for the end token rather than a ';' here leads to a better error message
+			p.want(end)
+			if (p.scanner.tok != end) {
+				p.advance(end, _Rbrace) // for better synchronization (e.g., go.dev/issue/22581)
 			}
 		}
 		if (keyword == _For) {
@@ -2621,7 +3167,7 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 			// spelling; a flag skips the rest of the header instead.
 			var done = false
 			if (p.scanner.tok != _Semi) {
-				if (p.scanner.tok == _Lbrace) {
+				if (p.scanner.tok == end) {
 					p.syntaxError("expected for loop condition")
 					done = true
 				} else {
@@ -2630,7 +3176,7 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 			}
 			if (!done) {
 				p.want(_Semi)
-				if (p.scanner.tok != _Lbrace) {
+				if (p.scanner.tok != end) {
 					post = p.simpleStmt(null, 0 /* range not permitted */)
 					{
 						var a, _ = post.(*AssignStmt)
@@ -2640,12 +3186,15 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 					}
 				}
 			}
-		} else if (p.scanner.tok != _Lbrace) {
+		} else if (p.scanner.tok != end) {
 			condStmt = p.simpleStmt(null, keyword)
 		}
 	} else {
 		condStmt = init
 		init = null
+	}
+	if (end == _Rparen) {
+		p.want(_Rparen)
 	}
 	/**
 	 * unpack condStmt
@@ -2794,7 +3343,12 @@ func (p: *Parser) caseClause(): *CaseClause {
 	}
 	}
 	c.Colon = p.pos()
-	p.want(_Colon)
+	if (!(p.gecko && c.Cases == null && p.scanner.tok == _Lbrace)) {
+		// Gecko writes the default clause without a colon:
+		// 'default { ... }'. The legacy 'default: { ... }' spelling
+		// stays accepted.
+		p.want(_Colon)
+	}
 	c.Body = p.stmtList()
 	return c
 }
@@ -2830,7 +3384,11 @@ func (p: *Parser) commClause(): *CommClause {
 	}
 	}
 	c.Colon = p.pos()
-	p.want(_Colon)
+	if (!(p.gecko && c.Comm == null && p.scanner.tok == _Lbrace)) {
+		// Gecko writes the default clause without a colon, in select
+		// as in switch; the legacy colon spelling stays accepted.
+		p.want(_Colon)
+	}
 	c.Body = p.stmtList()
 	return c
 }
@@ -3033,7 +3591,27 @@ func (p: *Parser) qualifiedName(name: *Name): Expr {
 		x = name
 	}
 	case p.scanner.tok == _Name: {
-		x = p.name()
+		if (p.gecko) {
+			var local = p.name()
+			x = p.geckoNamedImportExpr(local)
+			if (x != null) {
+				for (p.scanner.tok == _Dot) {
+					var s = new(SelectorExpr)
+					s.expr.node.pos = p.pos()
+					p.next()
+					s.X = x
+					s.Sel = p.name()
+					x = s
+				}
+				if (p.scanner.tok == _Lbrack) {
+					x = p.typeInstance(x)
+				}
+				return x
+			}
+			x = local
+		} else {
+			x = p.name()
+		}
 	}
 	default: {
 		x = NewName(p.pos(), "_")
