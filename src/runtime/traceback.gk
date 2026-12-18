@@ -1220,7 +1220,7 @@ func traceback2(u: *Unwinder, showRuntime: boolean, skip: int, max: int): (n: in
 		return true, false
 	}
 	var gp = u.g.ptr()
-	var level, _, _ = gotraceback()
+	var level, tracebackAll, _ = gotraceback()
 	var cgoBuf: [32]uintptr
 	for (; u.valid(); u.next()) {
 		lastN = 0
@@ -1230,6 +1230,17 @@ func traceback2(u: *Unwinder, showRuntime: boolean, skip: int, max: int): (n: in
 			var sf = iu.srcFunc(uf)
 			var callee = u.calleeFuncID
 			u.calleeFuncID = sf.funcID
+			/**
+			 * Lowered Gecko helpers (_geckoRange, _geckoPrint, class
+			 * dispatch slots and friends) are compiler machinery, not
+			 * code the user wrote: their frames never print at the
+			 * default traceback level, even on the showRuntime
+			 * fallback path. GKTRACEBACK=all/system is
+			 * the explicit debug opt-in that shows everything.
+			 */
+			if (level <= 1 && !tracebackAll && isGeckoInternalName(sf.name())) {
+				continue
+			}
 			if (!(showRuntime || showframe(sf, gp, n == 0, callee))) {
 				continue
 			}
@@ -1439,7 +1450,7 @@ func showframe(sf: SrcFunc, gp: *G, firstFrame: boolean, calleeID: abi.FuncID): 
 // be printed during a traceback.
 
 func showfuncinfo(sf: SrcFunc, firstFrame: boolean, calleeID: abi.FuncID): boolean {
-	var level, _, _ = gotraceback()
+	var level, tracebackAll, _ = gotraceback()
 	if (level > 1) {
 		// Show all frames.
 		return true
@@ -1465,17 +1476,27 @@ func showfuncinfo(sf: SrcFunc, firstFrame: boolean, calleeID: abi.FuncID): boole
 		return true
 	}
 	var name = sf.name()
-	/**
-	 * Special case: always show runtime.gopanic frame
-	 * in the middle of a stack trace, so that we can
-	 * see the boundary between ordinary code and
-	 * panic-induced deferred code.
-	 * See github.com/TheKingDevs/gecko/issue/5832.
-	 */
-	if (name == "runtime.gopanic" && !firstFrame) {
-		return true
+	if (!tracebackAll && isGeckoInternalName(name)) {
+		return false
 	}
+	// runtime.gopanic stays hidden like every other unexported runtime
+	// frame: a repanicked throw must not surface the toolchain's own
+	// panic machinery (or its source path) in the user's traceback.
 	return bytealg.IndexByteString(name, '.') >= 0 && (!stringslite.HasPrefix(name, "runtime.") || isExportedRuntime(name))
+}
+
+/**
+ * isGeckoInternalName reports whether a symbol name belongs to lowered
+ * Gecko machinery: runtime helpers injected per file (_geckoRange and
+ * friends, with a per-file hash suffix), class dispatch slots and
+ * generated receiver types. User code cannot declare these names, so
+ * hiding them can never hide a frame the user wrote.
+ */
+func isGeckoInternalName(name: string): boolean {
+	return stringslite.HasPrefix(name, "_gecko") ||
+		stringslite.Index(name, "._gecko") >= 0 ||
+		stringslite.Index(name, "(_gecko") >= 0 ||
+		stringslite.Index(name, ".__gecko") >= 0
 }
 
 // isExportedRuntime reports whether name is an exported runtime function.

@@ -932,6 +932,72 @@ assert proc.wait(timeout=10) == 0
 PYEOF
 }
 
+
+# A user panic keeps its message and user frames, exit code 2, and never
+# leaks lowered helper names (_gecko*), the runtime panic machinery or
+# toolchain source paths -- through `gecko run` and in the built binary.
+check_panic_scrub() {
+	local project="$tmpdir/panic-scrub"
+	new_project "$project"
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+func main() {
+	var step = 0
+	for (i of range(0, 10, step)) {
+		println(i)
+	}
+}
+EOF
+	local out status
+	set +e
+	out="$(cd "$project" && "$gecko" run 2>&1)"
+	status=$?
+	set -e
+	[[ $status -eq 2 ]] || die "range panic exit $status, want 2: $out"
+	[[ "$out" == *"panic: range(...) step cannot be zero"* ]] ||
+		die "range panic message lost: $out"
+	[[ "$out" == *"main.main()"* ]] || die "range panic user frame lost: $out"
+	local leak
+	for leak in "_gecko" "libexec" "goroot/src/runtime"; do
+		[[ "$out" != *"$leak"* ]] || die "range panic leaked $leak: $out"
+	done
+
+	(cd "$project" && "$gecko" build -o panic-bin >/dev/null 2>&1)
+	set +e
+	out="$("$project/panic-bin" 2>&1)"
+	status=$?
+	set -e
+	[[ $status -eq 2 ]] || die "built range panic exit $status, want 2: $out"
+	[[ "$out" == *"panic: range(...) step cannot be zero"* ]] ||
+		die "built range panic message lost: $out"
+	for leak in "_gecko" "libexec" "goroot/src/runtime"; do
+		[[ "$out" != *"$leak"* ]] || die "built range panic leaked $leak: $out"
+	done
+
+	# A repanicked throw must not surface runtime.gopanic or its path.
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+func main() {
+	try {
+		throw error("inner")
+	} catch (e) {
+		throw e
+	}
+}
+EOF
+	set +e
+	out="$(cd "$project" && "$gecko" run 2>&1)"
+	status=$?
+	set -e
+	[[ $status -eq 2 ]] || die "rethrow panic exit $status, want 2: $out"
+	[[ "$out" == *"panic: inner"* ]] || die "rethrow panic message lost: $out"
+	for leak in "_gecko" "libexec" "goroot/src/runtime" "runtime.gopanic" "panic({"; do
+		[[ "$out" != *"$leak"* ]] || die "rethrow panic leaked $leak: $out"
+	done
+}
+
 # Paired examples live in typed/ (explicit types) and common/ (inference);
 # examples with mandatory type syntax stay at the root as common_*.gk.
 # Expected output is shared in expected/.
@@ -1033,5 +1099,6 @@ check_invalid slice-compare 'main.gk:9:10 cannot compare a == b: slice values ca
 check_invalid missing-method 'main.gk:14:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
 check_invalid_manifest_type
 check_lsp
+check_panic_scrub
 
 echo "examples: ok"

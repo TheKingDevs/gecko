@@ -246,6 +246,38 @@ PYEOF
 out="$(cd "$tmp/privreg" && "$gecko" build 2>&1 || true)"
 check "private registry host rejected at build" "private or loopback host" "$out"
 
+# 17. A compiler crash (panic + goroutine stack from the driver) reaches
+#     the user as one scrubbed internal-compiler-error line preserving
+#     the panic message: no helper names, toolchain paths or stack.
+mkdir -p "$tmp/faketool/bin" "$tmp/faketool/src/runtime"
+cat > "$tmp/faketool/bin/driver" <<'EOF'
+#!/bin/sh
+echo "# example/main" >&2
+echo "panic: _geckoLowerHelper exploded while rewriting range" >&2
+echo "" >&2
+echo "goroutine 1 [running]:" >&2
+echo "cmd/compile/internal/syntax.(*parser).geckoLower(0xc000)" >&2
+echo "	/home/x/dist/libexec/gecko/goroot/src/cmd/compile/internal/syntax/gecko_lower.go:4242 +0x1a2" >&2
+exit 2
+EOF
+chmod +x "$tmp/faketool/bin/driver"
+new_project "$tmp/crash"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/crash/gecko.json"
+set +e
+out="$(cd "$tmp/crash" && GKROOT="$tmp/faketool" "$gecko" build 2>&1)"
+status=$?
+set -e
+check "compiler crash message preserved" "internal compiler error:" "$out"
+check "compiler crash keeps useful text" "exploded while rewriting range" "$out"
+for leak in "_gecko" "goroutine" "libexec" "cmd/compile" "+0x"; do
+	if [[ "$out" == *"$leak"* ]]; then
+		echo "FAIL: compiler crash leaked $leak" >&2; echo "$out" >&2; fail=1
+	fi
+done
+[[ "$status" == 1 ]] || { echo "FAIL: compiler crash exit $status, want 1" >&2; fail=1; }
+echo "ok: compiler crash scrubbed"
+
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1

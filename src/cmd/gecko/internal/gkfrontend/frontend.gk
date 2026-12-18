@@ -12402,6 +12402,8 @@ func TranslateDiagnostics(output: string, ctx: DiagContext): string {
 	}
 	// A compiler crash prints a goroutine stack after the diagnostic;
 	// the stack is not a name the user wrote and never reaches them.
+	// The panic message itself is useful, so it survives scrubbed as
+	// one internal-compiler-error line instead of a bare failure.
 	var crashed: bool = strings.Contains(output, "\ngoroutine ") ||
 	strings.Contains(output, "internal compiler error")
 	var line2: string
@@ -12414,7 +12416,30 @@ func TranslateDiagnostics(output: string, ctx: DiagContext): string {
 			out = append(out, msg2)
 		}
 	}
+	if (crashed && !strings.Contains(strings.Join(out, "\n"), "internal compiler error")) {
+		out = append(out, gkCrashLine(output, ctx))
+	}
 	return strings.Join(out, "\n")
+}
+
+/**
+ * gkCrashLine renders a compiler crash as one clean line: the first
+ * panic message with generated names scrubbed, never the goroutine
+ * stack, toolchain paths or helper names behind it.
+ */
+func gkCrashLine(output: string, ctx: DiagContext): string {
+	var line: string
+	for (line of strings.Split(output, "\n")) {
+		var text: string = strings.TrimSpace(line)
+		if (strings.HasPrefix(text, "panic: ")) {
+			var msg: string = gkScrubDiagNames(strings.TrimPrefix(text, "panic: "), ctx, "")
+			msg = strings.TrimSuffix(msg, " [recovered]")
+			if (strings.TrimSpace(msg) != "") {
+				return "internal compiler error: " + msg + "; please report it with this file"
+			}
+		}
+	}
+	return "internal compiler error: the compiler crashed on this code; please report it with this file"
 }
 
 // gkParseDiagLine parses "path:line[:col]: message" driver lines.
@@ -13259,6 +13284,15 @@ func gkDiagLineHasIdent(line: string, name: string): bool {
  * they came from. This is the last line of defense: a helper name
  * the shape translations did not know still never reaches the user.
  */
+/**
+ * ScrubGeneratedNames replaces lowered helper spellings in a message
+ * with the construct they came from, for surfaces outside diagnostic
+ * translation (a CLI crash line must not leak _gecko* names either).
+ */
+func ScrubGeneratedNames(msg: string): string {
+	return gkScrubGenerated(msg)
+}
+
 func gkScrubGenerated(msg: string): string {
 	var known: map[string]string = map[string]string{
 		"_geckoThis": "this", "_geckoSelf": "this", "_geckoVt": "this",
@@ -13372,5 +13406,6 @@ export {
 	DiagSource,
 	DiagContext,
 	TranslateDiagnostics,
+	ScrubGeneratedNames,
 	ClassNames,
 }
