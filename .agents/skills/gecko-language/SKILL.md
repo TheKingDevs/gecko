@@ -556,9 +556,13 @@ println(new Person("Bia", 20).greet())
   `super(...)` is only valid in a constructor of a class with `extends`;
   `super.method()` is the static parent call. A hierarchy may be split
   across the files of a package (base, child and use in different files
-  dispatch and convert the same); inheritance stays inside a package, so
-  an imported class is composed as a field, never extended. No
-  downcast/type switch over classes yet.
+  dispatch and convert the same). A hierarchy may cross packages:
+  `class Dog extends lib.Animal` (or a named-import parent) dispatches
+  and converts the same, provided the parent class and every member
+  overridden or used are exported by their package; a private member
+  of another package cannot be overridden or reached through
+  `super`, and a shape or standard-library type cannot be extended.
+  No downcast/type switch over classes yet.
 - A method with no result omits `: Type`; a method with a result uses
   `name(): Type`. In common mode, constructor/method parameters and method
   results may be omitted: untyped parameters become `interface{}` (or inherit a

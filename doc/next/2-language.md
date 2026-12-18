@@ -81,6 +81,14 @@ Declared `interface` and `class` names must be PascalCase, such as
 Lowercase names such as `interface user` or `class person` are compile errors.
 A parent class named in `extends` must also be PascalCase.
 
+Inheritance crosses packages: `class Dog extends lib.Animal`, or a
+named-import parent, dispatches virtually and converts to the parent
+type exactly as a same-package parent, through as many packages as
+the chain spans. The parent class and every member overridden or
+used must be exported by their package; a private member of another
+package cannot be overridden or reached through `super`, and a shape
+or standard-library type cannot be extended.
+
 Imports now use the ES-module style exclusively:
 
 ```gecko

@@ -9713,9 +9713,22 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 		parent = parentTok.text
 		p.skipTrivia()
 		if (p.cur().kind == gkTokenPunct && p.cur().text == ".") {
-			return null, p.fail(parentTok, `class ${name} cannot extend a class from another package: inheritance stays inside a package, so compose the value as a field or declare the base class in this package`)
-		}
-		if (!gkIsPascalCase(parent)) {
+			// extends lib.Animal: the parent is an exported class of
+			// an imported package. Whether that package really
+			// exports such a class is a package-graph question the
+			// compiler answers; here only the spelling is checked.
+			p.advance()
+			p.skipTrivia()
+			if (p.cur().kind != gkTokenIdent) {
+				return null, p.fail(p.cur(), `expected a class name after '.' in extends: use 'class ${name} extends ${parent}.Animal'`)
+			}
+			var memberTok: GkToken = p.advance()
+			if (!gkIsPascalCase(memberTok.text)) {
+				return null, p.fail(memberTok, `parent class name must be PascalCase: use 'class ${name} extends ${parent}.Animal'`)
+			}
+			parent = parent + "." + memberTok.text
+			p.skipTrivia()
+		} else if (!gkIsPascalCase(parent)) {
 			return null, p.fail(parentTok, `parent class name must be PascalCase: use 'class Animal'`)
 		}
 	}
@@ -9773,11 +9786,21 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 				pendingDoc = null
 			}
 			var tokens: []GkToken = p.tokens[memberStart:p.pos]
-			if (!ctor && gkTokensContain(tokens, "super")) {
-				return null, p.fail(p.cur(), `super is only valid in a constructor`)
-			}
-			if (ctor && parent == "" && gkTokensContain(tokens, "super")) {
+			if (parent == "" && gkTokensContain(tokens, "super")) {
 				return null, p.fail(p.cur(), `super requires a class with extends`)
+			}
+			if (!ctor) {
+				// super.method() and super.field are the static
+				// parent access of a method; only the super(...)
+				// constructor call is constructor-only.
+				for (var i: int = 0; i < len(tokens); i++) {
+					if (tokens[i].kind == gkTokenIdent && tokens[i].text == "super") {
+						var next: int = gkSkipTriviaIndex(tokens, i+1)
+						if (next < len(tokens) && tokens[next].text == "(") {
+							return null, p.fail(tokens[i], `super(...) is only valid in a constructor: use super.method() in a method`)
+						}
+					}
+				}
 			}
 			if (ctor && gkConstructor(class) != null) {
 				return null, p.fail(p.cur(), `class ${name} already has a constructor`)
@@ -11506,9 +11529,14 @@ func gkGraphMethod(method: *GkMethod, selfType: string, exported: map[string]boo
 
 /**
  * PackageGraph renders the package contract as JSON for the
- * compiler. It is empty when the name map carries no files.
+ * compiler. It is empty when the name map carries no files. path is
+ * the package's canonical import path and resolved maps each import
+ * specifier as written to its canonical path, so a class whose
+ * parent lives in another package can be followed across graphs:
+ * the graph names its own imports instead of leaving the compiler
+ * to guess which package a binding meant.
  */
-func (m: *NameMap) PackageGraph(): string {
+func (m: *NameMap) PackageGraph(path: string, resolved: map[string]string): string {
 	if (m == null || len(m.files) == 0) {
 		return ""
 	}
@@ -11558,8 +11586,35 @@ func (m: *NameMap) PackageGraph(): string {
 		exports = append(exports, name)
 	}
 	sort.Strings(exports)
+	var imports: []any = []any{}
+	var seenImport: map[string]bool = map[string]bool{}
+	for (_, file = range m.files) {
+		var spec: ImportSpec
+		for (_, spec = range Imports(file)) {
+			var canonical: string = spec.Path
+			if (resolved != null && resolved[spec.Path] != "") {
+				canonical = resolved[spec.Path]
+			}
+			var key: string = spec.Name + "\x00" + canonical + "\x00" + strings.Join(spec.Names, ",")
+			if (seenImport[key]) {
+				continue
+			}
+			seenImport[key] = true
+			var names: []string = spec.Names
+			if (names == null) {
+				names = []string{}
+			}
+			imports = append(imports, map[string]any{
+				"name":  spec.Name,
+				"names": names,
+				"path":  canonical,
+			})
+		}
+	}
 	var graph: map[string]any = map[string]any{
 		"v":       1,
+		"path":    path,
+		"imports": imports,
 		"classes": classes,
 		"funcs":   funcs,
 		"globals": globals,

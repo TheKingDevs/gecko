@@ -76,8 +76,16 @@ type geckoGraphAlias struct {
 	Exported bool   `json:"exported"`
 }
 
+type geckoGraphImport struct {
+	Name  string   `json:"name"`
+	Names []string `json:"names"`
+	Path  string   `json:"path"`
+}
+
 type geckoPackageGraph struct {
 	Version int                `json:"v"`
+	Path    string             `json:"path"`
+	Imports []geckoGraphImport `json:"imports"`
 	Classes []geckoGraphClass  `json:"classes"`
 	Funcs   []geckoGraphMethod `json:"funcs"`
 	Globals []geckoGraphGlobal `json:"globals"`
@@ -89,21 +97,44 @@ type geckoPackageGraph struct {
 	byClass map[string]*geckoGraphClass
 }
 
-// geckoLoadPackageGraph reads the graph for the package directory of
-// filename, or nil when the driver supplied none for it.
-func geckoLoadPackageGraph(filename string) *geckoPackageGraph {
+/**
+ * geckoLoadPackageGraphs reads every package graph the driver
+ * supplied, keyed by canonical import path, and picks the graph of
+ * the package directory of filename as the file's own. A hierarchy
+ * that crosses packages is followed through these graphs: the
+ * subclass file reads the base package's contract, and the base
+ * package never needs to know the subclass exists, because virtual
+ * dispatch is a slot the subclass constructor binds, not a switch
+ * over subclasses the base would have to enumerate.
+ */
+func geckoLoadPackageGraphs(filename string) (*geckoPackageGraph, map[string]*geckoPackageGraph) {
 	raw := os.Getenv("GECKO_PACKAGE_GRAPH")
 	if raw == "" || geckoInGoroot(filename) {
-		return nil
+		return nil, nil
 	}
 	var byDir map[string]string
 	if err := json.Unmarshal([]byte(raw), &byDir); err != nil {
-		return nil
+		return nil, nil
+	}
+	byPath := make(map[string]*geckoPackageGraph)
+	parsed := make(map[string]*geckoPackageGraph)
+	for key, text := range byDir {
+		var graph geckoPackageGraph
+		if err := json.Unmarshal([]byte(text), &graph); err != nil || graph.Version != 1 {
+			continue
+		}
+		graph.byClass = make(map[string]*geckoGraphClass)
+		for i := range graph.Classes {
+			graph.byClass[graph.Classes[i].Name] = &graph.Classes[i]
+		}
+		parsed[strings.TrimPrefix(key, "./")] = &graph
+		if graph.Path != "" {
+			byPath[graph.Path] = &graph
+		}
 	}
 	dir := geckoStagedDir(filename)
 	best := ""
-	for key := range byDir {
-		key = strings.TrimPrefix(key, "./")
+	for key := range parsed {
 		if key == "." {
 			if dir == "." && len(key) > len(best) {
 				best = key
@@ -117,20 +148,9 @@ func geckoLoadPackageGraph(filename string) *geckoPackageGraph {
 		}
 	}
 	if best == "" {
-		return nil
+		return nil, byPath
 	}
-	var graph geckoPackageGraph
-	if err := json.Unmarshal([]byte(byDir[best]), &graph); err != nil {
-		return nil
-	}
-	if graph.Version != 1 {
-		return nil
-	}
-	graph.byClass = make(map[string]*geckoGraphClass)
-	for i := range graph.Classes {
-		graph.byClass[graph.Classes[i].Name] = &graph.Classes[i]
-	}
-	return &graph
+	return parsed[best], byPath
 }
 
 /**
@@ -182,19 +202,133 @@ func (p *parser) geckoMemberSpelling(name string, exported bool) string {
 }
 
 /**
- * geckoGraphType normalizes a type as written in the graph to the
- * compiler's lowered spelling: class names to their struct names,
- * number/boolean to float64/bool, and an optional T? to *T (a
- * nilable type stays itself). Anything it cannot read becomes any,
- * which callers treat as unknown rather than as a wrong type.
+ * geckoQualifierForPath is the local package binding this file uses
+ * for an import path, preferring a binding the user wrote over a
+ * generated named-import alias. It is "" when this file does not
+ * import the package, so generated code cannot name its types here.
+ */
+func (p *parser) geckoQualifierForPath(path string) string {
+	best := ""
+	for binding, candidate := range p.geckoImportPaths {
+		if candidate != path {
+			continue
+		}
+		if best == "" || (strings.HasPrefix(best, "_geckoImport") &&
+			!strings.HasPrefix(binding, "_geckoImport")) ||
+			(strings.HasPrefix(best, "_geckoImport") ==
+				strings.HasPrefix(binding, "_geckoImport") && binding < best) {
+			best = binding
+		}
+	}
+	return best
+}
+
+// importPathForBinding resolves a package binding as written in this
+// graph's package to its canonical import path.
+func (g *geckoPackageGraph) importPathForBinding(binding string) string {
+	if g == nil {
+		return ""
+	}
+	for _, imp := range g.Imports {
+		if imp.Name == binding {
+			return imp.Path
+		}
+	}
+	return ""
+}
+
+// importPathForName resolves a named import of this graph's package.
+func (g *geckoPackageGraph) importPathForName(name string) string {
+	if g == nil {
+		return ""
+	}
+	for _, imp := range g.Imports {
+		for _, named := range imp.Names {
+			if named == name {
+				return imp.Path
+			}
+		}
+	}
+	return ""
+}
+
+/**
+ * geckoClassIdentity is the canonical identity of a class named in a
+ * graph: the lowered type name for a class of this file's package,
+ * import path + "#" + class name for a class of another package.
+ * Parent spellings in a graph (Animal, lib.Animal, a named import)
+ * all resolve through the graph's own imports, never through the
+ * importing file's bindings.
+ */
+func (p *parser) geckoGraphClassIdentity(graph *geckoPackageGraph, written string) string {
+	written = strings.TrimSpace(written)
+	if written == "" || graph == nil {
+		return ""
+	}
+	if at := strings.LastIndex(written, "."); at > 0 {
+		path := graph.importPathForBinding(written[:at])
+		if path == "" {
+			return ""
+		}
+		if p.geckoGraph != nil && path == p.geckoGraph.Path {
+			if class := p.geckoGraph.byClass[written[at+1:]]; class != nil {
+				return p.geckoGraph.classTypeName(class)
+			}
+			return geckoLowerFirst(written[at+1:])
+		}
+		return path + "#" + written[at+1:]
+	}
+	if path := graph.importPathForName(written); path != "" {
+		if p.geckoGraph != nil && path == p.geckoGraph.Path {
+			if class := p.geckoGraph.byClass[written]; class != nil {
+				return p.geckoGraph.classTypeName(class)
+			}
+			return geckoLowerFirst(written)
+		}
+		return path + "#" + written
+	}
+	if graph == p.geckoGraph {
+		if class := graph.byClass[written]; class != nil {
+			return graph.classTypeName(class)
+		}
+		return geckoLowerFirst(written)
+	}
+	return graph.Path + "#" + written
+}
+
+// geckoClassSpelling renders a class identity as a type spelling
+// usable in this file, or "" when its package is not imported here.
+func (p *parser) geckoClassSpelling(identity string) string {
+	if at := strings.LastIndex(identity, "#"); at > 0 {
+		qualifier := p.geckoQualifierForPath(identity[:at])
+		if qualifier == "" {
+			return ""
+		}
+		return qualifier + "." + identity[at+1:]
+	}
+	return identity
+}
+
+/**
+ * geckoGraphType normalizes a type as written in a package graph to
+ * a spelling usable in this file: class names to their struct or
+ * qualified names, number/boolean to float64/bool, and an optional
+ * T? to *T (a nilable type stays itself). A type this file cannot
+ * name (an unexported type of another package, a package this file
+ * does not import) becomes any, which callers treat as unknown
+ * rather than as a wrong type.
  */
 func (p *parser) geckoGraphType(text string) string {
+	return p.geckoGraphTypeIn(p.geckoGraph, text)
+}
+
+func (p *parser) geckoGraphTypeIn(graph *geckoPackageGraph, text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "any"
 	}
 	if strings.HasSuffix(text, "?") {
-		inner := p.geckoGraphType(strings.TrimSpace(text[:len(text)-1]))
+		inner := p.geckoGraphTypeIn(graph, strings.TrimSpace(text[:len(text)-1]))
 		switch {
 		case inner == "any" || inner == "error" || inner == "null":
 			return inner
@@ -208,47 +342,59 @@ func (p *parser) geckoGraphType(text string) string {
 	}
 	for _, prefix := range []string{"...", "*"} {
 		if strings.HasPrefix(text, prefix) {
-			return prefix + p.geckoGraphType(text[len(prefix):])
+			return prefix + p.geckoGraphTypeIn(graph, text[len(prefix):])
 		}
 	}
 	if strings.HasPrefix(text, "[]") {
-		return "[]" + p.geckoGraphType(text[2:])
+		return "[]" + p.geckoGraphTypeIn(graph, text[2:])
 	}
 	if strings.HasPrefix(text, "[") {
 		if end := geckoMatchClose(text, '[', ']'); end > 0 {
-			return text[:end+1] + p.geckoGraphType(text[end+1:])
+			return text[:end+1] + p.geckoGraphTypeIn(graph, text[end+1:])
 		}
 		return "any"
 	}
 	if strings.HasPrefix(text, "map[") {
 		if end := geckoMatchClose(text[3:], '[', ']'); end >= 0 {
-			return "map[" + p.geckoGraphType(text[4:3+end]) + "]" +
-				p.geckoGraphType(text[3+end+1:])
+			return "map[" + p.geckoGraphTypeIn(graph, text[4:3+end]) + "]" +
+				p.geckoGraphTypeIn(graph, text[3+end+1:])
 		}
 		return "any"
 	}
 	for _, prefix := range []string{"chan<- ", "<-chan ", "chan "} {
 		if strings.HasPrefix(text, prefix) {
-			return prefix + p.geckoGraphType(text[len(prefix):])
+			return prefix + p.geckoGraphTypeIn(graph, text[len(prefix):])
 		}
 	}
 	if strings.HasPrefix(text, "(") && strings.HasSuffix(text, ")") {
-		return p.geckoGraphType(text[1 : len(text)-1])
+		return p.geckoGraphTypeIn(graph, text[1:len(text)-1])
 	}
 	if strings.HasPrefix(text, "func") {
-		return p.geckoGraphFuncType(text)
+		return p.geckoGraphFuncTypeIn(graph, text)
 	}
 	// A generic instantiation Name[args] or pkg.Name[args].
 	if at := strings.Index(text, "["); at > 0 && strings.HasSuffix(text, "]") {
 		args := geckoSplitTypeList(text[at+1 : len(text)-1])
 		for i, arg := range args {
-			args[i] = p.geckoGraphType(arg)
+			args[i] = p.geckoGraphTypeIn(graph, arg)
 		}
-		return p.geckoGraphType(text[:at]) + "[" + strings.Join(args, ", ") + "]"
+		return p.geckoGraphTypeIn(graph, text[:at]) + "[" + strings.Join(args, ", ") + "]"
 	}
 	if at := strings.LastIndex(text, "."); at > 0 {
-		// pkg.Name as written: the member is already the exported
-		// spelling the user wrote.
+		// pkg.Name as written in the graph's package: resolve the
+		// binding through that package's imports, then spell it
+		// with this file's binding for the same package.
+		if graph != nil {
+			if path := graph.importPathForBinding(text[:at]); path != "" {
+				if p.geckoGraph != nil && path == p.geckoGraph.Path {
+					return text[at+1:]
+				}
+				if qualifier := p.geckoQualifierForPath(path); qualifier != "" {
+					return qualifier + "." + text[at+1:]
+				}
+				return "any"
+			}
+		}
 		return text
 	}
 	switch text {
@@ -261,17 +407,63 @@ func (p *parser) geckoGraphType(text string) string {
 	case "null":
 		return "null"
 	}
-	if p.geckoGraph != nil {
-		if class := p.geckoGraph.byClass[text]; class != nil {
-			return p.geckoGraph.classTypeName(class)
+	if graph != nil {
+		if class := graph.byClass[text]; class != nil {
+			if graph == p.geckoGraph {
+				return graph.classTypeName(class)
+			}
+			if !class.Exported {
+				return "any"
+			}
+			if qualifier := p.geckoQualifierForPath(graph.Path); qualifier != "" {
+				return qualifier + "." + class.Name
+			}
+			return "any"
+		}
+		for i := range graph.Shapes {
+			if graph.Shapes[i].Name == text {
+				if graph == p.geckoGraph {
+					return text
+				}
+				if !graph.Shapes[i].Exported {
+					return "any"
+				}
+				if qualifier := p.geckoQualifierForPath(graph.Path); qualifier != "" {
+					return qualifier + "." + text
+				}
+				return "any"
+			}
+		}
+		for i := range graph.Aliases {
+			if graph.Aliases[i].Name == text {
+				if graph == p.geckoGraph {
+					return text
+				}
+				if !graph.Aliases[i].Exported {
+					return "any"
+				}
+				if qualifier := p.geckoQualifierForPath(graph.Path); qualifier != "" {
+					return qualifier + "." + text
+				}
+				return "any"
+			}
+		}
+		if path := graph.importPathForName(text); path != "" {
+			if p.geckoGraph != nil && path == p.geckoGraph.Path {
+				return text
+			}
+			if qualifier := p.geckoQualifierForPath(path); qualifier != "" {
+				return qualifier + "." + geckoTitle(text)
+			}
+			return "any"
 		}
 	}
 	return text
 }
 
-// geckoGraphFuncType normalizes func(params): result and the Go
+// geckoGraphFuncTypeIn normalizes func(params): result and the Go
 // spelling func(params) result, dropping parameter names.
-func (p *parser) geckoGraphFuncType(text string) string {
+func (p *parser) geckoGraphFuncTypeIn(graph *geckoPackageGraph, text string) string {
 	rest := strings.TrimSpace(strings.TrimPrefix(text, "func"))
 	if !strings.HasPrefix(rest, "(") {
 		return "any"
@@ -282,7 +474,7 @@ func (p *parser) geckoGraphFuncType(text string) string {
 	}
 	var params []string
 	for _, part := range geckoSplitTypeList(rest[1:end]) {
-		params = append(params, p.geckoGraphType(geckoGraphParamType(part)))
+		params = append(params, p.geckoGraphTypeIn(graph, geckoGraphParamType(part)))
 	}
 	out := "func(" + strings.Join(params, ", ") + ")"
 	result := strings.TrimSpace(rest[end+1:])
@@ -293,11 +485,11 @@ func (p *parser) geckoGraphFuncType(text string) string {
 	if strings.HasPrefix(result, "(") && strings.HasSuffix(result, ")") {
 		var results []string
 		for _, part := range geckoSplitTypeList(result[1 : len(result)-1]) {
-			results = append(results, p.geckoGraphType(geckoGraphParamType(part)))
+			results = append(results, p.geckoGraphTypeIn(graph, geckoGraphParamType(part)))
 		}
 		return out + " (" + strings.Join(results, ", ") + ")"
 	}
-	return out + " " + p.geckoGraphType(result)
+	return out + " " + p.geckoGraphTypeIn(graph, result)
 }
 
 // geckoGraphParamType strips a parameter name from "name: Type" or
@@ -316,52 +508,93 @@ func geckoGraphParamType(part string) string {
 // geckoGraphFuncDecl builds a synthetic declaration for a graph
 // function or method: signature only, in lowered spellings.
 func (p *parser) geckoGraphFuncDecl(pos Pos, name string, method geckoGraphMethod) (*FuncDecl, bool) {
+	return p.geckoGraphFuncDeclIn(p.geckoGraph, pos, name, method)
+}
+
+func (p *parser) geckoGraphFuncDeclIn(graph *geckoPackageGraph, pos Pos, name string, method geckoGraphMethod) (*FuncDecl, bool) {
 	ft := new(FuncType)
 	ft.pos = pos
 	ft.expr.node.pos = pos
 	for _, param := range method.Params {
 		ft.ParamList = append(ft.ParamList,
-			geckoFieldExpr(pos, "", geckoTypeExpr(pos, p.geckoGraphType(param))))
+			geckoFieldExpr(pos, "", geckoTypeExpr(pos, p.geckoGraphTypeIn(graph, param))))
 	}
 	for _, result := range method.Results {
 		ft.ResultList = append(ft.ResultList,
-			geckoFieldExpr(pos, "", geckoTypeExpr(pos, p.geckoGraphType(result))))
+			geckoFieldExpr(pos, "", geckoTypeExpr(pos, p.geckoGraphTypeIn(graph, result))))
 	}
 	return geckoFuncDeclNode(pos, name, ft, nil, nil), method.Results == nil
 }
 
-// geckoGraphClassInfo builds the synthetic class info for a class
-// declared in another file of the package.
-func (p *parser) geckoGraphClassInfo(pos Pos, class *geckoGraphClass) *geckoClassInfo {
-	typeName := p.geckoGraph.classTypeName(class)
+/**
+ * geckoGraphClassInfoIn builds the synthetic class info for a class
+ * declared in another file: of this package when graph is the file's
+ * own, of an imported package otherwise. An imported class keeps its
+ * canonical identity and the qualified spelling this file uses for
+ * it; its parent identity resolves through its own package's
+ * imports, so a chain that crosses several packages links up.
+ */
+func (p *parser) geckoGraphClassInfoIn(graph *geckoPackageGraph, pos Pos, class *geckoGraphClass) *geckoClassInfo {
+	own := graph == p.geckoGraph
+	typeName := graph.classTypeName(class)
+	identity := typeName
+	qualifier := ""
+	if !own {
+		identity = graph.Path + "#" + class.Name
+		qualifier = p.geckoQualifierForPath(graph.Path)
+		if qualifier != "" {
+			typeName = qualifier + "." + class.Name
+		} else {
+			typeName = class.Name
+		}
+	}
 	info := &geckoClassInfo{
-		sourceName: class.Name,
-		typeName:   typeName,
-		ctorName:   geckoCtorName(typeName),
-		pos:        pos,
-		exported:   class.Exported,
-		synthetic:  true,
-		file:       class.File,
-		ctorParams: len(class.Ctor),
+		id:            identity,
+		sourceName:    class.Name,
+		typeName:      typeName,
+		ctorName:      geckoCtorName(class.Name),
+		pkgPath:       graph.Path,
+		qualifier:     qualifier,
+		embedName:     graph.classTypeName(class),
+		pos:           pos,
+		exported:      class.Exported,
+		synthetic:     true,
+		file:          class.File,
+		graph:         graph,
+		ctorParams:    len(class.Ctor),
+		methodSources: make(map[*FuncDecl]string),
+		fieldSources:  make(map[string]string),
+	}
+	if own {
+		info.pkgPath = ""
+		info.embedName = typeName
 	}
 	if class.Parent != "" {
 		info.parentSource = class.Parent
-		if parent := p.geckoGraph.byClass[class.Parent]; parent != nil {
-			info.parent = p.geckoGraph.classTypeName(parent)
+		info.parent = p.geckoGraphClassIdentity(graph, class.Parent)
+		info.parentType = p.geckoClassSpelling(info.parent)
+		if at := strings.LastIndex(info.parent, "#"); at > 0 {
+			info.parentEmbed = info.parent[at+1:]
+			info.parentQual = p.geckoQualifierForPath(info.parent[:at])
 		} else {
-			info.parent = geckoLowerFirst(class.Parent)
+			info.parentEmbed = info.parent
 		}
 	}
 	for _, field := range class.Fields {
+		name := p.geckoMemberSpelling(field.Name, field.Exported)
 		info.graphFields = append(info.graphFields, geckoFieldInfo{
-			name: p.geckoMemberSpelling(field.Name, field.Exported),
-			typ:  p.geckoGraphType(field.Type),
+			name:     name,
+			source:   field.Name,
+			typ:      p.geckoGraphTypeIn(graph, field.Type),
+			exported: field.Exported || geckoTitle(field.Name) == field.Name,
 		})
+		info.fieldSources[name] = field.Name
 	}
 	for _, method := range class.Methods {
 		name := p.geckoMemberSpelling(method.Name, method.Exported)
-		decl, unknown := p.geckoGraphFuncDecl(pos, name, method)
+		decl, unknown := p.geckoGraphFuncDeclIn(graph, pos, name, method)
 		info.methods = append(info.methods, decl)
+		info.methodSources[decl] = method.Name
 		if unknown {
 			if info.resultsUnknown == nil {
 				info.resultsUnknown = make(map[string]bool)
@@ -370,7 +603,7 @@ func (p *parser) geckoGraphClassInfo(pos Pos, class *geckoGraphClass) *geckoClas
 		}
 	}
 	for _, param := range class.Ctor {
-		info.ctorParamTypes = append(info.ctorParamTypes, p.geckoGraphType(param))
+		info.ctorParamTypes = append(info.ctorParamTypes, p.geckoGraphTypeIn(graph, param))
 	}
 	return info
 }
@@ -398,13 +631,16 @@ func (p *parser) geckoSeedGraphNames() {
 			// the info must agree or children in other files, whose
 			// parent names the exported type, never link to it.
 			info.typeName = p.geckoGraph.classTypeName(class)
+			info.id = info.typeName
+			info.embedName = info.typeName
 			info.exported = class.Exported
+			info.graph = p.geckoGraph
 			continue
 		}
 		p.geckoNameMap[class.Name] = p.geckoGraph.classTypeName(class)
 	}
 	for _, info := range p.geckoClassInfo {
-		if info == nil || info.parentSource == "" {
+		if info == nil || info.parentSource == "" || info.parentQual != "" {
 			continue
 		}
 		parent := p.geckoGraph.byClass[info.parentSource]
@@ -420,6 +656,8 @@ func (p *parser) geckoSeedGraphNames() {
 		p.geckoNameMap[info.parent] = want
 		p.geckoNameMap[info.parentSource] = want
 		info.parent = want
+		info.parentType = want
+		info.parentEmbed = want
 	}
 }
 

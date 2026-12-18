@@ -45,7 +45,10 @@ type parser struct {
 	geckoNameMap          map[string]string  // source identifier -> lowered identifier
 	geckoExports          map[string]bool    // names named by export statements in this file
 	geckoPackageGlobals   map[string]bool    // top-level names declared in other files of the package
-	geckoGraph            *geckoPackageGraph // package contract from the driver, or nil
+	geckoGraph            *geckoPackageGraph            // package contract from the driver, or nil
+	geckoGraphs           map[string]*geckoPackageGraph // every package contract in the build, by import path
+	geckoImportPaths      map[string]string             // local package binding -> canonical import path
+	geckoNamedImportPaths map[string]string             // named import -> canonical import path
 	geckoConstDecls       map[Decl]bool      // declarations written with const, for immutability checks
 	geckoExportedFields   map[string]bool    // fields exposed by exported declarations
 	geckoFuncResult       bool               // parsing a function result list
@@ -68,7 +71,7 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.scanner.gecko = p.gecko
 	p.geckoExportedFields = geckoParseExportedFields(os.Getenv("GECKO_EXPORTED_FIELDS"))
 	p.geckoPackageGlobals = geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), file.Filename())
-	p.geckoGraph = geckoLoadPackageGraph(file.Filename())
+	p.geckoGraph, p.geckoGraphs = geckoLoadPackageGraphs(file.Filename())
 	p.errh = errh
 	p.mode = mode
 	p.pragh = pragh

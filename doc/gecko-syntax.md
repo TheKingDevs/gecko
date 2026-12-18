@@ -1085,15 +1085,23 @@ splitting a package across files needs no extra command. `gecko run .`
 still builds the whole tree, and an explicit file argument still
 builds that one file.
 
-Limits, stated plainly: inheritance stays inside a package — a class
-cannot extend a class from another package, so compose an imported
-class as a field instead (constructing it with `new lib.Animal(...)`
-or a named import works, and exporting a class exports the class
-only, never its members); subtyping is for pointers (`*Dog` to
+A hierarchy may also cross packages: `class Dog extends lib.Animal`
+(or a named-import parent, `extends Animal`) dispatches and converts
+exactly as a same-package parent, through as many packages as the
+chain spans. The parent class and every member the child overrides
+or uses must be exported by their package — exporting a class
+exports the class only, never its members — and a private member of
+another package stays private: it cannot be overridden or reached
+through `super`. A shape, a standard-library type or an unexported
+class cannot be extended; compose those as a field instead.
+
+Limits, stated plainly: subtyping is for pointers (`*Dog` to
 `*Animal`), not values or slices of children; there is no downcast or
-type switch over classes yet; and a common-mode local that already
-inferred the child type does not widen on reassignment — write the
-parent type or use a join site.
+type switch over classes yet; a value copy of an object keeps
+dispatching to the original it was copied from, so share the pointer
+instead of copying; and a common-mode local that already inferred
+the child type does not widen on reassignment — write the parent
+type or use a join site.
 
 ## Types
 

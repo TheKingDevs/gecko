@@ -497,6 +497,14 @@ cat.kind = "cat"
 - `super(...)` initializes the parent part and is only valid in a constructor
   of a class that has `extends`.
 - A parent with no constructor is initialized automatically.
+- The parent may live in another package: `class Dog extends lib.Animal`
+  or a named-import parent (`extends Animal`) dispatches virtually and
+  converts to the parent type exactly as a same-package parent, across
+  as many packages as the chain spans. The parent class and every
+  member overridden or used must be exported by their package; a
+  private member of another package cannot be overridden or reached
+  through `super`, and a shape or standard-library type cannot be
+  extended — compose those as a field.
 - Older bare `Person(...)` construction still parses, but prefer `new`.
 
 ## Generics

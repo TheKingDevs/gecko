@@ -225,6 +225,8 @@ check_frontend_project_dir "$direct_dir/cross-file-null" \
 	"$direct_dir/cross-file-null/cross-file-null.out"
 check_frontend_project_dir "$direct_dir/imported-class" \
 	"$direct_dir/imported-class/imported-class.out"
+check_frontend_project_dir "$direct_dir/cross-package-inheritance" \
+	"$direct_dir/cross-package-inheritance/cross-package-inheritance.out"
 
 # Diagnostics speak in written names: a compiler error never shows a
 # lowered type, a generated constructor or helper, a staged path or
@@ -334,6 +336,74 @@ func main() { var a = lib.make(); println(a?.kind ?? "x") }' \
 export class Animal { constructor(public kind: string) {} }
 export func make(): Animal? { return new Animal("cao") }'
 
+check_diagnostic "extends-unexported" \
+	'class Dog extends lib.Animal: Animal is not exported by its package' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Animal { constructor() { super("cao") } }
+func main() { println(new Dog()) }' \
+	'lib/animal.gk' \
+	'package lib
+class Animal { constructor(public kind: string) {} }'
+check_diagnostic "extends-imported-shape" \
+	'class Dog extends lib.Point: Point is a shape, and extends requires a class' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Point { constructor() {} }
+func main() { println(new Dog()) }' \
+	'lib/point.gk' \
+	'package lib
+export interface Point { x: int }'
+check_diagnostic "extends-imported-unknown" \
+	'that package does not export a class Animal' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Animal { constructor() {} }
+func main() { println(new Dog()) }' \
+	'lib/other.gk' \
+	'package lib
+export func ping(): string { return "pong" }'
+check_diagnostic "override-private-imported" \
+	'cannot override Animal.speak' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Animal { constructor() { super("cao") } speak(): string { return "au" } }
+func main() { var a: *lib.Animal = new Dog(); println(a) }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} speak(): string { return this.kind } }
+export { kind }'
+check_diagnostic "override-incompatible-imported" \
+	'overrides Animal.speak with an incompatible signature' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Animal { constructor() { super("cao") } speak(): int { return 1 } }
+func main() { var a: *lib.Animal = new Dog(); println(a.speak()) }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} speak(): string { return this.kind } }
+export { kind, speak }'
+check_diagnostic "extends-missing-super" \
+	'the Animal constructor takes 1 argument(s), so the Dog constructor must call super(...)' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Animal { constructor() {} }
+func main() { println(new Dog()) }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} }
+export { kind }'
+check_diagnostic "extends-field-redeclared" \
+	'class Dog redeclares field kind inherited from Animal' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+class Dog extends lib.Animal { constructor(public kind: string) { super(kind) } }
+func main() { println(new Dog("cao")) }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} }
+export { kind }'
+
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
 	project="$(dirname "$config")"
@@ -341,7 +411,7 @@ for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	# The cross-file hierarchy fixture needs the package graph only
 	# the real driver computes; it already ran through bin/gecko
 	# above. The direct compiler gate is same-file by design.
-	if [[ "$name" == "cross-file-inheritance" ]]; then
+	if [[ "$name" == "cross-file-inheritance" || "$name" == "cross-package-inheritance" ]]; then
 		continue
 	fi
 	out="$project/$name.out"

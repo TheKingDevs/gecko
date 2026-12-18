@@ -698,6 +698,30 @@ func (p *parser) geckoImportDecls(list []Decl) []Decl {
 		d.Path = path
 		list = append(list, d)
 	}
+	// Record what each binding means, so a parent class, a package
+	// call result or a type from another package can be followed
+	// through that package's graph later in the parse.
+	if path != nil && !path.Bad {
+		if canonical, err := strconv.Unquote(path.Value); err == nil {
+			if p.geckoImportPaths == nil {
+				p.geckoImportPaths = make(map[string]string)
+			}
+			if def != nil {
+				p.geckoImportPaths[def.Value] = canonical
+			}
+			if names {
+				p.geckoImportPaths[alias] = canonical
+				if p.geckoNamedImportPaths == nil {
+					p.geckoNamedImportPaths = make(map[string]string)
+				}
+				for name, backing := range p.geckoNamedImports {
+					if strings.HasPrefix(backing, alias+".") {
+						p.geckoNamedImportPaths[name] = canonical
+					}
+				}
+			}
+		}
+	}
 	return list
 }
 
@@ -2429,6 +2453,8 @@ func (p *parser) geckoApplyClassExports() {
 			p.geckoNameMap[info.sourceName] = info.sourceName
 			p.geckoNameMap[geckoLowerFirst(info.sourceName)] = info.sourceName
 			info.typeName = info.sourceName
+			info.id = info.typeName
+			info.embedName = info.typeName
 			info.exported = true
 		}
 	}
@@ -5143,35 +5169,50 @@ func (p *parser) geckoTemplateExpr(src string, pos Pos) Expr {
 }
 
 /**
- * geckoClassInfo is one class declaration in the file being parsed, in
+ * geckoClassInfo is one class known to the file being parsed, in
  * lowered names: Animal is the struct type animal, its constructor is
- * NewAnimal and Dog extends Animal records parent animal. The decl
- * pointers let the inheritance pass (gecko_inherit.go) add the self
- * field to a hierarchy root, bind it in constructors and read method signatures
- * after the whole file is known, when children are visible too.
+ * NewAnimal and Dog extends Animal records parent animal. A class of
+ * another package is known through that package's graph: its type
+ * spelling here is the qualified lib.Animal, its identity is the
+ * canonical import path plus the class name, and its declarations
+ * stay in its own package, where its dispatch slots and bind helper
+ * are generated. The decl pointers let the inheritance pass
+ * (gecko_inherit.go) add dispatch slots, bind them in constructors
+ * and read method signatures after the whole file is known, when
+ * children are visible too.
  */
 type geckoClassInfo struct {
+	id             string // canonical identity: type name here, or import path + "#" + class name
 	sourceName     string
-	typeName       string
+	typeName       string // spelling usable in this file: animal, Animal or lib.Animal
 	ctorName       string
-	parent         string
-	parentSource   string
+	pkgPath        string // canonical import path of the defining package, "" for this package
+	qualifier      string // local package binding for an imported class, "" for this package
+	embedName      string // embedded field name: animal, Animal
+	parent         string // parent identity, resolved by the inheritance pass
+	parentSource   string // parent as written: Animal or lib.Animal
+	parentType     string // parent spelling usable in this file
+	parentEmbed    string
+	parentQual     string
 	ctorParams     int
 	ctorParamTypes []string
 	pos            Pos
 	structDecl     *TypeDecl
 	ctorDecl       *FuncDecl
 	methods        []*FuncDecl
+	methodSources  map[*FuncDecl]string // method decl -> name as written
+	fieldSources   map[string]string    // lowered field name -> name as written
 	children       []*geckoClassInfo
 	root           *geckoClassInfo
 	hierarchy      bool
+	open           bool // can be subclassed: has children here, or is exported
 	exported       bool
-	// synthetic marks a class declared in another file of the
-	// package, known only through the package graph: it has no
-	// declarations in this file, so helpers for it are generated
-	// where it is declared, not here.
+	// synthetic marks a class declared in another file, known only
+	// through a package graph: it has no declarations in this file,
+	// so helpers for it are generated where it is declared, not here.
 	synthetic      bool
 	file           string
+	graph          *geckoPackageGraph
 	graphFields    []geckoFieldInfo
 	resultsUnknown map[string]bool
 }
@@ -5376,16 +5417,13 @@ func geckoIsClassModifier(text string) bool {
 	return false
 }
 
+// geckoExprTypeName is the written type of a field or constructor
+// parameter as a string, qualifier included: a promoted field of
+// type *lib.Animal keeps its package, or the generated struct
+// field names a type that does not exist here.
 func geckoExprTypeName(x Expr) string {
-	switch x := x.(type) {
-	case *Name:
-		return x.Value
-	case *SelectorExpr:
-		return geckoExprTypeName(x.Sel)
-	case *Operation:
-		if x.Op == Mul && x.Y == nil {
-			return "*" + geckoExprTypeName(x.X)
-		}
+	if typ := geckoTypeString(x); typ != "" {
+		return typ
 	}
 	return "any"
 }
@@ -5647,8 +5685,17 @@ func (v *geckoAssignCollector) Visit(n Node) Visitor {
 	return v
 }
 
-func geckoRewriteSuper(body *BlockStmt, receiver, parent string) bool {
-	if body == nil || parent == "" {
+// geckoParentCtor is the constructor spelling of a parent class:
+// NewAnimal in this package, lib.NewAnimal across packages.
+func geckoParentCtor(qualifier, embed string) string {
+	if qualifier == "" {
+		return geckoCtorName(embed)
+	}
+	return qualifier + "." + geckoCtorName(embed)
+}
+
+func geckoRewriteSuper(body *BlockStmt, receiver, embed, qualifier string) bool {
+	if body == nil || embed == "" {
 		return false
 	}
 	found := false
@@ -5666,8 +5713,8 @@ func geckoRewriteSuper(body *BlockStmt, receiver, parent string) bool {
 			continue
 		}
 		found = true
-		lhs := geckoSelectNode(call.Pos(), NewName(call.Pos(), receiver), parent)
-		ctor := NewName(call.Pos(), geckoCtorName(parent))
+		lhs := geckoSelectNode(call.Pos(), NewName(call.Pos(), receiver), embed)
+		ctor := geckoTypeExpr(call.Pos(), geckoParentCtor(qualifier, embed))
 		rhs := geckoUnaryNode(call.Pos(), Mul, geckoCallNode(call.Pos(), ctor, call.ArgList))
 		body.List[i] = geckoAssignNode(call.Pos(), lhs, rhs)
 	}
@@ -5888,23 +5935,41 @@ func (p *parser) geckoClassDecl() []Decl {
 	ctorName := geckoCtorName(typeName)
 	parent := ""
 	parentSource := ""
+	parentQual := ""
+	parentEmbed := ""
 	if p.tok == _Name && p.lit == "extends" {
 		p.next()
 		if p.tok == _Name {
 			parentName := p.name()
 			parentSource = parentName.Value
 			parent = geckoLowerFirst(parentName.Value)
+			parentEmbed = parent
 			if p.tok == _Dot {
+				// extends lib.Animal: an exported class of an
+				// imported package. The inheritance pass follows
+				// the package graph to prove it exists, is a class
+				// and is exported.
 				p.next()
 				member := ""
 				if p.tok == _Name {
 					member = p.name().Value
+				} else {
+					p.syntaxErrorAt(parentName.Pos(), "expected a class name after '.' in extends: use 'class "+name.Value+" extends "+parentSource+".Animal'")
 				}
-				p.syntaxErrorAt(parentName.Pos(), "class "+name.Value+
-					" cannot extend "+parentSource+"."+member+
-					" from another package: inheritance stays inside a package, so compose the value as a field or declare the base class in this package")
-				parent = ""
-				parentSource = ""
+				parentQual = parentSource
+				parentSource = parentSource + "." + member
+				parent = parentQual + "." + member
+				parentEmbed = member
+			} else if backing, ok := p.geckoNamedImports[parentSource]; ok {
+				// extends Animal with Animal a named import: the
+				// parent is that package's class, embedded under
+				// its generated package alias.
+				parts := strings.Split(backing, ".")
+				if len(parts) == 2 {
+					parentQual = parts[0]
+					parent = backing
+					parentEmbed = parts[1]
+				}
 			}
 		}
 	}
@@ -5921,12 +5986,18 @@ func (p *parser) geckoClassDecl() []Decl {
 	if p.geckoNameMap == nil {
 		p.geckoNameMap = make(map[string]string)
 	}
-	info := &geckoClassInfo{sourceName: name.Value, typeName: typeName, ctorName: ctorName, parent: parent, parentSource: parentSource, pos: pos}
+	info := &geckoClassInfo{
+		id: typeName, sourceName: name.Value, typeName: typeName, ctorName: ctorName,
+		embedName: typeName, parent: parent, parentSource: parentSource,
+		parentType: parent, parentEmbed: parentEmbed, parentQual: parentQual,
+		pos: pos, methodSources: make(map[*FuncDecl]string),
+		fieldSources: make(map[string]string),
+	}
 	p.geckoClasses[name.Value] = typeName
 	p.geckoClassInfo[name.Value] = info
 	p.geckoClassInfo[typeName] = info
 	p.geckoNameMap[name.Value] = typeName
-	if parent != "" {
+	if parent != "" && parentQual == "" {
 		// The parent may be declared later in this file or in another
 		// file of the package; its source spelling still lowers to the
 		// struct type name wherever it is written as a type.
@@ -5977,6 +6048,7 @@ func (p *parser) geckoClassDecl() []Decl {
 			typ := p.type_()
 			lower := geckoMemberName(member.Value)
 			fields = append(fields, geckoFieldExpr(memberPos, lower, typ))
+			info.fieldSources[lower] = member.Value
 			fieldTypes[member.Value] = geckoExprTypeName(typ)
 			if lower != member.Value {
 				p.geckoNameMap[member.Value] = lower
@@ -6018,7 +6090,9 @@ func (p *parser) geckoClassDecl() []Decl {
 		}
 		recvType := geckoUnaryNode(memberPos, Mul, NewName(memberPos, typeName))
 		recv := geckoFieldExpr(memberPos, "_geckoThis", recvType)
-		methods = append(methods, geckoFuncDeclNode(memberPos, methodName, ft, body, recv))
+		methodDecl := geckoFuncDeclNode(memberPos, methodName, ft, body, recv)
+		info.methodSources[methodDecl] = member.Value
+		methods = append(methods, methodDecl)
 	}
 	p.want(_Rbrace)
 	p.geckoReceiver, p.geckoParent, p.geckoInCtor = oldReceiver, oldParent, oldInCtor
@@ -6042,6 +6116,7 @@ func (p *parser) geckoClassDecl() []Decl {
 				typ = "any"
 			}
 			fields = append(fields, geckoFieldNode(assignment.pos, lower, typ))
+			info.fieldSources[lower] = assignment.field
 			fieldTypes[assignment.field] = typ
 		}
 	}
@@ -6056,6 +6131,7 @@ func (p *parser) geckoClassDecl() []Decl {
 				typ = "any"
 			}
 			fields = append(fields, geckoFieldNode(pos, lower, typ))
+			info.fieldSources[lower] = param
 			fieldTypes[param] = typ
 		}
 		if lower != param {
@@ -6084,12 +6160,12 @@ func (p *parser) geckoClassDecl() []Decl {
 	ctorBodyList = append(ctorBodyList, geckoDefineNode(pos, "_geckoThis", geckoUnaryNode(pos, And, geckoCompositeNode(pos, typeName, nil))))
 	hasSuper := false
 	if ctorBody != nil {
-		hasSuper = geckoRewriteSuper(ctorBody, "_geckoThis", parent)
+		hasSuper = geckoRewriteSuper(ctorBody, "_geckoThis", parentEmbed, parentQual)
 	}
 	if parent != "" && !hasSuper {
 		if info, ok := p.geckoClassInfo[parent]; ok && info.ctorParams == 0 {
-			lhs := geckoSelectNode(pos, NewName(pos, "_geckoThis"), parent)
-			rhs := geckoUnaryNode(pos, Mul, geckoCallNode(pos, NewName(pos, geckoCtorName(parent)), nil))
+			lhs := geckoSelectNode(pos, NewName(pos, "_geckoThis"), parentEmbed)
+			rhs := geckoUnaryNode(pos, Mul, geckoCallNode(pos, geckoTypeExpr(pos, geckoParentCtor(parentQual, parentEmbed)), nil))
 			ctorBodyList = append(ctorBodyList, geckoAssignNode(pos, lhs, rhs))
 		}
 	}
