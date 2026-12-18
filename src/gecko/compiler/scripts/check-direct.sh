@@ -424,6 +424,23 @@ func main() { println(1) }' \
 export class Animal { constructor(public kind: string) {} }
 export func make(): *Animal { return new Animal("cao") }'
 
+check_diagnostic "range-step-zero" \
+	'range(...) step cannot be zero' \
+	'package main
+func main() { for (i of range(0, 10, 0)) { println(i) } }'
+check_diagnostic "in-of-channel" \
+	'a channel receives with' \
+	'package main
+func main() { var ch = make(chan int, 1); ch <- 1; close(ch); for (v of ch) { println(v) } }'
+check_diagnostic "duplicate-class-cross-file" \
+	'"A" is already declared in this package' \
+	'package main
+class A { constructor() {} }
+func main() { println(new A()) }' \
+	'other.gk' \
+	'package main
+class A { constructor() {} }'
+
 # Hostile shapes are rejected in bounded time with the correction,
 # never by hanging the frontend or the compiler: a long operator
 # chain, deep nesting and a selector chain.

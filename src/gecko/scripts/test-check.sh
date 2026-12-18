@@ -212,6 +212,32 @@ out="$(run_gecko "$proj" test -timeout 200ms 2>&1)"
 code=$?
 check "timeout fails the case" 1 "$code" "timeout after 200ms" "$out"
 
+# 6b. describe at the top level teaches the Test<Name> wrapper
+#     instead of only reporting that no test functions exist.
+proj="$tmp/toplevel"
+new_project "$proj"
+cat >"$proj/main.gk" <<'EOF'
+package main
+
+func main() {
+	println("fixture")
+}
+EOF
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import { describe, it, expect } from "gecko/test"
+
+describe("math", () => {
+	it("adds", () => {
+		expect(1 + 1).toBe(2)
+	})
+})
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "top-level describe teaches wrapper" 1 "$code" "wrap them in func TestSomething" "$out"
+
 # 7. No test files is an honest failure.
 proj="$tmp/empty"
 new_project "$proj"
