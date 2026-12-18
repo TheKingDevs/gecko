@@ -806,6 +806,7 @@ expect_parity template-first.gk
 expect_parity print.gk
 expect_parity error-throw.gk
 expect_parity template-spec.gk
+expect_parity default-colon.gk
 
 expect_pending untyped-param.gk 'untyped parameter is not yet supported by this compiler frontend'
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
@@ -833,7 +834,6 @@ expect_invalid print-error-context.gk 'does not build an error'
 expect_invalid throw-print.gk 'throw print(...) is not supported'
 expect_invalid error-no-message.gk 'error(...) requires a message'
 expect_invalid error-cause-type.gk 'cause must be an error'
-expect_invalid default-colon.gk "'default:' is not Gecko syntax"
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2
