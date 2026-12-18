@@ -56,3 +56,20 @@ substring and `-timeout` bounds each test function. Failures report the
 expected and actual values with the original file and line, and the
 exit code is non-zero on any failure, throw, timeout or empty match.
 Test files no longer enter normal builds. See `doc/gecko-testing.md`.
+
+`gecko env` prints where Gecko is installed, the Gecko version and the
+`GK*` variables in effect. Built-in package registry defaults print as
+`(default)`; the registry endpoint and toolchain internals are not part
+of the output.
+
+The lockfile is now version 2: it records `manifestSum` and package
+paths relative to the project, so `gecko-lock.json` travels between
+machines. Version 1 lockfiles are read and migrated on the next save;
+a lockfile from a newer Gecko is refused with the regeneration path
+named. `gpm` now validates `gecko.json` exactly like `gecko` does,
+including unknown fields and `main`/`outDir` confinement.
+
+`gecko test -name` counts filtered cases in one unit: a test function
+whose cases were all filtered no longer counts itself on top of its
+cases, so a filter matching nothing reports the real case total and
+still exits non-zero.

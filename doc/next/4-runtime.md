@@ -12,3 +12,8 @@ debug opt-in that shows every frame. A compiler crash is reported the
 same way: one `internal compiler error:` line preserving the crash
 message with generated names scrubbed, never a goroutine stack or
 toolchain paths.
+
+### Version {#version}
+
+`runtime.Version()` returns the Gecko release version, for example
+`gecko1.0.0`, matching what `gecko version` reports.
