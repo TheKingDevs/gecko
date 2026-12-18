@@ -424,6 +424,53 @@ func main() { println(1) }' \
 export class Animal { constructor(public kind: string) {} }
 export func make(): *Animal { return new Animal("cao") }'
 
+# Hostile shapes are rejected in bounded time with the correction,
+# never by hanging the frontend or the compiler: a long operator
+# chain, deep nesting and a selector chain.
+check_hostile() {
+	local name="$1"
+	local pattern="$2"
+	local generator="$3"
+	printf '=== hostile/%s\n' "$name"
+	local project
+	project="$(mktemp -d "${TMPDIR:-/tmp}/gecko-hostile.XXXXXX")"
+	cleanup_temps+=("$project")
+	python3 -c "$generator" > "$project/main.gk"
+	printf '{"name":"hostile","version":"1.0.0","main":"main.gk","type":"common","scripts":{}}' \
+		> "$project/gecko.json"
+	local start=$SECONDS
+	local output
+	if output="$(cd "$project" && timeout 15 "$root/bin/gecko" build 2>&1)"; then
+		printf 'hostile case %s compiled successfully\n' "$name" >&2
+		fail=1
+		return
+	fi
+	if (( SECONDS - start >= 15 )); then
+		printf 'hostile case %s was not rejected in bounded time\n' "$name" >&2
+		fail=1
+	fi
+	if ! grep -Fq "$pattern" <<<"$output"; then
+		printf 'hostile case %s was not rejected with %s:\n%s\n' \
+			"$name" "'$pattern'" "$output" >&2
+		fail=1
+	fi
+}
+check_hostile "operator-chain" \
+	'expression chain is too long' \
+	'print("package main\nfunc main() { println(" + "+".join(["1"]*20000) + ") }")'
+check_hostile "deep-nesting" \
+	'expression is nested too deeply' \
+	'print("package main\nfunc main() { var x = " + "["*5000 + "1" + "]"*5000 + "; println(x) }")'
+check_hostile "deep-object" \
+	'expression is nested too deeply' \
+	'print("package main\nfunc main() { var x = " + "{a: "*2000 + "1" + "}"*2000 + "; println(x) }")'
+check_hostile "unary-chain" \
+	'expression chain is too long' \
+	'print("package main\nfunc main() { println(" + "-"*5000 + "1) }")'
+check_hostile "selector-chain" \
+	'expression chain is too long' \
+	'print("package main\nclass A { constructor(public next: *A) {} }\nfunc main() { var a = new A(null); println(a" + ".next"*5000 + ") }")'
+
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
 	project="$(dirname "$config")"

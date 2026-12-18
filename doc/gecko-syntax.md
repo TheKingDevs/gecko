@@ -383,6 +383,12 @@ Duplicate binding names are rejected with a compile error. Invalid forms,
 such as an empty name list or a missing `from "module"` clause, are
 diagnosed with file, line and column.
 
+One file is also bounded so a hostile or generated source cannot hang
+the compiler: nesting is limited to 200 levels and one operator or
+selector chain to 256 operators. Past a limit the diagnostic names
+the correction — split the expression into named steps. Flat lists
+and generated tables stay unbounded.
+
 ### Project-local imports
 
 When `gecko.json` sets `source.root`, that directory becomes the generated

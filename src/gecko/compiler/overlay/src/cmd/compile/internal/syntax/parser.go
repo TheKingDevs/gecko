@@ -6,6 +6,7 @@
 package syntax
 
 import (
+	"bytes"
 	"fmt"
 	"go/build/constraint"
 	"io"
@@ -76,6 +77,15 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.errh = errh
 	p.mode = mode
 	p.pragh = pragh
+	if p.gecko {
+		// Bound hostile shapes before the recursive parser sees
+		// them, for sources that bypass the frontend. The scan is
+		// linear and reports the same limits the frontend does.
+		if data, err := io.ReadAll(r); err == nil {
+			p.geckoCheckComplexity(data)
+			r = bytes.NewReader(data)
+		}
+	}
 	p.scanner.init(
 		r,
 		/**

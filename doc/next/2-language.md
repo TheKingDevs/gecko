@@ -109,6 +109,11 @@ Imports without `from` (`import "path"`, `import alias "path"`) and grouped
 `import ( ... )` blocks are rejected with a file, line and column diagnostic.
 Use one ES-style import per module instead.
 
+Hostile source shapes are bounded in linear time instead of hanging the
+compiler: nesting over 200 levels or an operator or selector chain
+over 256 operators is rejected with the correction in the diagnostic.
+Flat lists and generated tables stay unbounded.
+
 A semicolon is now an optional statement terminator. Newlines still separate
 statements, but `var total = 0;`, `println(total);` and
 `if (ok) { println("yes") };` are accepted as well. Empty semicolons are

@@ -606,6 +606,153 @@ func geckoTitle(name string) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
+/**
+ * geckoCheckComplexity bounds the shapes that make parsing and
+ * type checking quadratic or stack-bound: bracket nesting and
+ * one operator/selector chain. Flat lists and long statements
+ * stay unbounded: generated tables are legitimate code and
+ * parse in linear time.
+ * It mirrors the frontend limits for sources that reach the
+ * compiler directly, scanning once and skipping strings,
+ * comments and template text (interpolations are code and are
+ * scanned). A file past a limit gets one clear diagnostic
+ * instead of hanging the compiler.
+ */
+func (p *parser) geckoCheckComplexity(src []byte) {
+	depth := 0
+	chain := 0
+	line, col := uint(1), uint(1)
+	reported := false
+	report := func(msg string) {
+		if !reported {
+			reported = true
+			p.errorAt(p.posAt(line, col), msg)
+		}
+	}
+	// Template literal state: inside backticks, ${ re-enters code
+	// and its closing brace returns to template text.
+	var templateDepths []int
+	inTemplate := false
+	i := 0
+	advance := func(n int) {
+		for ; n > 0 && i < len(src); n-- {
+			if src[i] == '\n' {
+				line++
+				col = 1
+			} else {
+				col++
+			}
+			i++
+		}
+	}
+	for i < len(src) && !reported {
+		c := src[i]
+		if inTemplate {
+			switch {
+			case c == '\\':
+				advance(2)
+			case c == '`':
+				inTemplate = false
+				advance(1)
+			case c == '$' && i+1 < len(src) && src[i+1] == '{':
+				templateDepths = append(templateDepths, depth)
+				inTemplate = false
+				depth++
+				advance(2)
+			default:
+				advance(1)
+			}
+			continue
+		}
+		switch {
+		case c == '/' && i+1 < len(src) && src[i+1] == '/':
+			for i < len(src) && src[i] != '\n' {
+				advance(1)
+			}
+		case c == '/' && i+1 < len(src) && src[i+1] == '*':
+			advance(2)
+			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				advance(1)
+			}
+			advance(2)
+		case c == '"' || c == '\'':
+			quote := c
+			advance(1)
+			for i < len(src) && src[i] != quote && src[i] != '\n' {
+				if src[i] == '\\' {
+					advance(1)
+				}
+				advance(1)
+			}
+			advance(1)
+		case c == '`':
+			inTemplate = true
+			advance(1)
+		case c == '\n':
+			advance(1)
+		case c == ' ' || c == '\t' || c == '\r':
+			advance(1)
+		default:
+			switch c {
+			case '(', '[', '{':
+				depth++
+				if depth > 200 {
+					report("expression is nested too deeply: split it into named values (nesting is limited to 200 levels)")
+				}
+				advance(1)
+			case ')', ']', '}':
+				if c == '}' && len(templateDepths) > 0 && depth == templateDepths[len(templateDepths)-1]+1 {
+					templateDepths = templateDepths[:len(templateDepths)-1]
+					inTemplate = true
+				}
+				if depth > 0 {
+					depth--
+				}
+				advance(1)
+			case ',':
+				chain = 0
+				advance(1)
+			case ';':
+				chain = 0
+				advance(1)
+			case '+', '-', '*', '/', '%', '<', '>', '&', '|', '^', '.', '?':
+				// Assignment and comparison spellings that end a
+				// chain rather than extend it.
+				if i+1 < len(src) && src[i+1] == '=' && c != '<' && c != '>' {
+					chain = 0
+					advance(2)
+					continue
+				}
+				chain++
+				if chain > 256 {
+					report("expression chain is too long: split it into named steps (one chain is limited to 256 operators)")
+				}
+				advance(1)
+				// Two-character operators count once.
+				if i < len(src) && (src[i] == '=' || src[i] == '&' || src[i] == '|' || src[i] == '<' || src[i] == '>') {
+					advance(1)
+				}
+			case '=', ':':
+				chain = 0
+				advance(1)
+			default:
+				// One identifier, number or other token.
+				for i < len(src) {
+					d := src[i]
+					if d == '_' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
+						advance(1)
+					} else {
+						break
+					}
+				}
+				if i < len(src) && src[i] == c {
+					advance(1)
+				}
+			}
+		}
+	}
+}
+
 // geckoImportDecls parses one Gecko ES-style import statement. A combined
 // import emits both a default binding and an alias import for named bindings.
 func (p *parser) geckoImportDecls(list []Decl) []Decl {

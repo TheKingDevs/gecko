@@ -2859,6 +2859,62 @@ func ParseForPackage(src: []byte, file: string, typed: bool): (_gkret0: *File, _
 	return gkParseMode(src, file, typed, false)
 }
 
+
+/**
+ * gkValidateComplexity bounds the shapes that make parsing and
+ * type checking quadratic or stack-bound: bracket nesting and
+ * one operator/selector chain. Flat lists and long statements
+ * stay unbounded: generated tables are legitimate backend code
+ * and parse in linear time. The limits sit far above
+ * hand-written code in this repository (deepest nesting
+ * measured: 15), and a file past one is rejected in linear
+ * time with the correction, instead of hanging the frontend or
+ * the compiler. The compiler enforces the same limits for
+ * sources that bypass the frontend.
+ */
+func gkValidateComplexity(src: []byte, file: string, tokens: []GkToken): error {
+	var depth: int = 0
+	var chain: int = 0
+	var tok: GkToken
+	for (_, tok = range tokens) {
+		if (tok.kind == gkTokenComment || tok.kind == gkTokenEOF) {
+			continue
+		}
+		if (tok.kind == gkTokenNewline) {
+			continue
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{":
+			depth++
+			if (depth > 200) {
+				return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+					`expression is nested too deeply: split it into named values (nesting is limited to 200 levels)`)
+			}
+		case ")", "]", "}":
+			if (depth > 0) {
+				depth--
+			}
+		case ",":
+			chain = 0
+		case ";":
+			chain = 0
+		case "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=",
+			"&&", "||", "&", "|", "^", "<<", ">>", ".", "?.", "??":
+			chain++
+			if (chain > 256) {
+				return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+					`expression chain is too long: split it into named steps (one chain is limited to 256 operators)`)
+			}
+		case "=", ":=", "+=", "-=", "*=", "/=", "%=", ":", "?":
+			chain = 0
+		}
+	}
+	return null
+}
+
 func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool): (_gkret0: *File, _gkret1: error) {
 	var lexer: *GkLexer = gkNewLexer(src)
 	var tokens: []GkToken
@@ -2868,6 +2924,10 @@ func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool): (_
 		if (tok.kind == gkTokenEOF) {
 			break
 		}
+	}
+	var complexityErr: error = gkValidateComplexity(src, file, tokens)
+	if (complexityErr != null) {
+		return null, complexityErr
 	}
 	var p: *GkParser = &GkParser{sourceFile: file, src: src, tokens: tokens, typed: typed}
 	var parsed, err = p.parseFile()
