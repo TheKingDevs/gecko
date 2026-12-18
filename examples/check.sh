@@ -998,6 +998,39 @@ EOF
 	done
 }
 
+
+# A statement terminated by a block needs no semicolon before the next
+# statement on the same line: "} return x" after try/if/while/switch.
+check_block_return() {
+	local project="$tmpdir/block-return"
+	new_project "$project"
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+func f(): int {
+	try {
+		throw error("x")
+	} catch (e) {
+		println(e)
+	} return 7
+}
+
+func g(): int {
+	if (true) {
+		println("a")
+	} return 8
+}
+
+func main() {
+	println(f() + g())
+}
+EOF
+	local actual
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "block-return program failed: $actual"
+	[[ "$actual" == $'x\na\n15' ]] || die "block-return output mismatch: $actual"
+}
+
 # Paired examples live in typed/ (explicit types) and common/ (inference);
 # examples with mandatory type syntax stay at the root as common_*.gk.
 # Expected output is shared in expected/.
@@ -1100,5 +1133,6 @@ check_invalid missing-method 'main.gk:14:11 *A has no field or method "nope" (in
 check_invalid_manifest_type
 check_lsp
 check_panic_scrub
+check_block_return
 
 echo "examples: ok"

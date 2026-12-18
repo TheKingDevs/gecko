@@ -3484,7 +3484,14 @@ func (p *parser) stmtList() (list []Stmt) {
 			break
 		}
 		list = append(list, s)
-		// ";" is optional before "}"
+		// ";" is optional before "}", and in Gecko after a statement
+		// terminated by "}" (if/try/switch/... blocks), so
+		// "} return x" on one line needs no semicolon. Continuations
+		// of the block statement itself (else/catch/finally) were
+		// already consumed by its parser.
+		if p.gecko && p.tok != _Semi && p.prevTok == _Rbrace {
+			continue
+		}
 		if !p.got(_Semi) && p.tok != _Rbrace {
 			p.syntaxError("at end of statement")
 			p.advance(_Semi, _Rbrace, _Case, _Default)

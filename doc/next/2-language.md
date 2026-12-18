@@ -360,3 +360,10 @@ Compiler diagnostics are framed on the original source in the names as
 written, with the correction named, the same as frontend diagnostics:
 generated names, staged paths and backend vocabulary never reach the
 user, and secondary errors caused by the first are not repeated.
+
+### Block-terminated statements {#block-terminated-statements}
+
+A statement that ends with a block no longer needs a semicolon (or a
+newline) before the next statement: `} return x` after a `try`, `if`,
+`while` or `switch` block on the same line is valid Gecko. `gecko fmt`
+still puts the next statement on its own line.

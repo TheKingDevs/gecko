@@ -1231,6 +1231,25 @@ package main
 var x: = 3
 EOF
 
+cat > "$fixtures/block-return.gk" <<'EOF'
+package main
+
+func f(): int {
+	try {
+		throw error("x")
+	} catch (e) {
+		_ = e
+	} return 7
+}
+
+func g(): int {
+	if (true) {
+	} return 8
+}
+
+var total: int = f() + g()
+EOF
+
 fail=0
 checked=0
 parity_count=0
@@ -1349,6 +1368,7 @@ expect_parity try-rethrow.gk
 
 expect_parity export.gk
 expect_parity export-forms.gk
+expect_parity block-return.gk
 
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
 expect_pending export-class.gk 'class declarations are not yet supported by this compiler frontend'

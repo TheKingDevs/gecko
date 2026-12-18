@@ -42,6 +42,7 @@ type scanner struct {
 	line, col uint
 	blank     bool // line is blank up to col
 	tok       token
+	prevTok   token // token before tok, for Gecko block-terminated statements
 	lit       string   // valid if tok is _Name, _Literal, _Semi ("semicolon", "newline", or "EOF"), or a keyword; may be malformed if bad is true
 	bad       bool     // valid if tok is _Literal, true if a syntax error occurred, lit may be malformed
 	kind      LitKind  // valid if tok is _Literal
@@ -92,6 +93,7 @@ func (s *scanner) setLit(kind LitKind, ok bool) {
 // flag, only comments containing a //line, /*line, or //go: directive
 // are reported, in the same way as regular comments.
 func (s *scanner) next() {
+	s.prevTok = s.tok
 	nlsemi := s.nlsemi
 	s.nlsemi = false
 
