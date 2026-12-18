@@ -13,7 +13,9 @@
 # null-safety lowering, then templates and print/error/throw, then
 # try/catch/finally with its control-flow frame, then bare loop
 # variable scope resolution and common-mode type inference for
-# untyped parameters and missing result lists.
+# untyped parameters and missing result lists, then classes and
+# inheritance with the package graph that carries a hierarchy
+# across files and packages.
 # This gate
 # builds a compile tool whose syntax package is the migrated one and
 # runs both compilers over the same programs:
@@ -71,6 +73,22 @@ done
 # so the gate measures the syntax package, not that residue.
 rm -f "$goroot/src/internal/pkgbits"/*.gk
 cp -a --no-preserve=ownership "$stock/src/internal/pkgbits"/*.go "$goroot/src/internal/pkgbits/"
+
+# The migrated compile is built by the distribution driver, so its
+# runtime reports the Gecko release version, while the driver passes
+# the bootstrap version it was built with and the compile tool
+# refuses the mismatch. The production compile is built by the
+# bootstrap and never sees this. Align the disposable copy's runtime
+# version with the bootstrap so the migrated compile can also serve
+# as the distribution's compile tool for the program proof below;
+# nothing outside the disposable copy changes.
+goversion="$(go version | awk '{print $3, $4, $5, $6, $7, $8, $9}')"
+sed -i "s|const geckoVersion = \"gecko1.0.0\"|const geckoVersion = \"$goversion\"|" \
+	"$goroot/src/runtime/extern.gk"
+grep -Fq "const geckoVersion = \"$goversion\"" "$goroot/src/runtime/extern.gk" || {
+	echo "check-migrated-frontend: could not align disposable runtime version" >&2
+	exit 1
+}
 
 echo "check-migrated-frontend: building compile with migrated syntax"
 (
@@ -1262,6 +1280,231 @@ enum Color {
 var current: Color = Color.Red
 EOF
 
+cat > "$fixtures/class-basic.gk" <<'EOF'
+package main
+
+class Person {
+	age: int
+
+	constructor(public name: string, age: int) {
+		this.age = age
+	}
+
+	greet(): string {
+		return `hello ${this.name}`
+	}
+
+	describe() {
+		try {
+			if (this.age < 0) {
+				throw "negative age"
+			}
+			return this.greet()
+		} catch (e) {
+			println(e)
+			return "unknown"
+		}
+	}
+}
+
+class Empty {
+	constructor(label) {
+		this.label = label
+	}
+}
+
+var p = new Person("Ana", 30)
+var label: string = p.name
+var greeting: string = p.greet()
+var described = p.describe()
+var e = new Empty("")
+
+func main() {
+	e.label = "livre"
+	println(label, greeting, described, e.label, p.age)
+}
+EOF
+cat > "$fixtures/class-inherit.gk" <<'EOF'
+package main
+
+class Animal {
+	constructor(public kind: string) {
+		println(this.speak())
+	}
+
+	speak(): string {
+		return this.kind + " faz som"
+	}
+
+	announce(): string {
+		return this.speak()
+	}
+}
+
+class Dog extends Animal {
+	constructor() {
+		super("cachorro")
+	}
+
+	speak(): string {
+		return super.speak() + " e late"
+	}
+}
+
+class Cat extends Animal {
+	constructor() {
+		super("gato")
+	}
+}
+
+func makeDog(): *Animal {
+	return new Dog()
+}
+
+func pick(dog: boolean) {
+	if (dog) {
+		return new Dog()
+	}
+	return new Cat()
+}
+
+func labelOf(animal: *Animal): string {
+	return animal.kind
+}
+
+var rex = new Dog()
+var asAnimal: *Animal = rex
+var animals: []*Animal = []*Animal{new Dog(), new Cat()}
+var byKind: map[string]*Animal = map[string]*Animal{"dog": new Dog()}
+var picked = pick(true)
+
+func main() {
+	animals = append(animals, new Cat())
+	var item: *Animal
+	for (item of animals) {
+		println(item.announce())
+	}
+	println(asAnimal.speak(), makeDog().speak(), byKind["dog"].speak(), picked.speak(), labelOf(new Dog()), labelOf(new Cat()))
+}
+EOF
+cat > "$fixtures/class-export.gk" <<'EOF'
+package main
+
+export class Animal {
+	constructor(public kind: string) {}
+
+	speak(): string {
+		return this.kind
+	}
+}
+
+export class Dog extends Animal {
+	constructor() {
+		super("cachorro")
+	}
+
+	speak(): string {
+		return "au"
+	}
+}
+
+class Cat extends Animal {
+	constructor() {
+		super("gato")
+	}
+}
+
+export { speak, kind }
+
+var rex: *Animal = new Dog()
+var tom = new Cat()
+
+func main() {
+	println(rex.speak(), tom.speak())
+}
+EOF
+cat > "$fixtures/class-unknown-parent.gk" <<'EOF'
+package main
+
+class Dog extends Wolf {
+}
+EOF
+cat > "$fixtures/class-shape-parent.gk" <<'EOF'
+package main
+
+interface Point {
+	X: int
+}
+
+class Dot extends Point {
+}
+EOF
+cat > "$fixtures/class-std-parent.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+class Text extends strings.Builder {
+}
+EOF
+cat > "$fixtures/class-downcast.gk" <<'EOF'
+package main
+
+class Animal {
+	speak() { return "som" }
+}
+
+class Dog extends Animal {
+	speak() { return "au" }
+}
+
+func main() {
+	var a: *Animal = new Dog()
+	var d: *Dog = a
+	println(d.speak())
+}
+EOF
+cat > "$fixtures/class-override-sig.gk" <<'EOF'
+package main
+
+class Animal {
+	speak(): string { return "som" }
+}
+
+class Dog extends Animal {
+	speak(volume: int): string { return "au" }
+}
+EOF
+cat > "$fixtures/class-field-redeclare.gk" <<'EOF'
+package main
+
+class Animal {
+	kind: string
+}
+
+class Dog extends Animal {
+	kind: string
+}
+EOF
+cat > "$fixtures/class-super-no-parent.gk" <<'EOF'
+package main
+
+class Animal {
+	constructor() {
+		super()
+	}
+}
+EOF
+cat > "$fixtures/class-ctor-return.gk" <<'EOF'
+package main
+
+class Animal {
+	constructor() {
+		return 42
+	}
+}
+EOF
+
 fail=0
 checked=0
 parity_count=0
@@ -1382,8 +1625,11 @@ expect_parity export.gk
 expect_parity export-forms.gk
 expect_parity block-return.gk
 
-expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
-expect_pending export-class.gk 'class declarations are not yet supported by this compiler frontend'
+expect_parity class.gk
+expect_parity export-class.gk
+expect_parity class-basic.gk
+expect_parity class-inherit.gk
+expect_parity class-export.gk
 
 expect_invalid while-noparens.gk 'while requires parentheses'
 expect_invalid while-empty.gk 'while requires a condition'
@@ -1414,6 +1660,250 @@ expect_invalid bare-loop-const.gk 'cannot assign to const "limit"'
 expect_invalid bare-loop-created-scope.gk 'undefined: i'
 expect_invalid export-empty.gk 'export list cannot be empty'
 expect_invalid enum.gk 'enum declarations are not yet supported'
+expect_invalid class-unknown-parent.gk 'is not declared in this package'
+expect_invalid class-shape-parent.gk 'is not declared in this package'
+expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'
+expect_invalid class-downcast.gk 'cannot use a (variable of type *animal) as *dog value'
+expect_invalid class-override-sig.gk 'overrides Animal.speak with an incompatible signature'
+expect_invalid class-field-redeclare.gk 'redeclares field kind inherited from Animal'
+expect_invalid class-super-no-parent.gk 'super(...) is only valid in a constructor of a class with extends'
+expect_invalid class-ctor-return.gk 'as *animal value in return statement'
+
+
+# Single-file fixtures cannot prove the package graph: a hierarchy
+# split across files, or extended from another package, only lowers
+# through the graph the driver hands the compiler. Install the
+# migrated compile as the disposable distribution's compile tool and
+# run real projects through it, comparing the exact output. The
+# programs avoid shorthand literals, which are a later slice.
+cp "$migrated_compile" "$goroot/pkg/tool/$host_triplet/compile"
+programs="$work/programs"
+mkdir -p "$programs/cross-file" "$programs/cross-package/lib" "$programs/cross-package/mid"
+cat > "$programs/cross-file/gecko.json" <<'EOF'
+{"name":"migrated-cross-file","version":"1.0.0","main":"main.gk","type":"common","scripts":{}}
+EOF
+cat > "$programs/cross-file/animal.gk" <<'EOF'
+package main
+
+class Animal {
+	constructor(public kind: string) {}
+
+	speak(): string {
+		return this.kind + " faz som"
+	}
+
+	describe(): string {
+		return this.speak() + "!"
+	}
+}
+
+func announce(animal: *Animal): string {
+	return animal.speak()
+}
+EOF
+cat > "$programs/cross-file/dog.gk" <<'EOF'
+package main
+
+class Dog extends Animal {
+	constructor() {
+		super("cachorro")
+		println(this.speak())
+	}
+
+	speak(): string {
+		return super.speak() + " e late"
+	}
+}
+
+class Cat extends Animal {
+	constructor() {
+		super("gato")
+	}
+}
+EOF
+cat > "$programs/cross-file/main.gk" <<'EOF'
+package main
+
+func makeDog(): *Animal {
+	return new Dog()
+}
+
+func main() {
+	var pets: []*Animal = []*Animal{new Dog(), new Cat()}
+	for (item of pets) {
+		println(item.describe())
+	}
+	println(announce(new Cat()))
+	println(makeDog().speak())
+	var rex: *Animal = new Dog()
+	println(rex.kind)
+}
+EOF
+cat > "$programs/cross-package/gecko.json" <<'EOF'
+{"name":"migrated-cross-package","version":"1.0.0","main":"main.gk","type":"common","scripts":{}}
+EOF
+cat > "$programs/cross-package/lib/animal.gk" <<'EOF'
+package lib
+
+export class Animal {
+	constructor(public kind: string) {}
+
+	speak(): string {
+		return this.kind + " faz som"
+	}
+
+	describe(): string {
+		return this.speak() + "!"
+	}
+}
+
+export { kind, speak, describe }
+
+export func announce(animal: *Animal): string {
+	return animal.speak()
+}
+EOF
+cat > "$programs/cross-package/mid/mammal.gk" <<'EOF'
+package mid
+
+import lib from "gecko.local/migrated-cross-package/lib"
+
+class Warm extends lib.Animal {
+	constructor(kind: string) {
+		super(kind)
+	}
+
+	speak(): string {
+		return this.kind + " quente"
+	}
+}
+
+export class Mammal extends Warm {
+	constructor(kind: string) {
+		super(kind)
+	}
+
+	nurse(): string {
+		return this.kind + " mama"
+	}
+}
+
+export { speak, nurse }
+EOF
+cat > "$programs/cross-package/main.gk" <<'EOF'
+package main
+
+import lib from "gecko.local/migrated-cross-package/lib"
+import mid from "gecko.local/migrated-cross-package/mid"
+import { Mammal } from "gecko.local/migrated-cross-package/mid"
+
+class Dog extends mid.Mammal {
+	constructor() {
+		super("cachorro")
+		println(this.speak())
+	}
+
+	speak(): string {
+		return super.speak() + " e late"
+	}
+}
+
+class Cat extends lib.Animal {
+	constructor() {
+		super("gato")
+	}
+
+	speak(): string {
+		return this.kind + " mia"
+	}
+}
+
+class Puppy extends Mammal {
+	constructor(public name: string) {
+		super("filhote")
+	}
+
+	speak(): string {
+		return this.name + " chora"
+	}
+}
+
+func main() {
+	var pets: []*lib.Animal = []*lib.Animal{new Dog(), new Cat(), new Puppy("bob")}
+	for (item of pets) {
+		println(item.describe())
+	}
+	println(lib.announce(new Cat()))
+	var mammal: *mid.Mammal = new Dog()
+	println(mammal.nurse())
+	var rex: *lib.Animal = new Dog()
+	println(rex.kind)
+}
+EOF
+
+expect_program() {
+	local name="$1" expected="$2"
+	local output
+	if ! output="$(cd "$programs/$name" && env HOME="$work/home" "$work/dist/bin/gecko" run . 2>&1)"; then
+		echo "check-migrated-frontend: program $name failed with the migrated frontend:" >&2
+		echo "$output" >&2
+		fail=1
+		return
+	fi
+	if [[ "$output" != "$expected" ]]; then
+		echo "check-migrated-frontend: program $name produced unexpected output:" >&2
+		diff <(printf '%s\n' "$expected") <(printf '%s\n' "$output") >&2 || true
+		fail=1
+		return
+	fi
+	echo "check-migrated-frontend: program $name ok"
+}
+
+expect_program cross-file 'cachorro faz som e late
+cachorro faz som e late!
+gato faz som!
+gato faz som
+cachorro faz som e late
+cachorro faz som e late
+cachorro faz som e late
+cachorro'
+expect_program cross-package 'cachorro quente e late
+cachorro quente e late!
+gato mia!
+bob chora!
+gato mia
+cachorro quente e late
+cachorro mama
+cachorro quente e late
+cachorro'
+
+# A parent the other package does not export is a clear diagnostic
+# through the same graph, never a silent lowering.
+cp -a --no-preserve=ownership "$programs/cross-package" "$programs/unexported-parent"
+cat >> "$programs/unexported-parent/lib/animal.gk" <<'EOF'
+
+class Hidden {
+	constructor() {}
+}
+EOF
+cat >> "$programs/unexported-parent/main.gk" <<'EOF'
+
+class Sneaky extends lib.Hidden {
+	constructor() {
+		super()
+	}
+}
+EOF
+if bad_out="$(cd "$programs/unexported-parent" && env HOME="$work/home" "$work/dist/bin/gecko" run . 2>&1)"; then
+	echo "check-migrated-frontend: program unexported-parent was accepted by the migrated frontend" >&2
+	fail=1
+elif ! grep -Fq 'Hidden is not exported by its package' <<<"$bad_out"; then
+	echo "check-migrated-frontend: program unexported-parent diagnostic mismatch:" >&2
+	echo "$bad_out" >&2
+	fail=1
+else
+	echo "check-migrated-frontend: program unexported-parent invalid ok"
+fi
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2

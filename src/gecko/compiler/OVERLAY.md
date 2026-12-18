@@ -29,12 +29,18 @@ named and combined, with renames), null-safety lowering (`?.`,
 `??`, `T?`, postfix `!` and the `?:` ternary), template literals
 (with format specs and dynamic width/precision) and the
 print/println/input/quote, `error(...)` and `throw` lowering, with
-the per-file runtime helpers they inject. The overlay remains the
-production frontend; `scripts/check-migrated-frontend.sh` builds a
-compile tool with the migrated syntax package and compares both
-frontends over the same programs, so a slice only counts as moved
-when its fixtures reach parity there. Constructs whose lowering has
-not moved yet (classes, export, untyped parameters, bare-name loop
-variables that production scopes to the loop, manifest import
-aliases, try/catch) are rejected by the migrated frontend instead of
+the per-file runtime helpers they inject, try/catch/finally,
+bare-name loop variable scoping, common-mode type inference for
+untyped parameters and missing result lists, `export` in all its
+spellings, and classes with inheritance (virtual dispatch, `super`,
+upcasts) plus the package graph that carries a hierarchy across
+files and packages. The overlay remains the production frontend;
+`scripts/check-migrated-frontend.sh` builds a compile tool with the
+migrated syntax package and compares both frontends over the same
+programs, including real cross-file and cross-package projects run
+through the migrated compile, so a slice only counts as moved when
+its fixtures reach parity there. Constructs whose lowering has not
+moved yet (arrow functions, shorthand array/map literals, runtime
+`const` bindings, the `range(...)` builtin call, manifest import
+alias resolution) are rejected by the migrated frontend instead of
 being silently compiled differently.
