@@ -177,6 +177,10 @@ check_invalid_frontend() {
 }
 
 direct_dir="$root/src/gecko/compiler/testdata/direct"
+# The compiler regressions also run through the frontend: the package
+# graph it computes is what classified an inferred error global as a
+# string cause when the global was declared after the function.
+check_valid_frontend "$direct_dir/compiler-regressions.gk" "$direct_dir/compiler-regressions.out"
 check_valid_frontend "$direct_dir/null-safety.gk" "$direct_dir/null-safety.out"
 check_valid_frontend "$direct_dir/null-flow.gk" "$direct_dir/null-flow.out"
 check_invalid_frontend "$invalid_dir/null-optional-access.gk" \

@@ -1533,12 +1533,53 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 			f.Body = p.funcBody()
 			p.geckoPopTryFrame()
 			p.geckoFinishTryFrame(frame, f.Body)
+			if (p.gecko && ftyp.ResultList == null) {
+				// A func literal infers its result from its return
+				// statements, exactly like an arrow: only an
+				// annotated void result (a non-null empty list)
+				// stays void.
+				var typ: string
+				for (_, typ = range geckoInferResults(f.Body, ftyp)) {
+					ftyp.ResultList = append(ftyp.ResultList, geckoFieldNode(pos, "", typ))
+				}
+			}
 			p.xnest--
 			return f
 		}
 		return ftyp
 	}
-	case _Lbrack, _Chan, _Map, _Struct, _Interface: {
+	case _Map: {
+		if (!p.gecko) {
+			return p.type_()
+		}
+		// Gecko lets "map" be an ordinary identifier (func map(xs) {...}).
+		// It is a map type only when a key type bracket follows.
+		var pos = p.pos()
+		p.next()
+		if (p.scanner.tok != _Lbrack) {
+			return NewName(pos, "map")
+		}
+		p.next()
+		var t = new(MapType)
+		t.expr.node.pos = pos
+		t.Key = p.type_()
+		p.want(_Rbrack)
+		t.Value = p.type_()
+		return t
+	}
+	case _Type: {
+		if (!p.gecko) {
+			var x = p.badExpr()
+			p.syntaxError("expected expression")
+			p.advance(_Rparen, _Rbrack, _Rbrace)
+			return x
+		}
+		// Gecko lets "type" be an ordinary identifier (var type = ...).
+		var pos = p.pos()
+		p.next()
+		return NewName(pos, "type")
+	}
+	case _Lbrack, _Chan, _Struct, _Interface: {
 		return p.type_()
 	}
 	default {
@@ -1913,6 +1954,12 @@ func (p: *Parser) typeOrNil(): Expr {
 	var typ = p.typeOrNilBase()
 	if (typ != null && p.gecko && p.scanner.tok == _Operator && p.scanner.op == GeckoQuestion) {
 		var pos = p.pos()
+		// A nullable type ends the declaration like the type itself
+		// does, so the newline after "int?" inserts a semicolon:
+		// without it "var x: int?" would swallow the next statement.
+		// The ternary "?" never reaches here, so its line breaks
+		// keep working.
+		p.scanner.nlsemi = true
 		p.next() // Gecko: "User?" is *User
 		return newIndirect(pos, typ)
 	}
@@ -2503,7 +2550,33 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 	}
 	var f = new(Field)
 	f.node.pos = pos
-	if (p.scanner.tok == _Name || name != null) {
+	if (p.gecko && name == null && p.scanner.tok == _Map) {
+		// "map" is both a parameter name ("map: int") and the map
+		// type constructor: "map[K]V" in an unnamed result or
+		// parameter list is the type, never a name with type
+		// arguments. The bracket decides, so consume "map" and
+		// look at what follows it.
+		p.next()
+		if (p.scanner.tok == _Lbrack) {
+			var t = new(MapType)
+			t.expr.node.pos = pos
+			p.next()
+			t.Key = p.type_()
+			p.want(_Rbrack)
+			t.Value = p.type_()
+			f.Type = t
+			if (p.scanner.tok == _Operator && p.scanner.op == GeckoQuestion) {
+				// Gecko: "map[K]V?" is *map[K]V, as in typeOrNil.
+				var qpos = p.pos()
+				p.scanner.nlsemi = true
+				p.next()
+				f.Type = newIndirect(qpos, t)
+			}
+			return f
+		}
+		name = NewName(pos, "map")
+	}
+	if (p.scanner.tok == _Name || name != null || (p.gecko && p.scanner.tok == _Type)) {
 		// name
 		if (name == null) {
 			name = p.name()
@@ -4626,13 +4699,19 @@ func geckoFuncScopes(parents: []Node): map[Node]boolean {
 
 /**
  * lookupType returns the declared type of name visible at the call, or
- * "" when it cannot be read from this file's declarations.
+ * "" when it cannot be read from this file's declarations. The second
+ * result reports whether a visible declaration exists in this file at
+ * all, even when its type is unreadable. A package-level declaration
+ * is visible wherever it sits in the file, before or after the
+ * function that uses it; a local one only after its declaration.
  */
-func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos): string {
+func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos): (string, boolean) {
 	// Every enclosing function is a visible scope: a closure body can
 	// assign to the outer function's named results and locals.
 	var scopes = geckoFuncScopes(parents)
 	var best = ""
+	var found = false
+	var bestLocal = false
 	var bestLine = -1
 	var bestCol = -1
 	{
@@ -4646,24 +4725,31 @@ func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos)
 			}
 			var line = int(decl.pos.Line())
 			var col = int(decl.pos.Col())
-			if (line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col()))) {
+			if (decl.scope != null &&
+				(line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col())))) {
 				continue
 			}
 			/**
-			 * A declaration in the enclosing function shadows the package
-			 * one, and a nearer declaration shadows an earlier one.
+			 * A declaration in the enclosing function shadows the
+			 * package one wherever the package declaration sits,
+			 * and a nearer local declaration shadows an earlier one.
 			 */
-			if (decl.scope != null && bestLine >= 0 && line < bestLine) {
+			var local = decl.scope != null
+			if (found && bestLocal && !local) {
 				continue
 			}
-			if (line > bestLine || (line == bestLine && col >= bestCol)) {
-				best = decl.typ
-				bestLine = line
-				bestCol = col
+			if (found && local == bestLocal &&
+				(line < bestLine || (line == bestLine && col < bestCol))) {
+				continue
 			}
+			best = decl.typ
+			found = true
+			bestLocal = local
+			bestLine = line
+			bestCol = col
 		}
 	}
-	return best
+	return best, found
 }
 
 func (v: *GeckoPrintVisitor) declared(name: string, pos: Pos): boolean {
@@ -4932,6 +5018,11 @@ func geckoLiteralType(x: Expr): string {
 			var id, isName = call.Fun.(*Name)
 			if (isName && (id.Value == "quote" || id.Value == "input")) {
 				return "string"
+			}
+			if (isName && id.Value == "error") {
+				// var errBase = error("base") declares an error, so
+				// a later error("wrap", errBase) reads it as a cause.
+				return "error"
 			}
 		}
 	}
@@ -6039,6 +6130,117 @@ func geckoExprType(x: Expr, env: map[string]string, ctx: *GeckoCommonCtx): strin
 	return ""
 }
 
+/**
+ * GeckoReturnCollector gathers the return types of one function
+ * literal body, one entry per return statement and one type per
+ * result position, without descending into nested literals.
+ */
+interface GeckoReturnCollector {
+	env: map[string]string
+	multi: [][]string
+}
+
+func (v: *GeckoReturnCollector) Visit(n: Node): Visitor {
+	if (n == null) {
+		return null
+	}
+	var _, isFuncLit = n.(*FuncLit)
+	if (isFuncLit) {
+		return null
+	}
+	var ret, isReturn = n.(*ReturnStmt)
+	if (isReturn && ret.Results != null) {
+		var list, isList = ret.Results.(*ListExpr)
+		if (isList) {
+			var types: []string
+			var elem: Expr
+			for (_, elem = range list.ElemList) {
+				types = append(types, geckoResultTypeName(geckoExprType(elem, v.env, null)))
+			}
+			v.multi = append(v.multi, types)
+		} else {
+			v.multi = append(v.multi, []string{geckoResultTypeName(geckoExprType(ret.Results, v.env, null))})
+		}
+	}
+	return v
+}
+
+// geckoResultTypeName settles one inferred result type: an unreadable
+// or untyped type is any, never a guessed concrete type.
+func geckoResultTypeName(typ: string): string {
+	if (typ == "" || strings.Contains(typ, geckoUntypedParam) ||
+		strings.Contains(typ, geckoInferredElem)) {
+		return "any"
+	}
+	return typ
+}
+
+/**
+ * geckoInferResults infers every result position of a function
+ * literal whose result list was omitted, the way an arrow infers its
+ * result in production: each return contributes one type per
+ * position, positions that disagree widen to any (a null return
+ * keeps a nullable concrete type), and a body with no value return
+ * infers nothing. Returns of differing arity keep the first arity;
+ * the type checker reports the mismatch. Class pointer types do not
+ * join here, as everywhere in this frontend yet.
+ */
+func geckoInferResults(body: *BlockStmt, ft: *FuncType): []string {
+	if (body == null || ft == null) {
+		return null
+	}
+	var env = make(map[string]string)
+	var field: *Field
+	for (_, field = range ft.ParamList) {
+		if (field != null && field.Name != null) {
+			env[field.Name.Value] = geckoTypeString(field.Type)
+		}
+	}
+	var v = new(GeckoReturnCollector)
+	v.env = env
+	Walk(body, v)
+	if (len(v.multi) == 0) {
+		return null
+	}
+	var out: []string
+	var typ: string
+	for (_, typ = range v.multi[0]) {
+		out = append(out, typ)
+	}
+	var types: []string
+	for (_, types = range v.multi[1:]) {
+		if (len(types) != len(out)) {
+			continue
+		}
+		var i: int
+		for (i = 0; i < len(types); i++) {
+			if (types[i] == out[i]) {
+				continue
+			}
+			if (types[i] == "null" && geckoNullableType(out[i])) {
+				continue
+			}
+			if (out[i] == "null" && geckoNullableType(types[i])) {
+				out[i] = types[i]
+				continue
+			}
+			out[i] = "any"
+		}
+	}
+	var i2: int
+	for (i2 = 0; i2 < len(out); i2++) {
+		if (out[i2] == "null") {
+			out[i2] = "any"
+		}
+	}
+	return out
+}
+
+func geckoNullableType(typ: string): boolean {
+	return strings.HasPrefix(typ, "*") || strings.HasPrefix(typ, "[]") ||
+		strings.HasPrefix(typ, "map[") || strings.HasPrefix(typ, "func(")
+}
+
 interface GeckoInferVisitor {
 	ctx: *GeckoCommonCtx
 	info: *GeckoCommonFunc
@@ -6605,7 +6807,7 @@ func (v: *GeckoPrintVisitor) geckoStaticType(x: Expr, parents: []Node, pos: Pos)
 	{
 		var name, ok = x.(*Name)
 		if (ok) {
-			var typ = v.lookupType(name.Value, parents, pos)
+			var typ, _ = v.lookupType(name.Value, parents, pos)
 			if (typ != "") {
 				return typ
 			}
@@ -6927,7 +7129,8 @@ func (v: *GeckoPrintVisitor) geckoStringish(expr: Expr, parents: []Node, pos: Po
 	{
 		var name, ok = expr.(*Name)
 		if (ok) {
-			return v.lookupType(name.Value, parents, pos) == "string"
+			var typ, _ = v.lookupType(name.Value, parents, pos)
+			return typ == "string"
 		}
 	}
 	{
@@ -6973,7 +7176,8 @@ func (v: *GeckoPrintVisitor) geckoLhsType(lhs: Expr, parents: []Node, pos: Pos):
 	{
 		var name, ok = lhs.(*Name)
 		if (ok) {
-			return v.lookupType(name.Value, parents, pos)
+			var typ, _ = v.lookupType(name.Value, parents, pos)
+			return typ
 		}
 	}
 	{
@@ -8968,6 +9172,13 @@ func (p: *Parser) argList(): (list: []Expr, hasDots: boolean) {
 // Common productions
 func (p: *Parser) name(): *Name {
 	// no tracing to avoid overly verbose output
+	if (p.gecko && (p.scanner.tok == _Map || p.scanner.tok == _Type)) {
+		// Gecko: "map" and "type" are usable names where a name is
+		// expected, as in a parameter called map.
+		var n = NewName(p.pos(), p.scanner.tok.String())
+		p.next()
+		return n
+	}
 	if (p.scanner.tok == _Name) {
 		var n = NewName(p.pos(), p.scanner.lit)
 		p.next()

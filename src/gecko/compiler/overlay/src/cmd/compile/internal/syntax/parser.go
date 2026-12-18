@@ -1476,6 +1476,15 @@ func (p *parser) operand(keep_parens bool) Expr {
 				inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil, p.geckoClassTypes())
 			}
 			p.geckoFinishTryFrame(frame, f.Body, inferred)
+			if p.gecko && ftyp.ResultList == nil {
+				// A func literal infers its result from its return
+				// statements, exactly like an arrow: only an
+				// annotated void result (a non-nil empty list)
+				// stays void.
+				for _, typ := range geckoInferResults(f.Body, frame.paramTypes, nil, nil, p.geckoClassTypes()) {
+					ftyp.ResultList = append(ftyp.ResultList, geckoFieldNode(pos, "", typ))
+				}
+			}
 
 			p.xnest--
 			return f
@@ -1914,6 +1923,12 @@ func (p *parser) typeOrNil() Expr {
 	typ := p.typeOrNilBase()
 	if typ != nil && p.gecko && p.tok == _Operator && p.op == GeckoQuestion {
 		pos := p.pos()
+		// A nullable type ends the declaration like the type itself
+		// does, so the newline after "int?" inserts a semicolon:
+		// without it "var x: int?" would swallow the next statement.
+		// The ternary "?" never reaches here, so its line breaks
+		// keep working.
+		p.nlsemi = true
 		p.next() // Gecko: "User?" is *User
 		return newIndirect(pos, typ)
 	}
@@ -2522,7 +2537,34 @@ func (p *parser) paramDeclOrNil(name *Name, follow token) *Field {
 	f := new(Field)
 	f.pos = pos
 
-	if p.tok == _Name || name != nil || (p.gecko && (p.tok == _Map || p.tok == _Type)) {
+	if p.gecko && name == nil && p.tok == _Map {
+		// "map" is both a parameter name ("map: int") and the map
+		// type constructor: "map[K]V" in an unnamed result or
+		// parameter list is the type, never a name with type
+		// arguments. The bracket decides, so consume "map" and
+		// look at what follows it.
+		p.next()
+		if p.tok == _Lbrack {
+			t := new(MapType)
+			t.pos = pos
+			p.next()
+			t.Key = p.type_()
+			p.want(_Rbrack)
+			t.Value = p.type_()
+			f.Type = t
+			if p.tok == _Operator && p.op == GeckoQuestion {
+				// Gecko: "map[K]V?" is *map[K]V, as in typeOrNil.
+				qpos := p.pos()
+				p.nlsemi = true
+				p.next()
+				f.Type = newIndirect(qpos, t)
+			}
+			return f
+		}
+		name = NewName(pos, "map")
+	}
+
+	if p.tok == _Name || name != nil || (p.gecko && p.tok == _Type) {
 		// name
 		if name == nil {
 			name = p.name()

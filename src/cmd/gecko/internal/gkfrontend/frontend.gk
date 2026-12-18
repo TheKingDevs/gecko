@@ -11675,6 +11675,11 @@ func gkGraphInferResult(body: *GkBlock, selfType: string, locals: map[string]str
 // gkGraphExprType classifies one plain expression, or "".
 func gkGraphExprType(tokens: []GkToken, selfType: string, locals: map[string]string): string {
 	var entry: []GkToken = gkGraphTrim(tokens)
+	// Parentheses do not change the type: (error("base")) is an error.
+	for (len(entry) >= 2 && gkIsPunctToken(entry[0], "(") &&
+		gkMatchDelimiter(entry, 0) == len(entry)-1) {
+		entry = gkGraphTrim(entry[1 : len(entry)-1])
+	}
 	if (len(entry) == 0) {
 		return ""
 	}
@@ -11721,12 +11726,40 @@ func gkGraphExprType(tokens: []GkToken, selfType: string, locals: map[string]str
 		gkIsPunctToken(entry[1], "(")) {
 		return "error"
 	}
-	// A concatenation with a string or template is a string.
-	var tok2: GkToken
-	for (tok2 of entry) {
-		if (tok2.kind == gkTokenString) {
-			return "string"
+	/**
+	 * A concatenation with a string or template is a string, but only
+	 * a top-level "+" concatenates: a string argument inside a call
+	 * (errors.New("base"), makeError("base")) says nothing about the
+	 * call's result, and classifying it as string made the compiler
+	 * reject that global as an error(...) cause.
+	 */
+	var depth: int = 0
+	var hasPlus: bool = false
+	var hasString: bool = false
+	var i: int
+	for (i = 0; i < len(entry); i++) {
+		var tok2: GkToken = entry[i]
+		if (tok2.kind == gkTokenPunct) {
+			switch (tok2.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				depth--
+			}
+			case "+": {
+				if (depth == 0) {
+					hasPlus = true
+				}
+			}
+			}
 		}
+		if (depth == 0 && tok2.kind == gkTokenString) {
+			hasString = true
+		}
+	}
+	if (hasPlus && hasString) {
+		return "string"
 	}
 	return ""
 }
@@ -12552,15 +12585,15 @@ func gkTranslateDiagMsg(diag: *GkDiag, ctx: DiagContext, all: []*GkDiag): string
 		}
 	}
 	/**
-	 * A func literal without a result type does not infer one from
-	 * its return statements the way an arrow does, so the compiler
-	 * reports the return and then restates the consequence at every
-	 * use of the literal. Teach the two spellings that work and drop
-	 * the restatements: one diagnostic, at the return.
+	 * A func literal infers its result from its return statements,
+	 * like an arrow, so a return the compiler still rejects there is
+	 * one whose arity disagrees with the other returns. Say that,
+	 * and drop the restatements at every use of the literal: one
+	 * diagnostic, at the return.
 	 */
 	if (strings.Contains(msg, "too many return values") &&
 		gkDiagInUntypedFuncLiteral(diag)) {
-		return "func literal returns a value but declares no result type: write 'func(): Type { ... }' with the result type, or use an arrow '(...) => { ... }', whose result is inferred"
+		return "func literal returns do not agree on one result: return the same number of values on every path, or declare the result type as 'func(): Type { ... }'"
 	}
 	if (strings.Contains(msg, "(no value) used as value") ||
 		strings.HasPrefix(msg, "cannot use func()")) {
@@ -12569,7 +12602,7 @@ func gkTranslateDiagMsg(diag: *GkDiag, ctx: DiagContext, all: []*GkDiag): string
 			// The primary may already carry its translated message,
 			// because translation rewrites each diagnostic in place.
 			if (other3 != diag && other3.file == diag.file &&
-				(strings.HasPrefix(other3.msg, "func literal returns a value") ||
+				(strings.HasPrefix(other3.msg, "func literal returns do not agree") ||
 					(strings.Contains(other3.msg, "too many return values") &&
 						gkDiagInUntypedFuncLiteral(other3)))) {
 				return ""

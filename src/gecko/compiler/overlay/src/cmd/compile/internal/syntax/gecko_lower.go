@@ -271,9 +271,16 @@ func (v *geckoPrintVisitor) Visit(n Node) Visitor {
 	return v
 }
 
-// lookupType returns the declared type of name visible at the call, or ""
-// when it cannot be read from this file's declarations.
-func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) string {
+/**
+ * lookupType returns the declared type of name visible at the call, or ""
+ * when it cannot be read from this file's declarations. The second result
+ * reports whether a visible declaration exists in this file at all, even
+ * when its type is unreadable: a same-file declaration shadows the package
+ * graph, whose inferred type must not override it. A package-level
+ * declaration is visible wherever it sits in the file, before or after the
+ * function or class that uses it; a local one only after its declaration.
+ */
+func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) (string, bool) {
 	// Every enclosing function is a visible scope: a closure body can
 	// assign to the outer function's named results and locals.
 	scopes := make(map[Node]bool)
@@ -284,6 +291,8 @@ func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) str
 		}
 	}
 	best := ""
+	found := false
+	bestLocal := false
 	bestLine, bestCol := -1, -1
 	for _, decl := range v.decls {
 		if decl.name != name {
@@ -293,19 +302,24 @@ func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) str
 			continue
 		}
 		line, col := int(decl.pos.Line()), int(decl.pos.Col())
-		if line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col())) {
+		if decl.scope != nil &&
+			(line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col()))) {
 			continue
 		}
-		// A declaration in the enclosing function shadows the package one,
-		// and a nearer declaration shadows an earlier one.
-		if decl.scope != nil && bestLine >= 0 && line < bestLine {
+		// A declaration in the enclosing function shadows the package
+		// one wherever the package declaration sits, and a nearer
+		// local declaration shadows an earlier one.
+		local := decl.scope != nil
+		if found && bestLocal && !local {
 			continue
 		}
-		if line > bestLine || (line == bestLine && col >= bestCol) {
-			best, bestLine, bestCol = decl.typ, line, col
+		if found && local == bestLocal &&
+			(line < bestLine || (line == bestLine && col < bestCol)) {
+			continue
 		}
+		best, found, bestLocal, bestLine, bestCol = decl.typ, true, local, line, col
 	}
-	return best
+	return best, found
 }
 
 func (v *geckoPrintVisitor) declared(name string, parents []Node, pos Pos) bool {
@@ -387,6 +401,11 @@ func geckoLiteralType(x Expr) string {
 		if id, ok := x.Fun.(*Name); ok && (id.Value == "quote" || id.Value == "input") {
 			return "string"
 		}
+		if id, ok := x.Fun.(*Name); ok && id.Value == "error" {
+			// var errBase = error("base") declares an error, so a
+			// later error("wrap", errBase) reads it as a cause.
+			return "error"
+		}
 	case *ParenExpr:
 		return geckoLiteralType(x.X)
 	case *Operation:
@@ -408,8 +427,14 @@ func (v *geckoPrintVisitor) geckoStaticType(x Expr, parents []Node, pos Pos) str
 	switch x := x.(type) {
 	case *BasicLit, *Name:
 		if name, ok := x.(*Name); ok {
-			if typ := v.lookupType(name.Value, parents, pos); typ != "" {
-				return typ
+			if typ, found := v.lookupType(name.Value, parents, pos); found {
+				// A same-file declaration decides, even when its
+				// type is unreadable: the graph's inference for
+				// the same global must not override it.
+				if typ != "" {
+					return typ
+				}
+				return geckoLiteralType(x)
 			}
 			if v.p != nil && v.p.geckoGraph != nil {
 				if typ := v.p.geckoGraphGlobalType(name.Value); typ != "" {
@@ -3134,7 +3159,8 @@ func (v *geckoPrintVisitor) geckoStringish(expr Expr, parents []Node, pos Pos) b
 	case *BasicLit:
 		return x.Kind == StringLit
 	case *Name:
-		return v.lookupType(x.Value, parents, pos) == "string"
+		typ, _ := v.lookupType(x.Value, parents, pos)
+		return typ == "string"
 	case *ParenExpr:
 		return v.geckoStringish(x.X, parents, pos)
 	case *Operation:
@@ -3160,7 +3186,8 @@ func (v *geckoPrintVisitor) geckoStringish(expr Expr, parents []Node, pos Pos) b
 func (v *geckoPrintVisitor) geckoLhsType(lhs Expr, parents []Node, pos Pos) string {
 	switch x := lhs.(type) {
 	case *Name:
-		return v.lookupType(x.Value, parents, pos)
+		typ, _ := v.lookupType(x.Value, parents, pos)
+		return typ
 	case *SelectorExpr:
 		return v.fieldTypes[x.Sel.Value]
 	case *IndexExpr:
@@ -3978,8 +4005,10 @@ func (p *parser) geckoArrowLit(pos Pos, parts []Expr, fields []*Field, results [
 		p.geckoPopTryFrame()
 		inferred := geckoInferResult(body, paramTypes, nil, nil, p.geckoClassTypes())
 		p.geckoFinishTryFrame(frame, body, inferred)
-		if results == nil && ft.ResultList == nil && inferred != "" {
-			ft.ResultList = []*Field{geckoFieldNode(pos, "", inferred)}
+		if results == nil && ft.ResultList == nil {
+			for _, typ := range geckoInferResults(body, paramTypes, nil, nil, p.geckoClassTypes()) {
+				ft.ResultList = append(ft.ResultList, geckoFieldNode(pos, "", typ))
+			}
 		}
 	} else {
 		x := p.expr()
@@ -6064,6 +6093,7 @@ type geckoReturnCollector struct {
 	results map[string]string
 	classes *geckoClassTypes
 	types   []string
+	multi   [][]string
 }
 
 func geckoExprResultType(x Expr, params, fields, results map[string]string, classes *geckoClassTypes) string {
@@ -6136,6 +6166,15 @@ func (v *geckoReturnCollector) Visit(n Node) Visitor {
 	}
 	if ret, ok := n.(*ReturnStmt); ok && ret.Results != nil {
 		v.types = append(v.types, geckoExprResultType(ret.Results, v.params, v.fields, v.results, v.classes))
+		if list, ok := ret.Results.(*ListExpr); ok {
+			types := make([]string, 0, len(list.ElemList))
+			for _, elem := range list.ElemList {
+				types = append(types, geckoExprResultType(elem, v.params, v.fields, v.results, v.classes))
+			}
+			v.multi = append(v.multi, types)
+		} else {
+			v.multi = append(v.multi, []string{geckoExprResultType(ret.Results, v.params, v.fields, v.results, v.classes)})
+		}
 	}
 	return v
 }
@@ -6161,6 +6200,43 @@ func geckoInferResult(body *BlockStmt, params, fields, results map[string]string
 		return "any"
 	}
 	return result
+}
+
+/**
+ * geckoInferResults infers every result position of a body whose
+ * result list was omitted, the way an arrow infers its result: each
+ * return contributes one type per position, positions that disagree
+ * widen to any (or to the common class base), and a body with no
+ * value return infers nothing. Returns of differing arity keep the
+ * first arity; the type checker reports the mismatch.
+ */
+func geckoInferResults(body *BlockStmt, params, fields, results map[string]string, classes *geckoClassTypes) []string {
+	if body == nil {
+		return nil
+	}
+	v := &geckoReturnCollector{params: params, fields: fields, results: results, classes: classes}
+	Walk(body, v)
+	if len(v.multi) == 0 {
+		return nil
+	}
+	out := make([]string, len(v.multi[0]))
+	copy(out, v.multi[0])
+	for _, types := range v.multi[1:] {
+		if len(types) != len(out) {
+			continue
+		}
+		for i, typ := range types {
+			if typ == out[i] {
+				continue
+			}
+			if joined := classes.join(out[i], typ); joined != "" {
+				out[i] = joined
+				continue
+			}
+			out[i] = "any"
+		}
+	}
+	return out
 }
 
 func geckoFieldNames(list []*Field) map[string]string {

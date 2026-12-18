@@ -1040,6 +1040,76 @@ func main() {
 	total += i
 }
 EOF
+cat > "$fixtures/unnamed-map-result.gk" <<'EOF'
+package main
+
+func load(): (map[string]int, error) {
+	return map[string]int{"a": 1}, null
+}
+
+func take(map: int): int {
+	return map
+}
+
+var scores, loadErr = load()
+var taken: int = take(scores["a"])
+
+func main() {
+	println(taken, loadErr)
+}
+EOF
+cat > "$fixtures/nullable-var.gk" <<'EOF'
+package main
+
+var maybe: int?
+
+func main() {
+	var local: int?
+	println(maybe, local)
+	var three: int = 3
+	local = &three
+	println(local!)
+}
+EOF
+cat > "$fixtures/func-literal-result.gk" <<'EOF'
+package main
+
+func main() {
+	var f = func() { return 42 }
+	var pair = func() { return 7, "seven" }
+	var typed = func(n: int) { return n + 1 }
+	var n, label = pair()
+	println(f(), n, label, typed(1))
+}
+EOF
+cat > "$fixtures/error-cause-global.gk" <<'EOF'
+package main
+
+func wrap(): error {
+	return error("wrap", errBase)
+}
+
+var errBase = error("base")
+
+func main() {
+	println(wrap())
+}
+EOF
+cat > "$fixtures/try-rethrow.gk" <<'EOF'
+package main
+
+func main() {
+	try {
+		try {
+			throw "inner"
+		} catch (e) {
+			throw e
+		}
+	} catch (e) {
+		println(e)
+	}
+}
+EOF
 cat > "$fixtures/bare-loop-mixed.gk" <<'EOF'
 package main
 
@@ -1235,6 +1305,11 @@ expect_parity try-goto.gk
 expect_parity try-terminating.gk
 expect_parity untyped-param.gk
 expect_parity bare-loop-var.gk
+expect_parity unnamed-map-result.gk
+expect_parity nullable-var.gk
+expect_parity func-literal-result.gk
+expect_parity error-cause-global.gk
+expect_parity try-rethrow.gk
 
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
 expect_pending export.gk 'export declarations are not yet supported by this compiler frontend'

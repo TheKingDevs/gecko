@@ -65,7 +65,9 @@ try {
 
 Anonymous functions (`func () { ... }()`) and arrow literals are supported as
 values and callbacks. Arrow literals require a braced block; the parameter list
-may omit types, and a result annotation is written after it.
+may omit types, and a result annotation is written after it. A function
+literal without a result annotation infers its result from its return
+statements, like an arrow: `var f = func() { return 42 }` returns an `int`.
 
 ```gecko
 var double = (n: int): int => { return n * 2 }
