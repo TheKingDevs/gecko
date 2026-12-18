@@ -76,7 +76,8 @@ goroot="${resolved#* }"
 mkdir -p "$work_dir/cmd/gecko/internal" "$work_dir/cmd/internal" "$output_dir"
 cp -R "$project_root/src/cmd/gecko/gkmain" "$work_dir/cmd/gecko/gkmain"
 cp -R "$project_root/src/cmd/internal/gkhelp" "$work_dir/cmd/internal/gkhelp"
-for pkg in gkcli gkfrontend gktoolchain project sourcefs; do
+cp -R "$project_root/src/cmd/internal/gkmanifest" "$work_dir/cmd/internal/gkmanifest"
+for pkg in gkcli gkfrontend gktoolchain sourcefs; do
 	cp -R "$project_root/src/cmd/gecko/internal/$pkg" "$work_dir/cmd/gecko/internal/$pkg"
 done
 cp -R "$project_root/src/cmd/gpm" "$work_dir/cmd/gpm"

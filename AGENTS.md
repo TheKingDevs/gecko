@@ -31,7 +31,8 @@
   sources. The module proxy/checksum DB are the package source until Gecko
   has its own registry.
 - All custom Gecko project code lives under `src/`:
-  - CLI: `src/cmd/gecko/gkmain` + `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,project,sourcefs}`
+  - CLI: `src/cmd/gecko/gkmain` + `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,sourcefs}`
+  - Shared by CLI and gpm: `src/cmd/internal/{gkhelp,gkmanifest}` (help rendering; manifest and lockfile)
   - Package manager: `src/cmd/gpm`
   - Build/packaging scripts: `src/gecko/scripts`
   - Compiler source: `src/gecko/compiler/overlay/` (real files mirroring

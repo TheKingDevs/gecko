@@ -2,64 +2,65 @@
  * Use of this source code is governed by a BSD-style
  * license that can be found in the LICENSE file. */
 
-// Package domain owns the project manifest, lockfile and package entities and the pure rules that normalize and compare them.
+// Package domain owns the package entities and the pure rules that
+// normalize and compare them. The manifest and lockfile themselves
+// live in gkmanifest, shared with the compiler CLI.
 package domain
 
-import json from "encoding/json"
 import errors from "errors"
 import url from "net/url"
-import os from "os"
 import filepath from "path/filepath"
 import sort from "sort"
 import strings from "strings"
-
-// internalLockfile is deliberately private to Gecko projects.
-const internalLockfile = "gecko-lock.json"
+import gkmanifest from "gecko/cmd/internal/gkmanifest"
 
 /**
- * Config is the user-facing project manifest. Package storage settings
- * are intentionally absent: gpm owns them internally.
+ * The manifest and lockfile types live in gkmanifest, shared with
+ * the compiler CLI; these aliases keep the domain vocabulary.
  */
-interface Config {
-	Name: string `json:"name"`
-	Version: string `json:"version"`
-	Description: string `json:"description"`
-	Main: string `json:"main"`
-	Type: string `json:"type,omitempty"`
-	OutDir: string `json:"outDir,omitempty"`
-	Source: *SourceConfig `json:"source,omitempty"`
-	Alias: map[string][]string `json:"alias,omitempty"`
-	Scripts: map[string]string `json:"scripts"`
-	Dependencies: map[string]string `json:"dependencies,omitempty"`
-	DevDependencies: map[string]string `json:"devDependencies,omitempty"`
+type Config = gkmanifest.Config
+type SourceConfig = gkmanifest.SourceConfig
+type Dependency = gkmanifest.Dependency
+type Lock = gkmanifest.Lock
+
+// FindConfig locates and normalizes gecko.json (see gkmanifest).
+func FindConfig(start: string): (path: string, config: *Config, err: error) {
+	return gkmanifest.FindConfig(start)
 }
 
-interface SourceConfig {
-	Root: string `json:"root,omitempty"`
+// LockPathFor returns the lockfile path next to a manifest.
+func LockPathFor(configPath: string): string {
+	return gkmanifest.LockPathFor(configPath)
 }
 
-interface Dependency {
-	Version: string `json:"version"`
-	Sum: string `json:"sum"`
-	// ManifestSum is the checksum of the package manifest alone;
-	// Sum covers the whole package contents.
-	ManifestSum: string `json:"manifestSum,omitempty"`
-	// LegacyGoModSum is the lockfileVersion 1 spelling of
-	// ManifestSum. It is read for migration and never written.
-	LegacyGoModSum: string `json:"goModSum,omitempty"`
-	Source: string `json:"source,omitempty"`
-	Path: string `json:"path,omitempty"`
-	Description: string `json:"description,omitempty"`
-	Versions: []string `json:"versions,omitempty"`
-	Time: string `json:"time,omitempty"`
+// LoadLock reads the lockfile next to a manifest, migrating v1.
+func LoadLock(configPath: string, cfg: *Config): (lock: Lock, err: error) {
+	return gkmanifest.LoadLock(configPath, cfg)
 }
 
-interface Lock {
-	Name: string `json:"name"`
-	LockfileVersion: int `json:"lockfileVersion"`
-	GeneratedFrom: []string `json:"generatedFrom,omitempty"`
-	Dependencies: map[string]Dependency `json:"dependencies"`
-	DevDependencies: map[string]Dependency `json:"devDependencies,omitempty"`
+// NormalizeLock migrates a lock read from disk (see gkmanifest).
+func NormalizeLock(lock: *Lock, lockDir: string): error {
+	return gkmanifest.NormalizeLock(lock, lockDir)
+}
+
+// SaveLock writes a lockfile in the current portable format.
+func SaveLock(path: string, lock: Lock): error {
+	return gkmanifest.SaveLock(path, lock)
+}
+
+// EnsureLockMaps initializes the lock dependency maps when null.
+func EnsureLockMaps(lock: *Lock) {
+	gkmanifest.EnsureLockMaps(lock)
+}
+
+// Sanitize reduces a name to lowercase words joined by dashes.
+func Sanitize(value: string): string {
+	return gkmanifest.Sanitize(value)
+}
+
+// WriteJSON writes a manifest or lockfile atomically.
+func WriteJSON(path: string, value: any): error {
+	return gkmanifest.WriteJSON(path, value)
 }
 
 interface RegistryInfo {
@@ -118,322 +119,6 @@ interface Vulnerability {
 interface DesiredDependency {
 	Spec: string
 	Dev: boolean
-}
-
-/**
- * Applies the retroactive `"common"` default and rejects unsupported type
- * modes in the manifest, before any package command uses the configuration.
- * @param { *string } typ - gecko.json `type` field; mutated to the normalized value.
- * @param { string } path - gecko.json path (for error messages).
- */
-func NormalizeType(typ: *string, path: string): error {
-	switch (*typ) {
-	case "", "common": {
-		(*typ) = "common"
-		return null
-	}
-	case "typed": {
-		return null
-	}
-	default {
-		return error(`invalid type ${quote(*typ)} in ${path}: use "typed" or "common"`)
-	}
-	}
-}
-
-/**
- * Returns true when `rel` escapes the project directory: `..`, a `../`
- * prefix, a `..` component in any position or a `/..` suffix; path
- * normalized with `/` separators.
- * @param { string } rel - relative path to check.
- */
-func pathEscapes(rel: string): boolean {
-	rel = filepath.ToSlash(rel)
-	if (rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..")) {
-		return true
-	}
-	return false
-}
-
-/**
- * Normalizes `cfg.Source.Root` to an internal relative path and rejects
- * absolute roots or roots that escape the project; `null` accepted as a
- * no-op.
- * @param { *Config } cfg - manifest to normalize (mutated).
- * @param { string } path - gecko.json path (for error messages).
- */
-func NormalizeSource(cfg: *Config, path: string): error {
-	if (cfg.Source == null) {
-		return null
-	}
-	var root: string = strings.TrimSpace(cfg.Source.Root)
-	if (root == "") {
-		return error(`invalid source.root in ${path}: use a relative directory`)
-	}
-	if (filepath.IsAbs(root) || strings.HasPrefix(root, "/") || strings.Contains(root, ":")) {
-		return error(`invalid source.root ${quote(root)} in ${path}: use a relative directory`)
-	}
-	var cleaned: string = filepath.Clean(filepath.FromSlash(strings.ReplaceAll(root, "\\", "/")))
-	var base: string = filepath.Dir(path)
-	var rel: string
-	var err: error
-	rel, err = filepath.Rel(base, filepath.Join(base, cleaned))
-	if (err != null || pathEscapes(rel)) {
-		return error(`invalid source.root ${quote(root)} in ${path}: path escapes the project`)
-	}
-	cfg.Source.Root = filepath.ToSlash(cleaned)
-	return null
-}
-
-/**
- * Translates the `$root` token (and `$root/...`) of an alias target to
- * the project-relative path; other targets pass through unchanged.
- * @param { string } target - target declared in `gecko.json`.
- */
-func aliasTargetPath(target: string): string {
-	if (target == "$root") {
-		return "."
-	}
-	if (strings.HasPrefix(target, "$root/")) {
-		return strings.TrimPrefix(target, "$root/")
-	}
-	return target
-}
-
-/**
- * Normalizes the aliases in `cfg`: keys are trimmed and cannot be
- * empty/`.`/contain path separators/contain `..`; targets cannot be
- * absolute and cannot escape the project; duplicate aliases are rejected;
- * `$root` is expanded; the normalized map is written to `cfg.Alias`.
- * @param { *Config } cfg - manifest to normalize (mutated).
- * @param { string } path - gecko.json path (for error messages).
- */
-func NormalizeAlias(cfg: *Config, path: string): error {
-	if (cfg.Alias == null) {
-		return null
-	}
-	var normalized: map[string][]string = {}
-	var key: string
-	var targets: []string
-	for (key, targets = range cfg.Alias) {
-		var name: string = strings.TrimSpace(key)
-		if (name == "" || name == "." || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..")) {
-			return error(`invalid alias ${quote(key)} in ${path}: use a short key without path separators`)
-		}
-		if (len(targets) == 0) {
-			return error(`invalid alias ${quote(key)} in ${path}: provide at least one target`)
-		}
-		var duplicate: boolean
-		if (_, duplicate = normalized[name]; duplicate) {
-			return error(`duplicate alias ${quote(key)} in ${path}: equivalent keys are not allowed`)
-		}
-		var values: []string = []
-		var target: string
-		for (target of targets) {
-			var original: string = target
-			target = strings.TrimSpace(target)
-			if (target == "" || filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.Contains(target, ":")) {
-				return error(`invalid target ${quote(original)} for alias ${quote(key)} in ${path}: use a relative directory`)
-			}
-			var cleaned: string = filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(aliasTargetPath(target), "\\", "/"))))
-			if (pathEscapes(cleaned)) {
-				return error(`invalid target ${quote(original)} for alias ${quote(key)} in ${path}: path escapes the project`)
-			}
-			values = append(values, original)
-		}
-		normalized[name] = values
-	}
-	cfg.Alias = normalized
-	return null
-}
-
-/**
- * Finds `gecko.json` by ascending directories from the absolute form of
- * `start`; returns the path, the deserialized/normalized `*Config` (with
- * `NormalizeType`, `NormalizeSource` and `NormalizeAlias` applied) and an
- * error when no manifest exists.
- * @param { string } start - starting directory (relative or absolute).
- */
-func FindConfig(start: string): (path: string, config: *Config, err: error) {
-	var dir: string
-	dir, err = filepath.Abs(start)
-	if (err != null) {
-		return "", null, err
-	}
-	for () {
-		path = filepath.Join(dir, "gecko.json")
-		var data: []byte
-		data, err = os.ReadFile(path)
-		if (err == null) {
-			var cfg: Config
-			if (err = json.Unmarshal(data, &cfg); err != null) {
-				return "", null, error(`invalid ${path}`, err)
-			}
-			if (err = NormalizeType(&cfg.Type, path); err != null) {
-				return "", null, err
-			}
-			if (err = NormalizeSource(&cfg, path); err != null) {
-				return "", null, err
-			}
-			if (err = NormalizeAlias(&cfg, path); err != null) {
-				return "", null, err
-			}
-			return path, &cfg, null
-		}
-		var parent: string = filepath.Dir(dir)
-		if (parent == dir) {
-			break
-		}
-		dir = parent
-	}
-	return "", null, error("gecko.json is required; run 'gpm init' to create it")
-}
-
-/**
- * Returns the path of the internal lockfile (`gecko-lock.json`) next to
- * the given `gecko.json` (reserved name).
- * @param { string } configPath - gecko.json path.
- */
-func LockPathFor(configPath: string): string {
-	return filepath.Join(filepath.Dir(configPath), internalLockfile)
-}
-
-/**
- * lockfileVersion is the current lockfile format. Version 2 records
- * `manifestSum` and project-relative package paths, so a lockfile
- * travels between machines; version 1 (`goModSum`, absolute paths)
- * is still read and migrated on the next save.
- */
-const lockfileVersion = 2
-
-/**
- * Creates a new `Lock` from `cfg`: `name`, the current
- * `lockfileVersion`, `generatedFrom`, and empty `dependencies` and
- * `devDependencies`.
- * @param { *Config } cfg - source configuration.
- */
-func NewLock(cfg: *Config): Lock {
-	return Lock{
-		Name:            cfg.Name,
-		LockfileVersion: lockfileVersion,
-		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
-		Dependencies:    map[string]Dependency{},
-		DevDependencies: map[string]Dependency{},
-	}
-}
-
-/**
- * NormalizeLock migrates a lock read from disk to the current format
- * in memory: a version 1 `goModSum` becomes `manifestSum`, and a
- * package path recorded relative to the lockfile directory becomes
- * absolute again for the code that opens it. A lockfile from a newer
- * Gecko is refused with the way out named, never half-read.
- * @param { *Lock } lock - lock to migrate (mutated).
- * @param { string } lockDir - directory holding the lockfile.
- */
-func NormalizeLock(lock: *Lock, lockDir: string): error {
-	if (lock.LockfileVersion > lockfileVersion) {
-		return error(`lockfile version ${lock.LockfileVersion} needs a newer Gecko; upgrade Gecko, or delete gecko-lock.json and run 'gpm install' to regenerate it`)
-	}
-	EnsureLockMaps(lock)
-	var deps: map[string]Dependency
-	for (deps of []map[string]Dependency{lock.Dependencies, lock.DevDependencies}) {
-		var name: string
-		var dep: Dependency
-		for (name, dep = range deps) {
-			if (dep.ManifestSum == "") {
-				dep.ManifestSum = dep.LegacyGoModSum
-			}
-			dep.LegacyGoModSum = ""
-			if (dep.Path != "" && !filepath.IsAbs(dep.Path)) {
-				dep.Path = filepath.Join(lockDir, filepath.FromSlash(dep.Path))
-			}
-			deps[name] = dep
-		}
-	}
-	return null
-}
-
-/**
- * SaveLock writes `lock` in the current format: the version is
- * stamped, legacy fields are dropped, and a package path inside the
- * lockfile directory is recorded relative to it (with `/`
- * separators) so the file is portable between machines. The lock in
- * memory keeps its absolute paths.
- * @param { string } path - lockfile path to write.
- * @param { Lock } lock - lock to write.
- */
-func SaveLock(path: string, lock: Lock): error {
-	var lockDir: string = filepath.Dir(path)
-	lock.LockfileVersion = lockfileVersion
-	lock.Dependencies = portableDeps(lock.Dependencies, lockDir)
-	lock.DevDependencies = portableDeps(lock.DevDependencies, lockDir)
-	return WriteJSON(path, lock)
-}
-
-func portableDeps(deps: map[string]Dependency, lockDir: string): map[string]Dependency {
-	if (deps == null) {
-		return deps
-	}
-	var out: map[string]Dependency = make(map[string]Dependency, len(deps))
-	var name: string
-	var dep: Dependency
-	for (name, dep = range deps) {
-		if (dep.ManifestSum == "") {
-			dep.ManifestSum = dep.LegacyGoModSum
-		}
-		dep.LegacyGoModSum = ""
-		if (dep.Path != "" && filepath.IsAbs(dep.Path)) {
-			var rel: string
-			var err: error
-			rel, err = filepath.Rel(lockDir, dep.Path)
-			if (err == null && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
-				dep.Path = filepath.ToSlash(rel)
-			}
-		}
-		out[name] = dep
-	}
-	return out
-}
-
-/**
- * Loads the `gecko-lock.json` next to `configPath`: if it does not exist,
- * returns `NewLock(cfg)`; if it is invalid JSON, returns an error;
- * otherwise initializes the empty maps and returns the lock.
- * @param { string } configPath - gecko.json path.
- * @param { *Config } cfg - configuration for `NewLock` when there is no lockfile.
- */
-func LoadLock(configPath: string, cfg: *Config): (lock: Lock, err: error) {
-	var path: string = LockPathFor(configPath)
-	var data: []byte
-	data, err = os.ReadFile(path)
-	if (errors.Is(err, os.ErrNotExist)) {
-		return NewLock(cfg), null
-	}
-	if (err != null) {
-		return Lock{}, err
-	}
-	if (err = json.Unmarshal(data, &lock); err != null) {
-		return Lock{}, error(`invalid ${path}`, err)
-	}
-	if (err = NormalizeLock(&lock, filepath.Dir(path)); err != null) {
-		return Lock{}, err
-	}
-	return lock, null
-}
-
-/**
- * Ensures the `Dependencies` and `DevDependencies` maps of `lock` exist —
- * initializes them empty when null.
- * @param { *Lock } lock - lock to repair.
- */
-func EnsureLockMaps(lock: *Lock) {
-	if (lock.Dependencies == null) {
-		lock.Dependencies = map[string]Dependency{}
-	}
-	if (lock.DevDependencies == null) {
-		lock.DevDependencies = map[string]Dependency{}
-	}
 }
 
 func ConfigDependencies(cfg: *Config, dev: boolean): map[string]string {
@@ -521,10 +206,9 @@ func AllLockedNames(lock: *Lock): []string {
 }
 
 /**
- * Union de nomes das specs desejadas (`specs`) e dos nomes bloqueados
- * (`lock`), ordenada lexicograficamente.
- * @param { map[string]DesiredDependency } specs - specs do gecko.json.
- * @param { *Lock } lock - lock carregado.
+ * Sorted union of the desired spec names and the locked names.
+ * @param { map[string]DesiredDependency } specs - specs from gecko.json.
+ * @param { *Lock } lock - loaded lock.
  */
 func SortedMergedNames(specs: map[string]DesiredDependency, lock: *Lock): []string {
 	var seen: map[string]boolean = {}
@@ -544,8 +228,8 @@ func SortedMergedNames(specs: map[string]DesiredDependency, lock: *Lock): []stri
 }
 
 /**
- * Nomes das specs desejadas, ordenados lexicograficamente.
- * @param { map[string]DesiredDependency } specs - specs do gecko.json.
+ * Desired spec names, sorted.
+ * @param { map[string]DesiredDependency } specs - specs from gecko.json.
  */
 func SortedDesiredNames(specs: map[string]DesiredDependency): []string {
 	var names: []string = make([]string, 0, len(specs))
@@ -888,68 +572,6 @@ func IsSourceSpec(value: string): boolean {
 	strings.HasPrefix(value, "http://") ||
 	strings.HasPrefix(value, "https://") ||
 	filepath.IsAbs(value)
-}
-
-func Sanitize(value: string): string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	var b: strings.Builder
-	var lastDash = false
-	var r: rune
-	for (r of value) {
-		switch () {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9': {
-			b.WriteRune(r)
-			lastDash = false
-		}
-		default {
-			if (!lastDash && b.Len() > 0) {
-				b.WriteByte('-')
-				lastDash = true
-			}
-		}
-		}
-	}
-	return strings.Trim(b.String(), "-")
-}
-
-func WriteJSON(path: string, value: any): error {
-	var data: []byte
-	var err: error
-	data, err = json.MarshalIndent(value, "", "  ")
-	if (err != null) {
-		return err
-	}
-	data = append(data, '\n')
-	/**
-	 * Refuse to write through a symlink (a cloned repo could point
-	 * gecko.json at ~/.bashrc) and write atomically via temp + rename so
-	 * a crash cannot leave a truncated manifest/lockfile.
-	 */
-	var info: os.FileInfo
-	info, err = os.Lstat(path)
-	if (err == null && info.Mode()&os.ModeSymlink != 0) {
-		return error(`refusing to write through symlink ${path}`)
-	}
-	var tmp: *os.File
-	tmp, err = os.CreateTemp(filepath.Dir(path), ".gecko-json-")
-	if (err != null) {
-		return err
-	}
-	var tmpName: string = tmp.Name()
-	if (_, err = tmp.Write(data); err != null) {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
-	}
-	if (err = tmp.Close(); err != null) {
-		os.Remove(tmpName)
-		return err
-	}
-	if (err = os.Rename(tmpName, path); err != null) {
-		os.Remove(tmpName)
-		return err
-	}
-	return null
 }
 
 /**

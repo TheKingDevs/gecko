@@ -3,11 +3,13 @@
  * license that can be found in the LICENSE file. */
 
 /**
- * Package project owns the user-facing manifest and lockfile entities and
- * the rules for locating, normalizing and naming them. Registry, cache and
- * lockfile locations stay internal to Gecko.
+ * Package gkmanifest is the one owner of the project manifest
+ * (gecko.json) and lockfile (gecko-lock.json) shared by the gecko
+ * compiler CLI and gpm: their types, how they are found, normalized,
+ * read and written. Registry, cache and lockfile locations stay
+ * internal to Gecko.
  */
-package project
+package gkmanifest
 
 import bytes from "bytes"
 import sha256 from "crypto/sha256"
@@ -19,6 +21,72 @@ import os from "os"
 import filepath from "path/filepath"
 import sort from "sort"
 import strings from "strings"
+
+const (
+	// DefaultVersion is the Gecko release version both commands report.
+	DefaultVersion = "1.0.0"
+	// SourceExtension is the Gecko source file extension.
+	SourceExtension = ".gk"
+	// MainFile is the default entry point file name.
+	MainFile = "main.gk"
+	// internalLockfile is deliberately private to Gecko projects.
+	internalLockfile = "gecko-lock.json"
+	/**
+	 * lockfileVersion is the current lockfile format. Version 2
+	 * records `manifestSum` and project-relative package paths, so
+	 * a lockfile travels between machines; version 1 (`goModSum`,
+	 * absolute paths) is still read and migrated on the next save.
+	 */
+	lockfileVersion = 2
+)
+
+/**
+ * Config is the user-facing project manifest. Package storage,
+ * registry and lockfile settings are internal to Gecko and are
+ * deliberately absent.
+ */
+interface Config {
+	Name: string `json:"name"`
+	Version: string `json:"version"`
+	Description: string `json:"description"`
+	Main: string `json:"main"`
+	Type: string `json:"type,omitempty"`
+	OutDir: string `json:"outDir,omitempty"`
+	Source: *SourceConfig `json:"source,omitempty"`
+	Alias: map[string][]string `json:"alias,omitempty"`
+	Scripts: map[string]string `json:"scripts"`
+	Dependencies: map[string]string `json:"dependencies,omitempty"`
+	DevDependencies: map[string]string `json:"devDependencies,omitempty"`
+}
+
+interface SourceConfig {
+	Root: string `json:"root,omitempty"`
+}
+
+interface Dependency {
+	Version: string `json:"version"`
+	Sum: string `json:"sum"`
+	// ManifestSum is the checksum of the package manifest alone;
+	// Sum covers the whole package contents.
+	ManifestSum: string `json:"manifestSum,omitempty"`
+	// LegacyGoModSum is the lockfileVersion 1 spelling of
+	// ManifestSum. It is read for migration and never written.
+	LegacyGoModSum: string `json:"goModSum,omitempty"`
+	Source: string `json:"source,omitempty"`
+	Path: string `json:"path,omitempty"`
+	Description: string `json:"description,omitempty"`
+	Versions: []string `json:"versions,omitempty"`
+	Time: string `json:"time,omitempty"`
+}
+
+interface Lock {
+	Name: string `json:"name"`
+	LockfileVersion: int `json:"lockfileVersion"`
+	GeneratedFrom: []string `json:"generatedFrom,omitempty"`
+	Dependencies: map[string]Dependency `json:"dependencies"`
+	DevDependencies: map[string]Dependency `json:"devDependencies,omitempty"`
+}
+
 
 func SortedDependencyNames(deps: map[string]Dependency): []string {
 	var names: []string = make([]string, 0, len(deps))
@@ -151,32 +219,6 @@ func LockPathFor(configPath: string): string {
 	return filepath.Join(filepath.Dir(configPath), internalLockfile)
 }
 
-/**
- * NormalizeLock migrates a lockfile read from disk in memory: a
- * version 1 `goModSum` becomes `manifestSum`. Package paths stay as
- * recorded; the build resolves relative ones against the project
- * directory and confines them to the package cache. A lockfile from
- * a newer Gecko is refused with the way out named.
- */
-func NormalizeLock(lock: *Lock): error {
-	if (lock.LockfileVersion > 2) {
-		return error(`lockfile version ${lock.LockfileVersion} needs a newer Gecko; upgrade Gecko, or delete gecko-lock.json and run 'gpm install' to regenerate it`)
-	}
-	var deps: map[string]Dependency
-	for (deps of []map[string]Dependency{lock.Dependencies, lock.DevDependencies}) {
-		var name: string
-		var dep: Dependency
-		for (name, dep = range deps) {
-			if (dep.ManifestSum == "") {
-				dep.ManifestSum = dep.LegacyGoModSum
-			}
-			dep.LegacyGoModSum = ""
-			deps[name] = dep
-		}
-	}
-	return null
-}
-
 func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: error) {
 	var dir, err = filepath.Abs(start)
 	if (err != null) {
@@ -219,7 +261,7 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 		}
 		dir = parent
 	}
-	return "", null, error("gecko.json not found; run 'gpm init' to create a Gecko project")
+	return "", null, error("gecko.json is required; run 'gpm init' to create it")
 }
 
 /**
@@ -421,57 +463,175 @@ func DefaultBuildOutput(cwd: string, configPath: string, cfg: *Config): string {
 	return filepath.Join(outDir, name)
 }
 
-// NormalizeType applies the backward-compatible default and rejects
+/**
+ * Creates a new `Lock` from `cfg`: `name`, the current
+ * `lockfileVersion`, `generatedFrom`, and empty `dependencies` and
+ * `devDependencies`.
+ * @param { *Config } cfg - source configuration.
+ */
+func NewLock(cfg: *Config): Lock {
+	return Lock{
+		Name:            cfg.Name,
+		LockfileVersion: lockfileVersion,
+		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
+		Dependencies:    map[string]Dependency{},
+		DevDependencies: map[string]Dependency{},
+	}
+}
 
 /**
- * Config is the user-facing project manifest. Package storage, registry
- * and lockfile settings are internal to Gecko and are deliberately absent.
+ * NormalizeLock migrates a lock read from disk to the current format
+ * in memory: a version 1 `goModSum` becomes `manifestSum`, and a
+ * package path recorded relative to the lockfile directory becomes
+ * absolute again for the code that opens it. A lockfile from a newer
+ * Gecko is refused with the way out named, never half-read.
+ * @param { *Lock } lock - lock to migrate (mutated).
+ * @param { string } lockDir - directory holding the lockfile.
  */
-interface Config {
-	Name: string `json:"name"`
-	Version: string `json:"version"`
-	Description: string `json:"description"`
-	Main: string `json:"main"`
-	Type: string `json:"type,omitempty"`
-	OutDir: string `json:"outDir,omitempty"`
-	Source: *SourceConfig `json:"source,omitempty"`
-	Alias: map[string][]string `json:"alias,omitempty"`
-	Scripts: map[string]string `json:"scripts"`
-	Dependencies: map[string]string `json:"dependencies"`
-	DevDependencies: map[string]string `json:"devDependencies"`
+func NormalizeLock(lock: *Lock, lockDir: string): error {
+	if (lock.LockfileVersion > lockfileVersion) {
+		return error(`lockfile version ${lock.LockfileVersion} needs a newer Gecko; upgrade Gecko, or delete gecko-lock.json and run 'gpm install' to regenerate it`)
+	}
+	EnsureLockMaps(lock)
+	var deps: map[string]Dependency
+	for (deps of []map[string]Dependency{lock.Dependencies, lock.DevDependencies}) {
+		var name: string
+		var dep: Dependency
+		for (name, dep = range deps) {
+			if (dep.ManifestSum == "") {
+				dep.ManifestSum = dep.LegacyGoModSum
+			}
+			dep.LegacyGoModSum = ""
+			if (dep.Path != "" && !filepath.IsAbs(dep.Path)) {
+				dep.Path = filepath.Join(lockDir, filepath.FromSlash(dep.Path))
+			}
+			deps[name] = dep
+		}
+	}
+	return null
 }
 
-interface SourceConfig {
-	Root: string `json:"root,omitempty"`
+/**
+ * SaveLock writes `lock` in the current format: the version is
+ * stamped, legacy fields are dropped, and a package path inside the
+ * lockfile directory is recorded relative to it (with `/`
+ * separators) so the file is portable between machines. The lock in
+ * memory keeps its absolute paths.
+ * @param { string } path - lockfile path to write.
+ * @param { Lock } lock - lock to write.
+ */
+func SaveLock(path: string, lock: Lock): error {
+	var lockDir: string = filepath.Dir(path)
+	lock.LockfileVersion = lockfileVersion
+	lock.Dependencies = portableDeps(lock.Dependencies, lockDir)
+	lock.DevDependencies = portableDeps(lock.DevDependencies, lockDir)
+	return WriteJSON(path, lock)
 }
 
-interface Dependency {
-	Version: string `json:"version"`
-	Sum: string `json:"sum"`
-	// ManifestSum is the checksum of the package manifest alone;
-	// Sum covers the whole package contents.
-	ManifestSum: string `json:"manifestSum,omitempty"`
-	// LegacyGoModSum is the lockfileVersion 1 spelling of
-	// ManifestSum, read for migration and never written.
-	LegacyGoModSum: string `json:"goModSum,omitempty"`
-	Source: string `json:"source,omitempty"`
-	Path: string `json:"path,omitempty"`
+func portableDeps(deps: map[string]Dependency, lockDir: string): map[string]Dependency {
+	if (deps == null) {
+		return deps
+	}
+	var out: map[string]Dependency = make(map[string]Dependency, len(deps))
+	var name: string
+	var dep: Dependency
+	for (name, dep = range deps) {
+		if (dep.ManifestSum == "") {
+			dep.ManifestSum = dep.LegacyGoModSum
+		}
+		dep.LegacyGoModSum = ""
+		if (dep.Path != "" && filepath.IsAbs(dep.Path)) {
+			var rel: string
+			var err: error
+			rel, err = filepath.Rel(lockDir, dep.Path)
+			if (err == null && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+				dep.Path = filepath.ToSlash(rel)
+			}
+		}
+		out[name] = dep
+	}
+	return out
 }
 
-interface Lock {
-	Name: string `json:"name"`
-	LockfileVersion: int `json:"lockfileVersion"`
-	Dependencies: map[string]Dependency `json:"dependencies"`
-	DevDependencies: map[string]Dependency `json:"devDependencies,omitempty"`
-	GeneratedFrom: []string `json:"generatedFrom"`
+/**
+ * Loads the `gecko-lock.json` next to `configPath`: if it does not exist,
+ * returns `NewLock(cfg)`; if it is invalid JSON, returns an error;
+ * otherwise initializes the empty maps and returns the lock.
+ * @param { string } configPath - gecko.json path.
+ * @param { *Config } cfg - configuration for `NewLock` when there is no lockfile.
+ */
+func LoadLock(configPath: string, cfg: *Config): (lock: Lock, err: error) {
+	var path: string = LockPathFor(configPath)
+	var data: []byte
+	data, err = os.ReadFile(path)
+	if (errors.Is(err, os.ErrNotExist)) {
+		return NewLock(cfg), null
+	}
+	if (err != null) {
+		return Lock{}, err
+	}
+	if (err = json.Unmarshal(data, &lock); err != null) {
+		return Lock{}, error(`invalid ${path}`, err)
+	}
+	if (err = NormalizeLock(&lock, filepath.Dir(path)); err != null) {
+		return Lock{}, err
+	}
+	return lock, null
 }
 
-const (
-	DefaultVersion         = "1.0.0"
-	internalLockfile       = "gecko-lock.json"
-	SourceExtension = ".gk"
-	MainFile            = "main.gk"
-)
+/**
+ * Ensures the `Dependencies` and `DevDependencies` maps of `lock` exist —
+ * initializes them empty when null.
+ * @param { *Lock } lock - lock to repair.
+ */
+func EnsureLockMaps(lock: *Lock) {
+	if (lock.Dependencies == null) {
+		lock.Dependencies = map[string]Dependency{}
+	}
+	if (lock.DevDependencies == null) {
+		lock.DevDependencies = map[string]Dependency{}
+	}
+}
+
+func WriteJSON(path: string, value: any): error {
+	var data: []byte
+	var err: error
+	data, err = json.MarshalIndent(value, "", "  ")
+	if (err != null) {
+		return err
+	}
+	data = append(data, '\n')
+	/**
+	 * Refuse to write through a symlink (a cloned repo could point
+	 * gecko.json at ~/.bashrc) and write atomically via temp + rename so
+	 * a crash cannot leave a truncated manifest/lockfile.
+	 */
+	var info: os.FileInfo
+	info, err = os.Lstat(path)
+	if (err == null && info.Mode()&os.ModeSymlink != 0) {
+		return error(`refusing to write through symlink ${path}`)
+	}
+	var tmp: *os.File
+	tmp, err = os.CreateTemp(filepath.Dir(path), ".gecko-json-")
+	if (err != null) {
+		return err
+	}
+	var tmpName: string = tmp.Name()
+	if (_, err = tmp.Write(data); err != null) {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = tmp.Close(); err != null) {
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = os.Rename(tmpName, path); err != null) {
+		os.Remove(tmpName)
+		return err
+	}
+	return null
+}
 
 export {
 	AliasDirs,
@@ -481,16 +641,27 @@ export {
 	DefaultVersion,
 	Dependency,
 	DependencyKey,
+	EnsureLockMaps,
 	FindConfig,
+	LoadLock,
 	Lock,
 	LockPathFor,
 	MainFile,
+	NewLock,
+	NormalizeAlias,
 	NormalizeDependencyVersion,
 	NormalizeLock,
+	NormalizeManifestPaths,
+	NormalizeSource,
+	NormalizeType,
 	PathEscapes,
 	Sanitize,
+	SaveLock,
 	SortedDependencyNames,
+	SourceConfig,
 	SourceExtension,
+	SourceRoot,
 	SourceRootAbs,
 	ValidateModulePath,
+	WriteJSON,
 }
