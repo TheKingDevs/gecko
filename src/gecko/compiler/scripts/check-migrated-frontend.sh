@@ -1250,6 +1250,18 @@ func g(): int {
 var total: int = f() + g()
 EOF
 
+cat > "$fixtures/enum.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+	Blue
+}
+
+var current: Color = Color.Red
+EOF
+
 fail=0
 checked=0
 parity_count=0
@@ -1401,6 +1413,7 @@ expect_invalid bare-loop-mixed.gk 'for loop variable "v" is not declared'
 expect_invalid bare-loop-const.gk 'cannot assign to const "limit"'
 expect_invalid bare-loop-created-scope.gk 'undefined: i'
 expect_invalid export-empty.gk 'export list cannot be empty'
+expect_invalid enum.gk 'enum declarations are not yet supported'
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2

@@ -541,6 +541,11 @@ func (p *parser) fileOrNil() *File {
 				f.DeclList = append(f.DeclList, p.geckoClassDecl()...)
 				break
 			}
+			if p.gecko && p.tok == _Name && p.lit == "enum" {
+				p.syntaxError("enum declarations are not yet supported: use a class or interface shape until nominal enums land")
+				p.advance(_Import, _Const, _Type, _Var, _Func)
+				continue
+			}
 			if p.tok == _Lbrace && len(f.DeclList) > 0 && isEmptyFuncDecl(f.DeclList[len(f.DeclList)-1]) {
 				// opening { of function declaration on next line
 				p.syntaxError("unexpected semicolon or newline before {")

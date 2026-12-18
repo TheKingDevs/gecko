@@ -1150,6 +1150,18 @@ accepted where a type is expected; new Gecko code should not use them.
 Composite and generic types keep their structure; only the element names
 follow the rules above.
 
+There is no `enum` declaration yet, and writing one is an explicit error
+(`enum declarations are not yet supported`), never a silent lowering to
+constants. The design it waits for is a nominal enum in the
+Rust/Kotlin/Swift sense: a closed set of variants accessed as
+`Color.Red`, a value of the enum type that is not an `int` or a
+`string`, printing by variant name, and a `switch` over an enum that
+must cover every variant or carry a `default`. Variants with associated
+values wait for pattern binding in `switch`; a C#/TypeScript-style bag
+of integral constants is not an enum and will not be shipped under that
+name. Until then, model a closed set with a class or interface shape,
+or with typed const declarations when the values really are numbers.
+
 ## Testing
 
 Tests live in `*.test.gk` files next to the code they test, in the same
