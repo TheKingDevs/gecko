@@ -34,8 +34,7 @@ GODEBUG=http2client=0 ./hello
 ```
 
 Defaults compiled into a program come from the bundled toolchain's
-reference version (`GKVERSION` in `gecko env`), amended by any
-`//go:debug` directives in the main package. There is no user-facing
+reference version, amended by any `//go:debug` directives in the main package. There is no user-facing
 module file to edit for this: `gecko.json` and `gecko-lock.json` are the
 project manifest and lockfile, and the module files used during staging
 are internal build artifacts.
@@ -48,8 +47,7 @@ program's behavior changed because of a non-default value.
 
 The settings below are inherited from the runtime Gecko is built on. Their
 version keys (`1.28`, `1.27`, ...) are that runtime's reference versions —
-the same number `gecko env` reports as `GKVERSION` — not Gecko releases
-(Gecko itself is versioned separately, for example `gecko v1.0.0`). The
+not Gecko releases (Gecko itself is versioned separately, for example `gecko v1.0.0`). The
 list is kept because the settings still control real behavior of compiled
 programs; it is not a Gecko changelog. Packages may define additional
 settings for internal debugging.

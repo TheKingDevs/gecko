@@ -49,7 +49,7 @@ native executable
   handled by toolchain discovery (`GKROOT` locates the bundled toolchain
   and takes precedence over `GECKO_HOME`). Variables that would silently
   disable module checksum verification are intentionally not mapped.
-  `gecko env` prints the mapping; `make env-check` exercises all of them
+  `gecko env` prints the GK* variables in effect; `make env-check` exercises all of them
   against the distribution.
 
 ## Bootstrap and packaging (`make dist`)

@@ -4,7 +4,7 @@
 # license that can be found in the LICENSE file.
 
 # Exercise every user-facing GK* environment variable against the built
-# distribution: mapping visibility (gecko env), behavioral effect on a real
+# distribution: listing visibility (gecko env), behavioral effect on a real
 # build, forced values (GKENV/GKTOOLCHAIN/GKWORK), ignored checksum-bypass
 # variables (GKPRIVATE/GKNOPROXY/GKNOSUMDB/GKINSECURE) and stray GO*
 # variables losing to their GK* counterparts.
@@ -46,7 +46,8 @@ run_build() {
 }
 mkdir -p "$tmp/home"
 
-# --- mapping visibility: every mapped GK* shows in `gecko env` ---
+# --- listing visibility: every GK* the user set shows in `gecko env`,
+# --- with no backing-tool names or registry endpoints leaking ---
 mapped="GKOS GKARCH GKPATH GKBIN GKPROXY GKSUMDB GKCACHE GKMODCACHE GKFLAGS
 GKWORK GKENV GKTOOLCHAIN GK111MODULE GKAUTH GKVCS GKEXPERIMENT GKDEBUG
 GKTMPDIR GKCACHEPROG GKGCCFLAGS
@@ -56,10 +57,18 @@ env_args=()
 for v in $mapped; do env_args+=("$v=probe-$v"); done
 listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin "${env_args[@]}" "$gecko" env)"
 for v in $mapped; do
-	grep -q "^$v=probe-$v -> GO" <<<"$listing" && ok "env lists $v" || bad "env lists $v"
+	grep -q "^$v=probe-$v$" <<<"$listing" && ok "env lists $v" || bad "env lists $v"
 done
 grep -q '^GKROOT=' <<<"$listing" && ok "env lists GKROOT" || bad "env lists GKROOT"
-grep -q '^GKVERSION=' <<<"$listing" && ok "env lists GKVERSION" || bad "env lists GKVERSION"
+grep -q '^GKVERSION=1.0.0$' <<<"$listing" && ok "env lists GKVERSION" || bad "env lists GKVERSION"
+grep -q ' -> GO' <<<"$listing" && bad "env must not expose backing names" || ok "env hides backing names"
+# defaults: registry endpoints stay internal, no driver path is printed
+listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin "$gecko" env)"
+grep -q '^GKPROXY=(default)$' <<<"$listing" && ok "env default GKPROXY" || bad "env default GKPROXY"
+grep -q '^GKSUMDB=(default)$' <<<"$listing" && ok "env default GKSUMDB" || bad "env default GKSUMDB"
+grep -q 'golang.org' <<<"$listing" && bad "env must not expose registry endpoint" || ok "env hides registry endpoint"
+grep -q 'goroot' <<<"$listing" && bad "env must not expose toolchain root internals" || ok "env hides toolchain root internals"
+grep -q '^GKTOOLCHAIN=' <<<"$listing" && bad "env must not print a driver path" || ok "env prints no driver path"
 # checksum-bypass variables are deliberately not part of the surface
 listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin GKPRIVATE=x GKNOPROXY=x GKNOSUMDB=x GKINSECURE=x "$gecko" env)"
 for v in GKPRIVATE GKNOPROXY GKNOSUMDB GKINSECURE; do
