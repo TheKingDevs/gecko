@@ -160,8 +160,9 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - Every `case` and `default` clause must have a braced block, including clauses
   in `select`. A clause such as `case "a": println("a")` is an error; write
   `case "a": { println("a") }`. There is no fallthrough. `default` takes no
-  colon (`default { ... }`); the legacy `default: { ... }` stays accepted
-  and `gecko fmt` removes the colon.
+  colon (`default { ... }` is the only spelling, in `switch` and `select`);
+  `default: { ... }` is a compile error teaching the colon-free form, and
+  `gecko fmt` writes it that way.
 - `public case` and `private case` are not supported. `public` and `private`
   remain valid only where Gecko already supports them: class parameter
   properties and class fields. Cross-package visibility still uses `export`.
@@ -268,9 +269,10 @@ valid and means the same loop; `while` is the spelling that says
 only a condition is involved.
 
 `default` takes no expression, so it takes no colon:
-`default { ... }` is the spelling in `switch` and `select`, and
-`gecko fmt` writes it that way. The legacy `default: { ... }` stays
-accepted, so existing code keeps compiling. `case` keeps its colon,
+`default { ... }` is the only spelling in `switch` and `select`, and
+`gecko fmt` writes it that way. The colon form `default: { ... }` is
+rejected with a diagnostic teaching the colon-free form. `case` keeps
+its colon,
 because the colon is what separates the case expression from the
 block: `case 1: { ... }`.
 

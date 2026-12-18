@@ -925,6 +925,8 @@ check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { 
 check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
 check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
 check_invalid default-block 'main.gk:9:3 default clause requires a braced block: use default { ... }' 'invalid_default_block.gk'
+check_invalid default-colon "main.gk:8:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon.gk'
+check_invalid default-colon-select "main.gk:10:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon_select.gk'
 check_invalid var-type "main.gk:4:8 variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
 check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
 check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid_result_type.gk'

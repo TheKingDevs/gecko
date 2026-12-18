@@ -174,7 +174,7 @@ case 2: {
 	var local = "second"
 	println(label, local)
 }
-default: {
+default {
 	println(label)
 }
 }
@@ -324,9 +324,9 @@ initialized once; a `const` with a compile-time initializer stays a
 constant. Reassigning either is a compile error.
 
 Loops gained `in`/`of` iteration and the `range(...)` builtin, `while`
-is its own loop with one boolean condition, and `default` no longer
-takes a colon (the legacy `default: { ... }` stays accepted and
-`gecko fmt` removes the colon):
+is its own loop with one boolean condition, and `default` takes no
+colon: `default { ... }` is the only spelling in `switch` and `select`,
+and `default: { ... }` is a compile error teaching the colon-free form:
 
 ```gk
 for (user of users) { println(user) }

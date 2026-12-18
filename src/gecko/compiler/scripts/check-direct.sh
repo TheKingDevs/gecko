@@ -100,6 +100,12 @@ check_invalid_direct "$invalid_dir/range-arity.gk" \
 	'range(...) takes 1 to 3 arguments'
 check_invalid_direct "$invalid_dir/const-assign.gk" \
 	'cannot assign to const "Tts"'
+# default takes no colon, in switch or select: the compiler itself
+# rejects the colon spelling and teaches 'default { ... }'.
+check_invalid_direct "$invalid_dir/default-colon.gk" \
+	"'default:' is not Gecko syntax: use 'default { ... }'"
+check_invalid_direct "$invalid_dir/default-colon-select.gk" \
+	"'default:' is not Gecko syntax: use 'default { ... }'"
 
 
 # Null safety lives in the frontend, which the direct fixtures above

@@ -842,8 +842,9 @@ defer println("done")
 
 `while (cond)` is its own loop with one boolean condition, not a `for` alias:
 no init/post clauses, no `in`/`of`, non-boolean conditions are errors.
-`for (cond)` remains valid. `default { ... }` takes no colon (legacy
-`default: { ... }` accepted, `gecko fmt` removes it); `case` keeps its colon.
+`for (cond)` remains valid. `default { ... }` takes no colon: it is the
+only spelling in `switch` and `select`, and `default: { ... }` is a
+compile error; `case` keeps its colon.
 `for ()` is an infinite loop and `switch ()` is a tagless switch.
 
 ### 19. Errors

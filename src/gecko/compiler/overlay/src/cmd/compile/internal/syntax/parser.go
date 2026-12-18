@@ -3216,6 +3216,7 @@ func (p *parser) caseClause() *CaseClause {
 
 	c := new(CaseClause)
 	c.pos = p.pos()
+	isDefault := p.tok == _Default
 
 	switch p.tok {
 	case _Case:
@@ -3234,10 +3235,16 @@ func (p *parser) caseClause() *CaseClause {
 	}
 
 	c.Colon = p.pos()
-	if !(p.gecko && c.Cases == nil && p.tok == _Lbrace) {
+	if p.gecko && isDefault {
 		// Gecko writes the default clause without a colon:
-		// 'default { ... }'. The legacy 'default: { ... }' spelling
-		// stays accepted; gecko fmt prints the colon-free form.
+		// 'default { ... }' is the only spelling, in switch as in
+		// select. A colon is an error, not a legacy alias; consume
+		// it so the body still parses and no cascade follows.
+		if p.tok == _Colon {
+			p.syntaxError("'default:' is not Gecko syntax: use 'default { ... }'")
+			p.next()
+		}
+	} else {
 		p.want(_Colon)
 	}
 	c.Body = p.stmtList()
@@ -3252,6 +3259,7 @@ func (p *parser) commClause() *CommClause {
 
 	c := new(CommClause)
 	c.pos = p.pos()
+	isDefault := p.tok == _Default
 
 	switch p.tok {
 	case _Case:
@@ -3279,9 +3287,15 @@ func (p *parser) commClause() *CommClause {
 	}
 
 	c.Colon = p.pos()
-	if !(p.gecko && c.Comm == nil && p.tok == _Lbrace) {
+	if p.gecko && isDefault {
 		// Gecko writes the default clause without a colon, in select
-		// as in switch; the legacy colon spelling stays accepted.
+		// as in switch: 'default { ... }' is the only spelling and
+		// a colon is an error (see caseClause).
+		if p.tok == _Colon {
+			p.syntaxError("'default:' is not Gecko syntax: use 'default { ... }'")
+			p.next()
+		}
+	} else {
 		p.want(_Colon)
 	}
 	c.Body = p.stmtList()

@@ -84,7 +84,7 @@ def program(i: int) -> tuple[str, str]:
         "\tcase 1: {",
         '\t\tprintln("one")',
         "\t}",
-        "\tdefault: {",
+        "\tdefault {",
         '\t\tprintln("two")',
         "\t}",
         "\t}",

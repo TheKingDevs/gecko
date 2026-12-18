@@ -69,7 +69,7 @@ fi
 # Catch the Go habits that most often leak into a transcription before the
 # parser reports them. `gecko fmt` remains the authoritative syntax check.
 mapfile -t goisms < <(
-	grep -nHE ':=|\bstruct\b|^[[:space:]]*(if|for|while|switch)[[:space:]]+[^({]|[[:space:]]*(case[^:]*:|default:)[[:space:]]*[^({[:space:]]' "${sources[@]}" || true
+	grep -nHE ':=|\bstruct\b|^[[:space:]]*(if|for|while|switch)[[:space:]]+[^({]|[[:space:]]*case[^:]*:[[:space:]]*[^({[:space:]]|^[[:space:]]*default:' "${sources[@]}" || true
 )
 if [[ ${#goisms[@]} -gt 0 ]]; then
 	echo "validate: possible Go syntax in Gecko sources:" >&2

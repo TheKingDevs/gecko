@@ -227,8 +227,9 @@ default {
 
 - `switch (value)`, not `switch value`.
 - `switch ()` is a switch with no tag; its cases are boolean expressions.
-- Every `case`/`default` requires a braced block. `public case` and
-  `private case` are rejected.
+- Every `case`/`default` requires a braced block. `default` takes no
+  colon (`default { ... }` only; `default: { ... }` is a compile error),
+  in `switch` and `select`. `public case` and `private case` are rejected.
 - Variables needed by every clause are declared before the first `case`,
   directly inside the switch. They follow the ordinary `var` rules: inferred
   in `common` mode, explicitly typed in `typed` mode. Each declaration is one

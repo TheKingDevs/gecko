@@ -140,6 +140,8 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid_method.gk` | condição sem parênteses dentro de método de classe |
 | `invalid_range_short_decl.gk` | `:=` no cabeçalho de `range` |
 | `invalid_default_block.gk` | `default` sem bloco `{ ... }` |
+| `invalid_default_colon.gk` | `default:` com `:` no `switch` (use `default { ... }`) |
+| `invalid_default_colon_select.gk` | `default:` com `:` no `select` (use `default { ... }`) |
 | `invalid_var_type.gk` | tipo de `var` sem `:` |
 | `invalid_param_type.gk` | parâmetro sem `:` |
 | `invalid_result_type.gk` | resultado de função sem `:` |
