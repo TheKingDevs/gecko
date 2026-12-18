@@ -59,8 +59,9 @@
   regressions. `examples/check.sh` runs every example and compares output.
 - `bin/`, `dist/`, `pkg/`, `.gecko/` and `.bootstrap/` are gitignored
   artifacts — rebuild instead of debugging stale binaries.
-- `src/all.bash` / `src/run.bash` are the Go-derived toolchain harness and
-  require `GKROOT/src` as cwd; `make test` does not run them.
+- The inherited `src/*.bash`/`src/*.bat` toolchain harness is gone: it
+  required the removed `cmd/dist`. The real gates are the Makefile targets
+  and `src/gecko/scripts/*-check.sh`.
 
 ## Toolchain and env
 
@@ -73,7 +74,8 @@
 
 ## Manifests and packages
 
-- Every `gpm` command except `version`/`help` requires `gecko.json`.
+- Project `gpm` commands require `gecko.json`; `search`, `info`,
+  `version`, `help` and `--global` commands work without one.
   `dependencies`/`devDependencies` are written by `gpm`, not by hand
   (`-D` → dev).
 - Scripts run via `gpm run|start|dev|build`, never `gecko`.

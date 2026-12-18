@@ -25,18 +25,18 @@ When filing an issue, make sure to answer these five questions:
 5. What did you see instead?
 
 For change proposals, open an issue at
-https://github.com/TheKingDevs/gecko/issues using the proposal template.
+https://github.com/TheKingDevs/gecko/issues using the bug template, or start a discussion first.
 
 ## Contributing code
 
 Read this repository's documentation under `doc/` and the build instructions
 in the README before sending patches. A fresh user project manifest contains
-only `name`, `version`, `description`, `main` and `scripts`; `dependencies` and
+only `name`, `version`, `description`, `main`, `type` and `scripts`; `dependencies` and
 `devDependencies` are added by `gpm` after the first install (the latter only
 with `-D`/`--save-dev`). Scripts run through `gpm run`, `gpm start`, `gpm dev`
 and `gpm build`, never through `gecko`. Registry endpoints, cache and lockfile
 locations are internal to Gecko. The standard library already ships as native
-Gecko (332 packages, see `doc/gecko-toolchain.md`); until Gecko has its own
+Gecko (330 packages, see `doc/gecko-toolchain.md`); until Gecko has its own
 registry, packages are resolved from the public Go module proxy and checksum
 database, and
 `gpm search` uses the pkg.go.dev search API. `gpm add` and `gpm install` both

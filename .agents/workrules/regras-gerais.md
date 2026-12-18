@@ -36,15 +36,16 @@
   a distribuição. Usar `gecko env` para inspecionar a toolchain.
 - `make test` = `build` + `smoke`. `make build-cross` faz cross-compilação para
   linux/darwin/windows × amd64/arm64 via `GKOS`/`GKARCH`.
-- `test/README.md` menciona `bin/gecko test`, mas o `gecko` construído atualmente
-  expõe apenas `build`, `run`, `env`, `version`, `help`; não assumir subcomandos
-  inexistentes.
-- `src/all.bash` e `src/run.bash` são harnesses derivados do Go e exigem execução
-  com `GKROOT/src` como cwd; `make test` não os executa.
+- O `gecko` construído expõe `build`, `run`, `test`, `fmt`, `env`,
+  `version`, `help`; não assumir subcomandos inexistentes.
+- O harness herdado `src/*.bash`/`src/*.bat` foi removido (exigia o
+  `cmd/dist` removido); os gates reais são os targets do Makefile e
+  `src/gecko/scripts/*-check.sh`.
 
 ## 3. Manifestos, pacotes e scripts
 
-- Todo comando `gpm` (exceto `version`/`help`) requer `gecko.json`.
+- Comandos de projeto do `gpm` requerem `gecko.json`; `search`, `info`,
+  `version`, `help` e comandos `--global` funcionam sem manifesto.
 - Manifesto inicial tem `name`, `version`, `description`, `main`, `type` e
   `scripts`; `dependencies`/`devDependencies` são gerenciados pelo `gpm` (não
   editar manualmente sem necessidade clara). `-D`/`--dev` direciona para

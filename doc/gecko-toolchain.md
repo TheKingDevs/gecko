@@ -11,7 +11,7 @@ bin/gecko  --(staging: .gk unchanged; internal module files from lockfile)-->
         v
 bundled driver (libexec/gecko/goroot/bin/driver)
         |
-        +--> native Gecko stdlib (278 shipped packages,
+        +--> native Gecko stdlib (330 shipped packages,
         |    src/gecko/compiler/migrated-std.txt)
         +--> Go dependencies (.go sources) next to .gk sources
         |
@@ -94,7 +94,7 @@ CLI, gpm or user code.
 
 ## Standard library migration state
 
-The stdlib shipped in the distribution is Gecko: **333 packages** listed
+The stdlib shipped in the distribution is Gecko: **330 packages** listed
 in `src/gecko/compiler/migrated-std.txt` are written in native Gecko
 syntax — practically the whole public standard library plus all of
 `internal/*`. Migration continues package by package into `cmd/*`
@@ -133,6 +133,8 @@ Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 | `make dist` | self-contained distribution builds |
 | `make smoke` | end-to-end user flow (init, add, build, run) |
 | `make check-direct` | direct compiler parity, no transpilation fallback |
+| `make check-migrated-frontend` | migrated syntax frontend vs production parity |
+| `make bench` | paired Go/Gecko performance against `bench/baseline.json` |
 | `make security-check` | security regressions |
 | `make test-check` | `gecko test` fixtures (pass/fail/throw/filter/timeout) |
 | `make std-test` | inherited std `*_test.gk` subset through the distribution |
@@ -147,3 +149,8 @@ the release builder's pinned Go toolchain to materialize the compiler
 overlay and assemble the distribution. That is an internal packaging step.
 Nothing in the produced distribution requires Go, Python or bash at user
 build time.
+
+## Related documents
+
+- [Runtime debug settings (GKDEBUG)](gkdebug.md)
+- [Assembly reference](asm.html)

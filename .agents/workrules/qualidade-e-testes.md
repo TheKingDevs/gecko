@@ -20,8 +20,8 @@
   afetar build multi-plataforma (`GKOS`/`GKARCH`, scripts de build, flags de
   compilação, etc.).
 - **Mudanças em `src/`/toolchain Go-derivado**: avaliar necessidade de validação
-  adicional (`src/all.bash`, `src/run.bash`) conforme escopo; esses fluxos têm
-  requisitos próprios e não fazem parte de `make test`.
+  adicional (`make dist`, `check-direct`, `migrate-check`, `std-test`)
+  conforme escopo; esses gates não fazem parte de `make test`.
 
 ## 3. O que validar
 

@@ -5,7 +5,6 @@ GREEN  := \033[38;5;46m
 DARK   := \033[38;5;236m
 CYAN   := \033[38;5;51m
 YELLOW := \033[38;5;220m
-RED    := \033[38;5;196m
 BOLD   := \033[1m
 RESET  := \033[0m
 
@@ -14,7 +13,7 @@ RESET  := \033[0m
 GECKO := ./bin/gecko
 GPM   := ./bin/gpm
 
-.PHONY: help build dist dist-archive bootstrap build-cross test smoke bench check-direct security-check env-check clean install
+.PHONY: help build dist dist-archive bootstrap build-cross test smoke bench check-direct check-migrated-frontend security-check env-check migrate-check std-test test-check clean install
 
 help:
 	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
@@ -32,7 +31,13 @@ help:
 	@echo "  $(CYAN)smoke$(RESET)        $(DARK)- Compile/run a .gk program and exercise gpm$(RESET)"
 	@echo "  $(CYAN)bench$(RESET)        $(DARK)- Compare paired Go/Gecko projects against the checked-in baseline$(RESET)"
 	@echo "  $(CYAN)check-direct$(RESET) $(DARK)- Run direct-build fixtures and fuzz gate$(RESET)"
-	@echo "  $(CYAN)install$(RESET)      $(DARK)- Install gecko and gpm into ~/.local/bin$(RESET)"
+	@echo "  $(CYAN)check-migrated-frontend$(RESET) $(DARK)- Migrated syntax frontend parity gate$(RESET)"
+	@echo "  $(CYAN)env-check$(RESET)    $(DARK)- Exercise every GK* environment variable$(RESET)"
+	@echo "  $(CYAN)migrate-check$(RESET) $(DARK)- Exercise migrated packages through the distribution$(RESET)"
+	@echo "  $(CYAN)std-test$(RESET)     $(DARK)- Run inherited std test subset$(RESET)"
+	@echo "  $(CYAN)test-check$(RESET)   $(DARK)- Run gecko test fixtures$(RESET)"
+	@echo "  $(CYAN)security-check$(RESET) $(DARK)- Run security regression checks$(RESET)"
+	@echo "  $(CYAN)install$(RESET)      $(DARK)- Install the distribution into ~/.local (bin + libexec)$(RESET)"
 	@echo "  $(CYAN)clean$(RESET)        $(DARK)- Remove build artifacts$(RESET)"
 	@echo "  $(CYAN)help$(RESET)         $(DARK)- Show this help message$(RESET)"
 	@echo ""
@@ -111,7 +116,7 @@ smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		printf 'package main\n\nimport fmt from "fmt"\n\nfunc main() {\n\tvar i = 0\n\tif (true) {\n\t\tfmt.Println("gecko-ok")\n\t}\n\tfor (i = 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tfmt.Println("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tfmt.Println("case-ok")\n\t}\n\tdefault {\n\t\tfmt.Println("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
+		printf 'package main\n\nfunc main() {\n\tvar i = 0\n\tif (true) {\n\t\tprintln("gecko-ok")\n\t}\n\tfor (i = 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tprintln("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tprintln("case-ok")\n\t}\n\tdefault {\n\t\tprintln("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
 		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "outDir": "dist",\n  "scripts": { "greet": "echo gpm-script-ok", "start": "echo gpm-start-ok", "dev": "echo gpm-dev-ok", "build": "echo gpm-build-ok" }\n}\n' > "$$tmpdir/gecko.json"; \
 		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GECKO))" build && test -f dist/gecko-smoke && test ! -e bin && "$(abspath $(GPM))" run greet && "$(abspath $(GPM))" start && "$(abspath $(GPM))" dev && "$(abspath $(GPM))" build); \
 		status=$$?; \
@@ -396,13 +401,16 @@ smoke: build
 		rm -rf "$$tmpdir"; \
 		exit $$status
 
-install: build
-	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"
-	@mkdir -p "$(HOME)/.local/bin"
-	@cp $(GECKO) $(GPM) "$(HOME)/.local/bin/"
+# Install the whole distribution under ~/.local: bin/gecko finds its
+# toolchain in ../libexec relative to itself, so copying only the two
+# binaries would install a CLI that cannot build anything.
+install: dist
+	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing the Gecko distribution into ~/.local...$(RESET)"
+	@mkdir -p "$(HOME)/.local"
+	@cp -R dist/gecko/. "$(HOME)/.local/"
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Installed gecko and gpm in $(HOME)/.local/bin$(RESET)"
 
 clean:
 	@echo "$(BOLD)$(YELLOW)[CLEAN]$(RESET) $(DARK)Removing build artifacts...$(RESET)"
-	@rm -rf bin
+	@rm -rf bin dist .bootstrap .gecko pkg
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Clean completed$(RESET)"

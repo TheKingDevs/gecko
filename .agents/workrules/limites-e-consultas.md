@@ -41,7 +41,7 @@ Consultar o usuário antes de executar ou prosseguir quando houver:
 - **Ambiguidade**: requisitos incompletos, múltiplas abordagens válidas com
   trade-offs relevantes, ou conflito entre pedido e convenções do projeto.
 - **Validação incerta**: impossibilidade de rodar testes importantes, necessidade
-  de testes pesados/fora do escopo padrão (`src/all.bash`, `src/run.bash`,
+  de testes pesados/fora do escopo padrão (gates completos da dist,
   cross-build completo, cenários dependentes de rede/ambiente específico).
 - **Mudanças sensíveis**: inclusão de dependências, integração externa, ajustes
   de segurança/permissões, ou decisões que afetem usuários/consumidores do
