@@ -40,6 +40,10 @@ func main() {
 	var command = os.Args[1]
 	var args = os.Args[2:]
 	if (command == "help" || command == "-h" || command == "--help") {
+		if (len(args) > 1) {
+			println(os.Stderr, `gpm: unexpected help argument ${quote(args[1])}: 'gpm help' takes at most one command`)
+			os.Exit(2)
+		}
 		if (len(args) > 0) {
 			if (!printCommandHelp(args[0])) {
 				println(os.Stderr, `gpm: no help for ${quote(args[0])}`)
@@ -69,6 +73,16 @@ func main() {
 		"add": true, "remove": true, "rm": true, "install": true, "i": true,
 		"list": true, "ls": true, "show": true, "verify": true, "audit": true, "clean": true,
 	}
+	/**
+	 * Unknown flags and malformed specs are usage errors in their own
+	 * right: report them before demanding a manifest, and never let
+	 * them reach a command that could delete or install something.
+	 */
+	var errValidate: error
+	if (errValidate = usecase.ValidateCommandArgs(command, args); errValidate != null) {
+		println(os.Stderr, `gpm: ${errValidate}`)
+		os.Exit(2)
+	}
 	var needsConfig = projectCommands[command]
 	if (needsConfig && globalCommands[command]) {
 		var global, _ = usecase.ExtractGlobal(args)
@@ -85,7 +99,7 @@ func main() {
 	var err: error
 	switch (command) {
 	case "version": {
-		err = service.Version()
+		err = service.Version(args)
 	}
 	case "run": {
 		err = service.ScriptArgs(args)
@@ -143,7 +157,17 @@ func main() {
 	}
 	}
 	if (err != null) {
+		// A script that ran and failed propagates its own exit code,
+		// with no extra gpm line: its output already said what happened.
+		var code: int
+		var isExit: boolean
+		if (code, isExit = usecase.ExitCode(err); isExit) {
+			os.Exit(code)
+		}
 		println(os.Stderr, `gpm: ${err}`)
+		if (domain.IsUsageError(err)) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -238,9 +262,10 @@ func helpPaint(color: boolean, code: string, text: string): string {
 }
 
 /**
- * Returns true when some argument is `-h` or `--help`. For the `run`
- * command, help flags after the first position (i > 0) are ignored: they
- * are treated as paths, not as help requests.
+ * Returns true when some argument is `-h` or `--help`. For script commands
+ * (`run`, `start`, `dev`, `build`), only the first position counts: later
+ * help flags are script arguments. A `--` separator ends flag parsing for
+ * every command, so help flags after it are literal arguments.
  * @param { string } command - running command.
  * @param { []string } args - arguments after the command.
  */
@@ -248,8 +273,11 @@ func helpRequested(command: string, args: []string): boolean {
 	var i: int
 	var arg: string
 	for (i, arg = range args) {
+		if (arg == "--") {
+			return false
+		}
 		if (arg == "-h" || arg == "--help") {
-			if (command == "run" && i > 0) {
+			if ((command == "run" || command == "start" || command == "dev" || command == "build") && i > 0) {
 				continue
 			}
 			return true
@@ -457,9 +485,12 @@ Usage:
 Options:
   -y, --yes    Accept the defaults without asking questions.
 
-Asks for the project name, version, description, entry point and the start, dev
-and build scripts. Press ENTER to keep each suggested value. Use -y in scripts
-to create gecko.json without interaction. No lockfile is created.
+Asks for the project name, version, description, entry point and the start, dev,
+build and test scripts. Press ENTER to keep each suggested value. Use -y in
+scripts to accept the defaults without interaction. Either way the project is
+ready to build and run: gecko.json carries start/dev/build scripts and the
+entry point (main.gk by default) is created when it does not exist yet; an
+existing entry point is never overwritten. No lockfile is created.
 `
 	}
 	case "add": {
@@ -547,7 +578,7 @@ details on how scripts are executed.
 		return `gpm run — execute a script defined in gecko.json.
 
 Usage:
-  gpm run <name> [args...]
+  gpm run <name> [--] [args...]
 
 The command is read from the "scripts" object in gecko.json, for example:
 
@@ -557,7 +588,9 @@ The command is read from the "scripts" object in gecko.json, for example:
 
 'gpm run hello world' then executes 'echo hello world'. Scripts run in a shell
 with the project directory as the working directory. gpm start, gpm dev and
-gpm build are shorthands for the scripts named start, dev and build.
+gpm build are shorthands for the scripts named start, dev and build. One
+leading '--' separator before the script arguments is consumed, not passed
+through, and the script's exit code becomes gpm's exit code.
 `
 	}
 	case "list", "ls": {

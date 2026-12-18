@@ -34,11 +34,22 @@ interface InstallSpec {
  * directory, a private git host); a source read from a cloned project's
  * manifest or lockfile is untrusted input and is confined to the project
  * directory and to public hosts.
+ *
+ * lockedLocalSum is the one narrow exception: a local source declared in
+ * gecko.json AND pinned in gecko-lock.json with the same source and a
+ * checksum may be restored from outside the project (the `gpm add
+ * mylib=../mylib`, delete the cache, `gpm install` flow), but only when
+ * the staged copy still hashes to the locked checksum. A manifest-only
+ * source, a source that disagrees with the lockfile, or content that
+ * changed since it was locked stays confined/refused, so a cloned
+ * project cannot point install at an arbitrary sibling tree: crafting
+ * the lockfile entry requires already knowing the exact content hash.
  */
 interface InstallContext {
 	baseDir: string
 	localRoot: string
 	allowPrivate: boolean
+	lockedLocalSum: string
 }
 
 // explicitContext is for specs typed by the operator.
@@ -54,6 +65,30 @@ func explicitContext(): InstallContext {
 func projectContext(configPath: string): InstallContext {
 	var dir: string = filepath.Dir(configPath)
 	return InstallContext{baseDir: dir, localRoot: dir, allowPrivate: false}
+}
+
+/**
+ * lockedLocalContext returns the project context, upgraded with the locked
+ * checksum only when the dependency is a local source declared in the
+ * manifest with exactly the source recorded in the lockfile. Anything
+ * else (manifest-only, lock-only, disagreeing sources, remote source, no
+ * checksum) keeps the confined project context.
+ */
+func lockedLocalContext(configPath: string, cfg: *domain.Config, name: string, dep: domain.Dependency): InstallContext {
+	var ctx = projectContext(configPath)
+	if (dep.Source == "" || dep.Sum == "" || strings.HasPrefix(dep.Source, "git+") || strings.Contains(dep.Source, "://")) {
+		return ctx
+	}
+	var spec, _, found = domain.FindConfigSpec(cfg, name)
+	if (!found) {
+		return ctx
+	}
+	var _, _, declaredSource = domain.DependencySpec(name, spec)
+	if (declaredSource != dep.Source) {
+		return ctx
+	}
+	ctx.lockedLocalSum = dep.Sum
+	return ctx
 }
 
 /**
@@ -106,9 +141,30 @@ func acquireGlobalLock(): (handle: *store.LockHandle, err: error) {
 }
 
 // Prints `gpm v<version> (<os>/<arch>)`; works without gecko.json.
-func runVersion(): error {
+func runVersion(args: []string): error {
+	if (len(args) > 0) {
+		return domain.NewUsageError(`unknown version argument ${quote(args[0])}: 'gpm version' takes no arguments`)
+	}
 	println(`gpm v${defaultVersion} (${runtime.GOOS}/${runtime.GOARCH})`)
 	return null
+}
+
+/**
+ * ExitCode reports the exit status of a script that ran and failed, so
+ * the composition root can propagate it exactly (a script exiting 7 makes
+ * gpm exit 7) without printing an extra error line. A script killed by a
+ * signal has no exit code; it maps to 1, still with no extra line.
+ */
+func ExitCode(err: error): (code: int, ok: boolean) {
+	var exitErr, isExit = errors.AsType[*exec.ExitError](err)
+	if (!isExit) {
+		return 0, false
+	}
+	code = exitErr.ExitCode()
+	if (code <= 0) {
+		code = 1
+	}
+	return code, true
 }
 
 /**
@@ -121,10 +177,23 @@ func runScriptArgs(args: []string): error {
 	if (err != null) {
 		return err
 	}
-	if (len(args) == 0) {
-		return error("gpm run requires a script name")
+	// A leading -- is a separator, not a script name: `gpm run -- hi`.
+	if (len(args) > 0 && args[0] == "--") {
+		args = args[1:]
 	}
-	return executeConfiguredScript(cfg, args[0], args[1:])
+	if (len(args) == 0) {
+		return domain.NewUsageError("gpm run requires a script name")
+	}
+	return executeConfiguredScript(cfg, args[0], scriptArgs(args[1:]))
+}
+
+// scriptArgs consumes one leading -- separator: `gpm run hi -- a b`
+// passes `a b` to the script, never a literal --. A second -- is data.
+func scriptArgs(args: []string): []string {
+	if (len(args) > 0 && args[0] == "--") {
+		return args[1:]
+	}
+	return args
 }
 
 /**
@@ -138,7 +207,7 @@ func runNamedScript(name: string, args: []string): error {
 	if (err != null) {
 		return err
 	}
-	return executeConfiguredScript(cfg, name, args)
+	return executeConfiguredScript(cfg, name, scriptArgs(args))
 }
 
 func executeConfiguredScript(cfg: *domain.Config, name: string, args: []string): error {
@@ -219,14 +288,14 @@ func parseDependencyArgs(command: string, args: []string): (dev: boolean, devSet
 		}
 		default {
 			if (strings.HasPrefix(arg, "-")) {
-				return false, false, false, null, error(`unknown ${command} flag ${quote(arg)}`)
+				return false, false, false, null, domain.NewUsageError(`unknown ${command} flag ${quote(arg)}`)
 			}
 			specs = append(specs, arg)
 		}
 		}
 	}
 	if (global && devSet) {
-		return false, false, false, null, error(`${command} does not support dev flags with --global`)
+		return false, false, false, null, domain.NewUsageError(`${command} does not support dev flags with --global`)
 	}
 	return dev, devSet, global, specs, null
 }
@@ -255,10 +324,167 @@ func ExtractGlobal(args: []string): (global: boolean, rest: []string) {
 }
 
 /**
+ * parseGlobalArgs is the strict parser for commands whose only option is
+ * -g/--global (list, clean, verify, audit, show). Unknown flags are usage
+ * errors instead of being ignored or treated as package names, so e.g.
+ * `gpm clean --bogus` deletes nothing. Names after -- are literal.
+ */
+func parseGlobalArgs(command: string, args: []string): (global: boolean, names: []string, err: error) {
+	global = false
+	names = make([]string, 0, len(args))
+	var i: int
+	for (i = 0; i < len(args); i++) {
+		var arg = args[i]
+		if (arg == "--") {
+			names = append(names, args[i+1:]...)
+			break
+		}
+		switch (arg) {
+		case "-g", "--global": {
+			global = true
+		}
+		default {
+			if (strings.HasPrefix(arg, "-")) {
+				return false, null, domain.NewUsageError(`unknown ${command} flag ${quote(arg)}`)
+			}
+			names = append(names, arg)
+		}
+		}
+	}
+	return global, names, null
+}
+
+// validateSpecs checks every spec locally before any of them is resolved,
+// so a malformed spec never reaches the network and a valid spec listed
+// before it is not half-installed first.
+func validateSpecs(specs: []string): error {
+	var spec: string
+	for (spec of specs) {
+		var err: error
+		if (err = domain.ValidateSpec(spec); err != null) {
+			return err
+		}
+	}
+	return null
+}
+
+/**
+ * validatePackageNames rejects empty, flag-like and spec-shaped names for
+ * commands that take plain module names (remove, update, verify, audit,
+ * show): `gpm verify --bogus` is a usage error, not a package lookup.
+ */
+func validatePackageNames(command: string, names: []string): error {
+	var name: string
+	for (name of names) {
+		if (name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, " \t\r\n")) {
+			return domain.NewUsageError(`invalid ${command} package name ${quote(name)}`)
+		}
+		if (strings.HasPrefix(name, "-")) {
+			return domain.NewUsageError(`unknown ${command} flag ${quote(name)}`)
+		}
+		if (strings.Contains(name, "=")) {
+			return domain.NewUsageError(`invalid ${command} package name ${quote(name)}: expected a module name, not a spec`)
+		}
+	}
+	return null
+}
+
+/**
+ * ValidateCommandArgs checks flag and spec shape before the composition
+ * root demands a manifest, so an unknown flag is reported as itself (and
+ * deletes/installs nothing) even outside a project. It deliberately does
+ * not check arity-too-few: `gpm run` with no script outside a project
+ * still reports the missing manifest first.
+ */
+func ValidateCommandArgs(command: string, args: []string): error {
+	switch (command) {
+	case "add", "install", "i": {
+		var label = command
+		if (label == "i") {
+			label = "install"
+		}
+		var _, _, _, specs, err = parseDependencyArgs(label, args)
+		if (err != null) {
+			return err
+		}
+		return validateSpecs(specs)
+	}
+	case "remove", "rm": {
+		var _, _, _, names, err = parseDependencyArgs("remove", args)
+		if (err != null) {
+			return err
+		}
+		return validatePackageNames("remove", names)
+	}
+	case "list", "ls", "clean": {
+		var label = command
+		if (label == "ls") {
+			label = "list"
+		}
+		var _, names, err = parseGlobalArgs(label, args)
+		if (err != null) {
+			return err
+		}
+		if (len(names) > 0) {
+			return domain.NewUsageError(`unexpected ${label} argument ${quote(names[0])}: 'gpm ${label}' takes no package names`)
+		}
+		return null
+	}
+	case "verify", "audit", "show": {
+		var _, names, err = parseGlobalArgs(command, args)
+		if (err != null) {
+			return err
+		}
+		if (command == "show" && len(names) > 1) {
+			return domain.NewUsageError("gpm show requires one module name")
+		}
+		return validatePackageNames(command, names)
+	}
+	case "update": {
+		var global, names, err = parseGlobalArgs(command, args)
+		if (err != null) {
+			return err
+		}
+		if (global) {
+			return domain.NewUsageError(`unknown update flag "-g": update works on the current project`)
+		}
+		return validatePackageNames(command, names)
+	}
+	case "info": {
+		var global, names, err = parseGlobalArgs(command, args)
+		if (err != null) {
+			return err
+		}
+		if (global) {
+			return domain.NewUsageError(`unknown info flag "-g": info reads registry metadata`)
+		}
+		if (len(names) > 1) {
+			return domain.NewUsageError("gpm info requires one module, optionally module@version")
+		}
+		return validateSpecs(names)
+	}
+	case "search", "find", "s", "se": {
+		var _, _, err = parseSearchArgs(args)
+		return err
+	}
+	case "version": {
+		if (len(args) > 0) {
+			return domain.NewUsageError(`unknown version argument ${quote(args[0])}: 'gpm version' takes no arguments`)
+		}
+		return null
+	}
+	}
+	return null
+}
+
+/**
  * addDependencies resolves specs, installs their sources and records them in
  * the manifest and lockfile. It is shared by gpm add and gpm install.
  */
 func addDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev: boolean, specs: []string, report: *report.InstallReport, ctx: InstallContext): (added: []string, err: error) {
+	if (err = validateSpecs(specs); err != null) {
+		return null, err
+	}
 	var configDeps = domain.ConfigDependencies(cfg, dev)
 	var lockDeps = domain.LockDependencies(lock, dev)
 	added = make([]string, 0, len(specs))
@@ -353,8 +579,11 @@ func runAdd(args: []string): error {
 	if (err != null) {
 		return err
 	}
+	if (err = validateSpecs(specs); err != null) {
+		return err
+	}
 	if (len(specs) == 0) {
-		return error("gpm add requires at least one package spec")
+		return domain.NewUsageError("gpm add requires at least one package spec")
 	}
 	if (global) {
 		return addGlobalDependencies(specs)
@@ -413,8 +642,11 @@ func runRemove(args: []string): error {
 	if (err != null) {
 		return err
 	}
+	if (err = validatePackageNames("remove", names); err != null) {
+		return err
+	}
 	if (len(names) == 0) {
-		return error("gpm remove requires at least one module name")
+		return domain.NewUsageError("gpm remove requires at least one module name")
 	}
 	if (global) {
 		return removeGlobalDependencies(names)
@@ -486,6 +718,9 @@ func runInstall(args: []string): error {
 	if (err != null) {
 		return err
 	}
+	if (err = validateSpecs(specs); err != null) {
+		return err
+	}
 	if (global) {
 		return installGlobalDependencies(specs)
 	}
@@ -518,6 +753,13 @@ func runInstall(args: []string): error {
 	var changed = false
 	var handled: map[string]boolean = {}
 	var declared = domain.ConfigSpecs(cfg)
+	var declaredName: string
+	for (declaredName of domain.SortedDesiredNames(declared)) {
+		var declaredSpec = strings.TrimSpace(declared[declaredName].Spec)
+		if (declaredName == "" || strings.TrimSpace(declaredName) != declaredName || strings.HasPrefix(declaredSpec, "=") || strings.HasPrefix(declaredSpec, "@")) {
+			return domain.NewUsageError(`invalid declared dependency ${quote(declaredName)} in gecko.json: fix the manifest entry or re-add it with 'gpm add'`)
+		}
+	}
 	var missing: []string = []
 	var name: string
 	for (name of domain.SortedDesiredNames(declared)) {
@@ -620,7 +862,7 @@ func runInstall(args: []string): error {
 		}
 		report.Resolve(cache, nameInstall, depLocked)
 		var errInstallLocked: error
-		if (errInstallLocked = installDependency(cache, nameInstall, &depLocked, projectContext(configPath)); errInstallLocked != null) {
+		if (errInstallLocked = installDependency(cache, nameInstall, &depLocked, lockedLocalContext(configPath, cfg, nameInstall, depLocked)); errInstallLocked != null) {
 			return error(`install ${nameInstall}`, errInstallLocked)
 		}
 		domain.SetLockedDependency(&lock, nameInstall, depLocked, depDev)
@@ -657,8 +899,19 @@ func runInstall(args: []string): error {
  * @param { []string } args - names of the modules to update.
  */
 func runUpdate(args: []string): error {
+	var global, names, errArgs = parseGlobalArgs("update", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (global) {
+		return domain.NewUsageError(`unknown update flag "-g": update works on the current project`)
+	}
+	if (errArgs = validatePackageNames("update", names); errArgs != null) {
+		return errArgs
+	}
+	args = names
 	if (len(args) == 0) {
-		return error("gpm update requires at least one module name")
+		return domain.NewUsageError("gpm update requires at least one module name")
 	}
 	var configPath, cfg, err = domain.FindConfig(".")
 	if (err != null) {
@@ -693,7 +946,7 @@ func runUpdate(args: []string): error {
 			return error(`resolve ${name}`, errResolve)
 		}
 		var errInstall: error
-		if (errInstall = installDependency(cache, name, &dep, projectContext(configPath)); errInstall != null) {
+		if (errInstall = installDependency(cache, name, &dep, lockedLocalContext(configPath, cfg, name, old)); errInstall != null) {
 			return error(`install ${name}`, errInstall)
 		}
 		domain.SetLockedDependency(&lock, name, dep, dev)
@@ -717,8 +970,14 @@ func runUpdate(args: []string): error {
  * @param { []string } args - optional `-g/--global` flag.
  */
 func runList(args: []string): error {
-	var global: boolean
-	if (global, _ = ExtractGlobal(args); global) {
+	var global, names, errArgs = parseGlobalArgs("list", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (len(names) > 0) {
+		return domain.NewUsageError(`unexpected list argument ${quote(names[0])}: 'gpm list' takes no package names`)
+	}
+	if (global) {
 		return listGlobalDependencies()
 	}
 	var configPath, cfg, err = domain.FindConfig(".")
@@ -730,8 +989,13 @@ func runList(args: []string): error {
 		return errLoadLock
 	}
 	var specs = domain.ConfigSpecs(cfg)
+	var merged = domain.SortedMergedNames(specs, &lock)
+	if (len(merged) == 0) {
+		println("gpm: no packages installed; run 'gpm add <package>' to add one")
+		return null
+	}
 	var name: string
-	for (name of domain.SortedMergedNames(specs, &lock)) {
+	for (name of merged) {
 		var dep, dev, locked = domain.LockedDependencyInfo(&lock, name)
 		var kind = ""
 		if (dev) {
@@ -767,31 +1031,31 @@ func parseSearchArgs(args: []string): (opts: domain.SearchOptions, terms: []stri
 		}
 		case arg == "--limit" || arg == "--searchlimit": {
 			if (i+1 >= len(args)) {
-				return domain.SearchOptions{}, null, error(`${arg} requires a number`)
+				return domain.SearchOptions{}, null, domain.NewUsageError(`${arg} requires a number`)
 			}
 			i++
 			var value, errParseLimit = strconv.Atoi(args[i])
 			if (errParseLimit != null) {
-				return domain.SearchOptions{}, null, error(`invalid limit ${quote(args[i])}`)
+				return domain.SearchOptions{}, null, domain.NewUsageError(`invalid limit ${quote(args[i])}`)
 			}
 			opts.Limit = value
 		}
 		case strings.HasPrefix(arg, "--limit="): {
 			var limitValue, errLimit = strconv.Atoi(strings.TrimPrefix(arg, "--limit="))
 			if (errLimit != null) {
-				return domain.SearchOptions{}, null, error(`invalid limit ${quote(arg)}`)
+				return domain.SearchOptions{}, null, domain.NewUsageError(`invalid limit ${quote(arg)}`)
 			}
 			opts.Limit = limitValue
 		}
 		case strings.HasPrefix(arg, "--searchlimit="): {
 			var searchLimitValue, errSearchLimit = strconv.Atoi(strings.TrimPrefix(arg, "--searchlimit="))
 			if (errSearchLimit != null) {
-				return domain.SearchOptions{}, null, error(`invalid limit ${quote(arg)}`)
+				return domain.SearchOptions{}, null, domain.NewUsageError(`invalid limit ${quote(arg)}`)
 			}
 			opts.Limit = searchLimitValue
 		}
 		case strings.HasPrefix(arg, "-"): {
-			return domain.SearchOptions{}, null, error(`unknown flag ${quote(arg)}`)
+			return domain.SearchOptions{}, null, domain.NewUsageError(`unknown search flag ${quote(arg)}`)
 		}
 		default {
 			terms = append(terms, arg)
@@ -799,7 +1063,7 @@ func parseSearchArgs(args: []string): (opts: domain.SearchOptions, terms: []stri
 		}
 	}
 	if (opts.Limit <= 0) {
-		opts.Limit = 20
+		return domain.SearchOptions{}, null, domain.NewUsageError(`invalid limit ${opts.Limit}: --limit must be a positive number`)
 	}
 	if (opts.Limit > 100) {
 		opts.Limit = 100
@@ -820,7 +1084,7 @@ func runSearch(args: []string): error {
 	}
 	var query = strings.TrimSpace(strings.Join(terms, " "))
 	if (query == "") {
-		return error("gpm search requires a query")
+		return domain.NewUsageError("gpm search requires a query")
 	}
 	var configPath = ""
 	var cfg: *domain.Config = null
@@ -862,11 +1126,15 @@ func runSearch(args: []string): error {
  * @param { []string } args - `module[@version]`; `-g` flag.
  */
 func runShow(args: []string): error {
-	var global: boolean
-	var rest: []string
-	global, rest = ExtractGlobal(args)
+	var global, rest, errArgs = parseGlobalArgs("show", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (errArgs = validatePackageNames("show", rest); errArgs != null) {
+		return errArgs
+	}
 	if (len(rest) != 1) {
-		return error("gpm show requires one module name")
+		return domain.NewUsageError("gpm show requires one module name")
 	}
 	if (global) {
 		return showGlobalDependency(rest[0])
@@ -917,8 +1185,19 @@ func runShow(args: []string): error {
  * @param { []string } args - `module[@version]`.
  */
 func runInfo(args: []string): error {
+	var global, names, errArgs = parseGlobalArgs("info", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (global) {
+		return domain.NewUsageError(`unknown info flag "-g": info reads registry metadata`)
+	}
+	args = names
 	if (len(args) != 1) {
-		return error("gpm info requires one module, optionally module@version")
+		return domain.NewUsageError("gpm info requires one module, optionally module@version")
+	}
+	if (errArgs = validateSpecs(args); errArgs != null) {
+		return errArgs
 	}
 	var configPath = ""
 	var cfg: *domain.Config = null
@@ -1172,9 +1451,14 @@ func verifyDependency(cache: string, name: string, dep: domain.Dependency): erro
  * @param { []string } args - specific modules; `-g` flag.
  */
 func runVerify(args: []string): error {
-	var global: boolean
-	var names: []string
-	if (global, names = ExtractGlobal(args); global) {
+	var global, names, errArgs = parseGlobalArgs("verify", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (errArgs = validatePackageNames("verify", names); errArgs != null) {
+		return errArgs
+	}
+	if (global) {
 		return verifyGlobalDependencies(names)
 	}
 	var configPath, cfg, err = domain.FindConfig(".")
@@ -1186,8 +1470,8 @@ func runVerify(args: []string): error {
 		return errLoadLock
 	}
 	var namesVerify = domain.AllLockedNames(&lock)
-	if (len(args) > 0) {
-		namesVerify = args
+	if (len(names) > 0) {
+		namesVerify = names
 	}
 	var verifyReport = report.NewVerifyReport(len(namesVerify), false)
 	var targets: []domain.VulnerabilityTarget = []
@@ -1232,9 +1516,14 @@ func runVerify(args: []string): error {
  * @param { []string } args - specific modules; `-g` flag.
  */
 func runAudit(args: []string): error {
-	var global: boolean
-	var names: []string
-	if (global, names = ExtractGlobal(args); global) {
+	var global, names, errArgs = parseGlobalArgs("audit", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (errArgs = validatePackageNames("audit", names); errArgs != null) {
+		return errArgs
+	}
+	if (global) {
 		return auditGlobalDependencies(names)
 	}
 	var configPath, cfg, err = domain.FindConfig(".")
@@ -1252,8 +1541,8 @@ func runAudit(args: []string): error {
 		return errLoadLock
 	}
 	var namesAudit = domain.AllLockedNames(&lock)
-	if (len(args) > 0) {
-		namesAudit = args
+	if (len(names) > 0) {
+		namesAudit = names
 	}
 	var targets: []domain.VulnerabilityTarget = []
 	var rawName: string
@@ -1428,8 +1717,14 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
  * @param { []string } args - optional `-g` flag.
  */
 func runClean(args: []string): error {
-	var global: boolean
-	if (global, _ = ExtractGlobal(args); global) {
+	var global, names, errArgs = parseGlobalArgs("clean", args)
+	if (errArgs != null) {
+		return errArgs
+	}
+	if (len(names) > 0) {
+		return domain.NewUsageError(`unexpected clean argument ${quote(names[0])}: 'gpm clean' takes no package names`)
+	}
+	if (global) {
 		return cleanGlobalCache()
 	}
 	var configPath, _, err = domain.FindConfig(".")
@@ -1452,6 +1747,9 @@ func runClean(args: []string): error {
 }
 
 func resolveGlobalSpec(lock: *domain.Lock, spec: string): (name: string, dep: domain.Dependency, err: error) {
+	if (err = domain.ValidateSpec(spec); err != null) {
+		return "", domain.Dependency{}, err
+	}
 	var requested: string
 	var source: string
 	name, requested, source = domain.ParseSpec(spec)
@@ -1484,6 +1782,10 @@ func resolveGlobalSpec(lock: *domain.Lock, spec: string): (name: string, dep: do
 }
 
 func addGlobalDependencies(specs: []string): error {
+	var errValidate: error
+	if (errValidate = validateSpecs(specs); errValidate != null) {
+		return errValidate
+	}
 	var releaseLock: *store.LockHandle
 	var lockErr: error
 	releaseLock, lockErr = acquireGlobalLock()
@@ -1521,6 +1823,10 @@ func addGlobalDependencies(specs: []string): error {
 }
 
 func installGlobalDependencies(specs: []string): error {
+	var errValidate: error
+	if (errValidate = validateSpecs(specs); errValidate != null) {
+		return errValidate
+	}
 	var releaseLock: *store.LockHandle
 	var lockErr: error
 	releaseLock, lockErr = acquireGlobalLock()
@@ -1698,7 +2004,7 @@ func listGlobalDependencies(): error {
 	}
 	var names = domain.AllLockedNames(&lock)
 	if (len(names) == 0) {
-		println("gpm: no global packages installed")
+		println("gpm: no global packages installed; run 'gpm add -g <package>' to add one")
 		return null
 	}
 	var name: string
@@ -2060,8 +2366,12 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
  * typed specs) and, for untrusted manifest/lockfile sources, confines it
  * to the project tree after resolving symlinks. A cloned repository must
  * not make `gpm install` copy ~/.ssh or a sibling tree into the cache.
+ * The single exception is ctx.lockedLocalSum (declared in the manifest
+ * and pinned in the lockfile): the outside path is reported so the caller
+ * can enforce the locked checksum on the staged copy. outside reports
+ * whether the resolved path escapes ctx.localRoot.
  */
-func localSourcePath(source: string, ctx: InstallContext): (path: string, isLocal: boolean, err: error) {
+func localSourcePath(source: string, ctx: InstallContext): (path: string, isLocal: boolean, outside: boolean, err: error) {
 	var candidate: string = source
 	if (!filepath.IsAbs(candidate)) {
 		candidate = filepath.Join(ctx.baseDir, candidate)
@@ -2072,14 +2382,14 @@ func localSourcePath(source: string, ctx: InstallContext): (path: string, isLoca
 	var pathLike: boolean = filepath.IsAbs(source) || strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || source == "." || source == ".."
 	if (err != null || !info.IsDir()) {
 		if (pathLike) {
-			return "", true, error(`local package source ${quote(source)} is not a directory`)
+			return "", true, false, error(`local package source ${quote(source)} is not a directory`)
 		}
-		return "", false, null
+		return "", false, false, null
 	}
 	var resolved: string
 	resolved, err = filepath.EvalSymlinks(candidate)
 	if (err != null) {
-		return "", true, error(`local package source ${quote(source)}`, err)
+		return "", true, false, error(`local package source ${quote(source)}`, err)
 	}
 	if (ctx.localRoot != "") {
 		var root: string
@@ -2089,14 +2399,17 @@ func localSourcePath(source: string, ctx: InstallContext): (path: string, isLoca
 		}
 		var rel: string
 		rel, err = filepath.Rel(root, resolved)
-		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
-			return "", true, error(`refusing local package source ${quote(source)}: it resolves outside the project; a cloned manifest may only use packages inside the project (add it explicitly with 'gpm add' if this is your own tree)`)
-		}
 		if (rel == ".") {
-			return "", true, error(`refusing local package source ${quote(source)}: it is the project itself`)
+			return "", true, false, error(`refusing local package source ${quote(source)}: it is the project itself`)
+		}
+		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+			if (ctx.lockedLocalSum == "") {
+				return "", true, true, error(`refusing local package source ${quote(source)}: it resolves outside the project; a cloned manifest may only use packages inside the project (add it explicitly with 'gpm add' if this is your own tree)`)
+			}
+			outside = true
 		}
 	}
-	return resolved, true, null
+	return resolved, true, outside, null
 }
 
 /**
@@ -2156,10 +2469,11 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: I
 	}
 	defer os.RemoveAll(stage)
 	var isLocalDir: boolean = false
+	var localOutside: boolean = false
 	if (!strings.HasPrefix(source, "git+") && !strings.Contains(source, "://")) {
 		var localPath: string
 		var isLocal: boolean
-		localPath, isLocal, err = localSourcePath(source, ctx)
+		localPath, isLocal, localOutside, err = localSourcePath(source, ctx)
 		if (err != null) {
 			return err
 		}
@@ -2243,9 +2557,16 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: I
 	/**
 	 * Remote sources are pinned by the recorded checksum: re-downloading
 	 * must not silently re-trust whatever the upstream serves today.
-	 * Local directories are exempt; they are the developer's own tree and
-	 * legitimately change between installs.
+	 * Local directories inside the project are exempt; they are the
+	 * developer's own tree and legitimately change between installs. A
+	 * local source outside the project restored from the manifest+lock
+	 * pin is not exempt: it is accepted only while its content still
+	 * hashes to the locked checksum, and re-pinning a changed tree is
+	 * the explicit `gpm add` the error names.
 	 */
+	if (isLocalDir && localOutside && ctx.lockedLocalSum != "" && sum != ctx.lockedLocalSum) {
+		return error(`checksum mismatch for ${name}: local source ${quote(domain.RedactSource(source))} changed since it was locked (got ${sum}, want ${ctx.lockedLocalSum}); run 'gpm add ${name}=${source}' to re-pin it explicitly`)
+	}
 	if (!isLocalDir && dep.Sum != "" && dep.Sum != sum) {
 		return error(`checksum mismatch for ${name}: got ${sum}, want ${dep.Sum} (upstream changed?)`)
 	}
@@ -2272,4 +2593,4 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: I
 	return null
 }
 
-export { ExtractGlobal }
+export { ExitCode, ExtractGlobal, ValidateCommandArgs }

@@ -579,6 +579,107 @@ func ParseSpec(spec: string): (name: string, version: string, source: string) {
 	return rest, version, explicitSource
 }
 
+/**
+ * UsageError is a command-line usage mistake (unknown flag, unexpected
+ * argument, malformed spec). The composition root exits with status 2 for
+ * it, like an unknown command, instead of the generic failure status 1.
+ */
+interface UsageError {
+	Message: string
+}
+
+func (e: *UsageError) Error(): string {
+	return e.Message
+}
+
+// NewUsageError builds a UsageError with the given message.
+func NewUsageError(message: string): error {
+	return &UsageError{Message: message}
+}
+
+// IsUsageError reports whether err is (or wraps) a UsageError.
+func IsUsageError(err: error): boolean {
+	var _, ok = errors.AsType[*UsageError](err)
+	return ok
+}
+
+// redactSpec renders a spec for an error message without leaking any
+// credential embedded in its source part.
+func redactSpec(spec: string): string {
+	var eq: int = strings.Index(spec, "=")
+	if (eq > 0) {
+		return spec[:eq+1] + RedactSource(spec[eq+1:])
+	}
+	return RedactSource(spec)
+}
+
+/**
+ * ValidateSpec rejects malformed package specs locally, before any network
+ * or filesystem work: an empty name or source around `=`, an empty version
+ * around `@`, surrounding whitespace, control characters and flag-like
+ * names are usage errors, not registry lookups. Valid forms are the ones
+ * ParseSpec accepts: `module`, `module@version`, `module=source` and a
+ * bare source (`git+https://host/repo`, `./local/path`).
+ */
+func ValidateSpec(spec: string): error {
+	var shown = quote(redactSpec(spec))
+	if (spec == "" || strings.TrimSpace(spec) != spec) {
+		return NewUsageError(`invalid package spec ${shown}: expected module, module@version or module=source`)
+	}
+	var ch: rune
+	for (ch of spec) {
+		if (ch < ' ' || ch == 0x7f) {
+			return NewUsageError(`invalid package spec ${shown}: control characters are not allowed`)
+		}
+	}
+	var namePart = spec
+	var source = ""
+	var eq: int = strings.Index(spec, "=")
+	if (eq == 0) {
+		return NewUsageError(`invalid package spec ${shown}: missing module name before "="`)
+	}
+	if (eq > 0) {
+		namePart = spec[:eq]
+		source = spec[eq+1:]
+		if (strings.TrimSpace(source) == "") {
+			return NewUsageError(`invalid package spec ${shown}: missing source after "="`)
+		}
+		if (strings.HasPrefix(source, "@")) {
+			return NewUsageError(`invalid package spec ${shown}: missing source before "@"`)
+		}
+		if (strings.HasSuffix(source, "@")) {
+			return NewUsageError(`invalid package spec ${shown}: missing version after "@"`)
+		}
+	}
+	if (strings.HasPrefix(namePart, "-")) {
+		return NewUsageError(`invalid package spec ${shown}: module name must not start with "-"`)
+	}
+	var sourceLikeName: boolean = strings.HasPrefix(namePart, "git+") || strings.Contains(namePart, "://")
+	if (!sourceLikeName && strings.ContainsAny(namePart, " \t")) {
+		return NewUsageError(`invalid package spec ${shown}: module name must not contain whitespace`)
+	}
+	var at: int = strings.LastIndex(namePart, "@")
+	if (at == 0) {
+		return NewUsageError(`invalid package spec ${shown}: missing module name before "@"`)
+	}
+	if (at > 0 && !sourceLikeName) {
+		var version = namePart[at+1:]
+		if (version == "") {
+			return NewUsageError(`invalid package spec ${shown}: missing version after "@"`)
+		}
+		if (strings.ContainsAny(version, " \t/@")) {
+			return NewUsageError(`invalid package spec ${shown}: invalid version ${quote(version)}`)
+		}
+		if (strings.Contains(namePart[:at], "@")) {
+			return NewUsageError(`invalid package spec ${shown}: expected module, module@version or module=source`)
+		}
+	}
+	if (at == len(namePart)-1 && sourceLikeName) {
+		return NewUsageError(`invalid package spec ${shown}: missing version after "@"`)
+	}
+	return null
+}
+
 func SourceFromSpec(name: string): string {
 	if (name == "") {
 		return ""
@@ -858,12 +959,14 @@ export {
 	FindConfig,
 	FindConfigSpec,
 	IsSourceSpec,
+	IsUsageError,
 	LoadLock,
 	Lock,
 	LockDependencies,
 	LockPathFor,
 	LockedDependencyInfo,
 	ModuleBase,
+	NewUsageError,
 	NormalizeVersion,
 	ParseSpec,
 	RedactSource,
@@ -878,7 +981,9 @@ export {
 	SortedDesiredNames,
 	SortedMergedNames,
 	SourceFromSpec,
+	UsageError,
 	ValidateSource,
+	ValidateSpec,
 	Vulnerability,
 	VulnerabilityTarget,
 	WriteJSON,

@@ -21,24 +21,62 @@ const (
 func parseInitArgs(args: []string): (dir: string, yes: boolean, err: error) {
 	dir = "."
 	yes = false
+	var seenDir = false
+	var literal = false
 	var arg: string
 	for (arg of args) {
-		switch (arg) {
-		case "-y", "--yes", "--defaults": {
-			yes = true
-		}
-		case "--": {
+		if (!literal && arg == "--") {
+			literal = true
 			continue
 		}
-		default {
-			if (strings.HasPrefix(arg, "-")) {
-				return "", false, error(`unknown init flag ${quote(arg)}`)
+		if (!literal) {
+			switch (arg) {
+			case "-y", "--yes", "--defaults": {
+				yes = true
+				continue
 			}
-			dir = arg
+			}
+			if (strings.HasPrefix(arg, "-")) {
+				return "", false, domain.NewUsageError(`unknown init flag ${quote(arg)}`)
+			}
 		}
+		if (arg == "") {
+			return "", false, domain.NewUsageError("gpm init requires a non-empty directory name")
 		}
+		if (seenDir) {
+			return "", false, domain.NewUsageError(`unexpected init argument ${quote(arg)}: 'gpm init' takes at most one directory`)
+		}
+		seenDir = true
+		dir = arg
 	}
 	return dir, yes, null
+}
+
+/**
+ * scaffoldEntry creates the entry point when it does not exist yet, so a
+ * fresh project builds and runs as created. An existing entry point is
+ * never overwritten, and an entry path escaping the project directory is
+ * refused instead of written.
+ */
+func scaffoldEntry(dir: string, main: string): error {
+	var clean: string = filepath.Clean(main)
+	if (main == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator))) {
+		return domain.NewUsageError(`invalid entry point ${quote(main)}: use a relative path inside the project`)
+	}
+	var path: string = filepath.Join(dir, clean)
+	var statErr: error
+	// Lstat: an existing entry, symlink included, is never written through.
+	if (_, statErr = os.Lstat(path); statErr == null) {
+		return null
+	} else if (!errors.Is(statErr, os.ErrNotExist)) {
+		return statErr
+	}
+	var err: error
+	if (err = os.MkdirAll(filepath.Dir(path), 0o755); err != null) {
+		return err
+	}
+	var content = "package main\n\nfunc main() {\n\tprintln(\"Hello, Gecko!\")\n}\n"
+	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 /**
@@ -111,7 +149,10 @@ func Init(args: []string): error {
 		Main:        defaultMain,
 		Type:        "common",
 		Scripts: {
-			"test": "echo \"Error: no test specified\" && exit 1",
+			"start": "gecko run",
+			"dev":   "gecko run",
+			"build": "gecko build",
+			"test":  "echo \"Error: no test specified\" && exit 1",
 		},
 	}
 	var interactive = false
@@ -131,9 +172,15 @@ func Init(args: []string): error {
 			cfg.Version = promptDefault(reader, "Version", cfg.Version)
 			cfg.Description = promptDefault(reader, "Description", cfg.Description)
 			cfg.Main = promptDefault(reader, "Entry point", cfg.Main)
+			cfg.Scripts["start"] = promptDefault(reader, "start script", cfg.Scripts["start"])
+			cfg.Scripts["dev"] = promptDefault(reader, "dev script", cfg.Scripts["dev"])
+			cfg.Scripts["build"] = promptDefault(reader, "build script", cfg.Scripts["build"])
 			cfg.Scripts["test"] = promptDefault(reader, "test script", cfg.Scripts["test"])
 			println()
 		}
+	}
+	if (err = scaffoldEntry(dir, cfg.Main); err != null) {
+		return err
 	}
 	if (err = domain.WriteJSON(configPath, cfg); err != null) {
 		return err
@@ -142,8 +189,9 @@ func Init(args: []string): error {
 	if (interactive) {
 		println()
 		println("Your project is ready. Next steps:")
+		println("  gpm start           run the project")
+		println("  gpm build           build the project")
 		println("  gpm add <package>   add a dependency")
-		println("  gpm run <script>    run a script from gecko.json")
 	}
 	return null
 }
