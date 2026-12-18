@@ -967,6 +967,10 @@ check_invalid gkdoc-mismatch 'main.gk:4:13 GkDoc @param "name" type does not mat
 check_type_error_diagnostic
 check_gkdoc_hint
 check_missing_type_default
+check_invalid throw-null 'main.gk:4:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid_throw_null.gk'
+check_invalid slice-compare 'main.gk:6:10 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
+check_invalid missing-method 'main.gk:11:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
+check_invalid func-literal-no-result "main.gk:4:26 func literal returns a value but declares no result type: write 'func(): Type { ... }' with the result type, or use an arrow '(...) => { ... }', whose result is inferred" 'invalid_func_literal_no_result.gk'
 check_invalid_manifest_type
 
 echo "examples: ok"

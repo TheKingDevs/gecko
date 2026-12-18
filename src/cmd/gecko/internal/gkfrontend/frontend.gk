@@ -1107,6 +1107,32 @@ func gkSkipComments(tokens: []GkToken, from: int): int {
 	return i
 }
 
+/**
+ * gkContinuesNextLine reports whether a newline at index continues
+ * the statement: a trailing operator means the expression resumes
+ * on the next line, as in a string concatenation split after '+'.
+ * A newline after a value ends the statement. A trailing '?' is
+ * the optional postfix of a type, never a ternary split, so it
+ * ends the statement too.
+ */
+func gkContinuesNextLine(tokens: []GkToken, newline: int): bool {
+	var i: int = newline - 1
+	while (i >= 0 && (tokens[i].kind == gkTokenNewline ||
+		tokens[i].kind == gkTokenComment)) {
+		i--
+	}
+	if (i < 0 || tokens[i].kind != gkTokenPunct) {
+		return false
+	}
+	switch (tokens[i].text) {
+	case "+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "|", "^",
+	".", ",", ":", "=>": {
+		return true
+	}
+	}
+	return false
+}
+
 func gkDelimitersMatch(open: string, close: string): bool {
 	return (open == "(" && close == ")") || (open == "[" && close == "]") || (open == "{" && close == "}")
 }
@@ -1421,90 +1447,135 @@ func (s: *GkAnnotationScanner) scanVar(from: int, to: int, kind: string, grouped
 		s.fail(at, `${kind} requires a name: use '${kind} name = value'`)
 		return i
 	}
-	var explicit: bool = false
-	var typeTokens: []GkToken = []GkToken{}
+	/**
+	 * One declaration is a name list with one shared type written
+	 * on the last name (as in
+	 * 'var q, r: int = split(7)'), and one value list after a single
+	 * '=': 'var i, j = 0, n' pairs i with 0 and j with n, while a
+	 * single call value may feed every name. A grouped declaration
+	 * holds several such entries separated by newlines or semicolons.
+	 */
 	while (i < to && s.err == null) {
-		i = gkSkipTriviaIndex(s.tokens, i)
-		if (i >= to || gkIsPunctToken(s.tokens[i], ";") || gkIsPunctToken(s.tokens[i], ")")) {
-			return i
-		}
-		if (s.tokens[i].kind != gkTokenIdent) {
-			return i
-		}
-		var name: GkToken = s.tokens[i]
-		var rawNext: int = gkSkipComments(s.tokens, i+1)
-		var ended: bool = rawNext >= to || s.tokens[rawNext].kind == gkTokenNewline ||
-		gkIsPunctToken(s.tokens[rawNext], ";") || gkIsPunctToken(s.tokens[rawNext], "}") ||
-		gkIsPunctToken(s.tokens[rawNext], ")")
-		i = gkSkipTriviaIndex(s.tokens, i+1)
-		if (i < to && gkIsPunctToken(s.tokens[i], ":") && !ended) {
-			explicit = true
+		var names: []GkToken = []GkToken{}
+		var nameTypes: [][]GkToken = [][]GkToken{}
+		var endedDecl: bool = false
+		while (i < to && s.err == null) {
+			i = gkSkipTriviaIndex(s.tokens, i)
+			if (i >= to || s.tokens[i].kind != gkTokenIdent) {
+				return i
+			}
+			var name: GkToken = s.tokens[i]
+			names = append(names, name)
+			nameTypes = append(nameTypes, []GkToken{})
+			var rawNext: int = gkSkipComments(s.tokens, i+1)
+			var ended: bool = rawNext >= to || s.tokens[rawNext].kind == gkTokenNewline ||
+			gkIsPunctToken(s.tokens[rawNext], ";") || gkIsPunctToken(s.tokens[rawNext], "}") ||
+			gkIsPunctToken(s.tokens[rawNext], ")")
 			i = gkSkipTriviaIndex(s.tokens, i+1)
-			var end: int = gkFindTypeEnd(s.tokens, i, "=,;)}", false)
-			if (end <= i) {
-				var at: GkToken = name
-				if (i < to) {
-					at = s.tokens[i]
+			if (i < to && gkIsPunctToken(s.tokens[i], ":") && !ended) {
+				i = gkSkipTriviaIndex(s.tokens, i+1)
+				var end: int = gkFindTypeEnd(s.tokens, i, "=,;)}", false)
+				if (end <= i) {
+					var at: GkToken = name
+					if (i < to) {
+						at = s.tokens[i]
+					}
+					s.fail(at, `missing type after ':' for ${quote(name.text)}`)
+					return i
 				}
-				s.fail(at, `missing type after ':' for ${quote(name.text)}`)
+				nameTypes[len(nameTypes)-1] = s.tokens[i:end]
+				i = end
+			} else if (ended || i >= to) {
+				endedDecl = true
+				break
+			} else if (!gkIsPunctToken(s.tokens[i], "=") && !gkIsPunctToken(s.tokens[i], ",")) {
+				s.fail(s.tokens[i], `variable types require ':': use '${name.text}: Type'`)
 				return i
 			}
-			typeTokens = s.tokens[i:end]
-			i = end
-		} else if (ended || i >= to) {
-			if (grouped) {
-				return i
+			i = gkSkipComments(s.tokens, i)
+			if (i < to && gkIsPunctToken(s.tokens[i], ",")) {
+				if (len(nameTypes[len(nameTypes)-1]) > 0) {
+					// Only the last name carries the shared type:
+					// 'var a: int, b: string' is not a declaration
+					// form, and the compiler's comma error does not
+					// teach the spellings that are.
+					s.fail(s.tokens[i], `names in one ${kind} declaration share a single type: use '${kind} a, b: Type = ...' or separate declarations`)
+					return i
+				}
+				i++
+				continue
 			}
-			if (kind == "const") {
-				s.fail(name, `const ${name.text} requires a value: use 'const ${name.text} = value'`)
-			} else {
-				s.fail(name, `var ${name.text} requires a type or a value: use 'var ${name.text}: Type' or 'var ${name.text} = value'`)
-			}
-			return i
-		} else if (!gkIsPunctToken(s.tokens[i], "=") && !gkIsPunctToken(s.tokens[i], ",")) {
-			s.fail(s.tokens[i], `variable types require ':': use '${name.text}: Type'`)
+			break
+		}
+		if (len(names) == 0) {
 			return i
 		}
-		i = gkSkipComments(s.tokens, i)
+		var lastName: GkToken = names[len(names)-1]
+		var lastType: []GkToken = nameTypes[len(nameTypes)-1]
 		var hasValue: bool = false
-		if (i < to && gkIsPunctToken(s.tokens[i], "=")) {
+		if (!endedDecl && i < to && gkIsPunctToken(s.tokens[i], "=")) {
 			var equals: GkToken = s.tokens[i]
-			if (s.typed && !explicit) {
-				s.fail(equals, `typed mode requires explicit types: use '${name.text}: Type'`)
+			if (s.typed && len(lastType) == 0) {
+				s.fail(equals, `typed mode requires explicit types: use '${lastName.text}: Type'`)
 				return i
 			}
 			i = gkSkipTriviaIndex(s.tokens, i+1)
 			if (i >= to || gkIsPunctToken(s.tokens[i], ";") || gkIsPunctToken(s.tokens[i], "}")) {
-				s.fail(equals, `${kind} ${name.text} requires a value after '='`)
+				s.fail(equals, `${kind} ${lastName.text} requires a value after '='`)
 				return i
 			}
 			hasValue = true
-			var valueStart: int = i
-			var end__gk2: int = gkFindExprEnd(s.tokens, i)
-			s.scan(i, end__gk2)
-			s.checkVarType(name, typeTokens, valueStart, end__gk2)
-			i = end__gk2
+			var valueStarts: []int = []int{}
+			var valueEnds: []int = []int{}
+			while (i < to && s.err == null) {
+				var valueStart: int = i
+				var valueEnd: int = gkFindExprEnd(s.tokens, i)
+				if (valueEnd <= i) {
+					break
+				}
+				s.scan(i, valueEnd)
+				valueStarts = append(valueStarts, valueStart)
+				valueEnds = append(valueEnds, valueEnd)
+				i = gkSkipComments(s.tokens, valueEnd)
+				if (len(valueStarts) < len(names) && i < to &&
+					gkIsPunctToken(s.tokens[i], ",")) {
+					i = gkSkipTriviaIndex(s.tokens, i+1)
+					continue
+				}
+				break
+			}
+			if (len(valueStarts) == len(names)) {
+				var k: int
+				for (k = 0; k < len(names); k++) {
+					var typeTokens: []GkToken = nameTypes[k]
+					if (len(typeTokens) == 0) {
+						typeTokens = lastType
+					}
+					s.checkVarType(names[k], typeTokens, valueStarts[k], valueEnds[k])
+				}
+			}
 		}
-		i = gkSkipComments(s.tokens, i)
-		if (i < to && gkIsPunctToken(s.tokens[i], ",")) {
+		if (!hasValue && !grouped) {
+			if (kind == "const") {
+				s.fail(lastName, `const ${lastName.text} requires a value: use 'const ${lastName.text} = value'`)
+				return i
+			}
+			if (len(lastType) == 0) {
+				s.fail(lastName, `var ${lastName.text} requires a type or a value: use 'var ${lastName.text}: Type' or 'var ${lastName.text} = value'`)
+				return i
+			}
+		}
+		if (!grouped) {
+			return i
+		}
+		i = gkSkipTriviaIndex(s.tokens, i)
+		if (i < to && gkIsPunctToken(s.tokens[i], ";")) {
 			i++
-			explicit = false
-			typeTokens = []GkToken{}
 			continue
 		}
-		if (kind == "const" && !grouped && !hasValue) {
-			s.fail(name, `const ${name.text} requires a value: use 'const ${name.text} = value'`)
+		if (i >= to || s.tokens[i].kind != gkTokenIdent) {
 			return i
 		}
-		if (s.typed && !explicit) {
-			var at: GkToken = name
-			if (i < to) {
-				at = s.tokens[i]
-			}
-			s.fail(at, `typed mode requires explicit types: use '${name.text}: Type'`)
-			return i
-		}
-		return i
 	}
 	return i
 }
@@ -1691,12 +1762,63 @@ func (s: *GkAnnotationScanner) scanPart(from: int, to: int, mode: gkAnnotationMo
 		}
 	}
 	case gkGroupResults: {
-		if (gkSignificantCount(s.tokens, first, last) > 1) {
+		if (!gkIsUnnamedResultType(s.tokens, first, last)) {
 			s.fail(s.tokens[first], `named results require ':': use 'name: Type'`)
 			return
 		}
 	}
 	}
+}
+
+/**
+ * gkIsUnnamedResultType reports whether one result part without a
+ * colon is a bare type, as in '(driver.Conn, error)',
+ * '([]string, error)', '(map[string]int, error)', '(*int, error)'
+ * or '(chan int, error)'. A name followed by a type ('err error',
+ * 'xs []string', 'conn driver.Conn') is a named result missing its
+ * ':' and returns false. A generic type ends at its closing
+ * bracket ('Pair[int]'), which separates it from a named slice or
+ * array result.
+ */
+func gkIsUnnamedResultType(tokens: []GkToken, from: int, to: int): bool {
+	var first: int = gkSkipTriviaIndex(tokens, from)
+	if (first >= to) {
+		return true
+	}
+	var tok: GkToken = tokens[first]
+	if (tok.kind == gkTokenPunct) {
+		// Pointer, slice, array, parenthesized and receive-only
+		// channel types start with punctuation, never with a name.
+		return tok.text == "*" || tok.text == "[" || tok.text == "(" ||
+		(tok.text == "<" && first+1 < to && gkIsPunctToken(tokens[first+1], "-"))
+	}
+	if (tok.kind != gkTokenIdent) {
+		return false
+	}
+	switch (tok.text) {
+	case "chan", "map", "func", "interface": {
+		return true
+	}
+	}
+	var second: int = gkSkipTriviaIndex(tokens, first+1)
+	if (second >= to) {
+		return true
+	}
+	var next: GkToken = tokens[second]
+	if (gkIsPunctToken(next, ".") || gkIsPunctToken(next, "?")) {
+		// A qualified type ('driver.Conn') or an optional ('User?').
+		return true
+	}
+	if (gkIsPunctToken(next, "[")) {
+		var close: int = gkMatchDelimiter(tokens, second)
+		if (close < 0 || close >= to) {
+			return false
+		}
+		var after: int = gkSkipTriviaIndex(tokens, close+1)
+		return after >= to ||
+		(after+1 >= to && gkIsPunctToken(tokens[after], "?"))
+	}
+	return false
 }
 
 /**
@@ -3595,7 +3717,8 @@ func (c: *GkNullCheck) stmtEnd(from: int, to: int): int {
 	var i: int
 	for (i = from; i < to; i++) {
 		var tok: GkToken = c.tokens[i]
-		if (depth == 0 && tok.kind == gkTokenNewline) {
+		if (depth == 0 && tok.kind == gkTokenNewline &&
+			!gkContinuesNextLine(c.tokens, i)) {
 			return i
 		}
 		if (tok.kind != gkTokenPunct) {
@@ -5151,9 +5274,16 @@ func (c: *GkNullCheck) pushPending(isCall: bool) {
 	c.shared.pending = append(c.shared.pending, &GkNullFrame{isCall: isCall})
 }
 
-// addPending queues a variable for invalidation in the open frame.
-func (c: *GkNullCheck) addPending(v: *GkNullVar) {
-	if (v == null || !v.optional) {
+/**
+ * addPending queues a variable for invalidation in the open frame.
+ * A declared optional and a local with a proven state both queue:
+ * passing '&target' to a call (the errors.As idiom) lets the callee
+ * assign through the pointer, so an always-null proof about target
+ * no longer holds once the call returns.
+ */
+func (c: *GkNullCheck) addPending(v: *GkNullVar, scope: *GkNullScope) {
+	if (v == null ||
+		(!v.optional && c.effectiveState(scope, v) == gkNullUnknown)) {
 		return
 	}
 	var n: int = len(c.shared.pending)
@@ -5197,18 +5327,28 @@ func (c: *GkNullCheck) popPending(scope: *GkNullScope, apply: bool) {
 }
 
 /**
- * applyInvalidations widens variables to maybe-null here and
- * records the invalidation so enclosing condition facts about them
- * can be dropped.
+ * applyInvalidations widens variables here and records the
+ * invalidation so enclosing condition facts about them can be
+ * dropped. A declared optional widens to maybe-null and must be
+ * checked again; a raw pointer-like local returns to the trusted
+ * unknown state of a parameter, because the call that received
+ * its address may have assigned any value through it, which is
+ * what makes 'if (errors.As(err, &target)) { target.code }' valid
+ * after 'var target: *ApiError'.
  */
 func (c: *GkNullCheck) applyInvalidations(scope: *GkNullScope, vars: []*GkNullVar) {
 	var v: *GkNullVar
 	for (v of vars) {
-		if (!v.optional && v.state == gkNullUnknown) {
+		if (!v.optional && v.state == gkNullUnknown &&
+			c.effectiveState(scope, v) == gkNullUnknown) {
 			continue
 		}
-		v.state = gkNullMaybe
-		scope.facts[v] = gkNullMaybe
+		var widened: gkNullState = gkNullMaybe
+		if (!v.optional) {
+			widened = gkNullUnknown
+		}
+		v.state = widened
+		scope.facts[v] = widened
 		c.shared.invalidated = append(c.shared.invalidated, v)
 		c.recordAssigned(v)
 	}
@@ -6951,7 +7091,7 @@ func (c: *GkNullCheck) scanExpr(from: int, to: int, scope: *GkNullScope): (info:
 		}
 		case "&": {
 			if (inner.v != null && inner.kind == "local") {
-				c.addPending(inner.v)
+				c.addPending(inner.v, scope)
 			}
 			return &GkNullInfo{state: gkNullNonNull, kind: "expr", text: "&" + inner.text}, null
 		}
@@ -10071,7 +10211,15 @@ func (p: *GkParser) parseStmt(): (_gkret0: gkStmt, _gkret1: error) {
 		if (tok.text == "{") {
 			return p.parseBlock()
 		}
-		return null, p.fail(tok, `unexpected token ${quote(tok.text)} in statement`)
+		// A receive statement ('<-ch') discards the received value,
+		// the channel counterpart of a send statement, and a
+		// dereference assignment ('*p = value') writes through a
+		// pointer; both are simple statements.
+		var isReceive: bool = tok.text == "<" && p.pos+1 < len(p.tokens) &&
+		p.tokens[p.pos+1].text == "-"
+		if (!isReceive && tok.text != "*") {
+			return null, p.fail(tok, `unexpected token ${quote(tok.text)} in statement`)
+		}
 	}
 	switch (tok.text) {
 	case "if": {
@@ -10103,7 +10251,8 @@ func (p: *GkParser) parseStmt(): (_gkret0: gkStmt, _gkret1: error) {
 	var depth: int = 0
 	while (p.cur().kind != gkTokenEOF) {
 		tok = p.cur()
-		if (depth == 0 && tok.kind == gkTokenNewline) {
+		if (depth == 0 && tok.kind == gkTokenNewline &&
+			!gkContinuesNextLine(p.tokens, p.pos)) {
 			break
 		}
 		if (depth == 0 && gkIsSemi(tok)) {
@@ -10289,6 +10438,11 @@ func (p: *GkParser) parseThrow(): (_gkret0: *GkThrow, _gkret1: error) {
 	var depth: int = 0
 	while (p.cur().kind != gkTokenEOF) {
 		var tok: GkToken = p.cur()
+		if (depth == 0 && tok.kind == gkTokenNewline &&
+			gkContinuesNextLine(p.tokens, p.pos)) {
+			p.advance()
+			continue
+		}
 		if (depth == 0 && (tok.kind == gkTokenNewline || tok.text == ";" || tok.text == "}")) {
 			break
 		}
@@ -10302,6 +10456,24 @@ func (p: *GkParser) parseThrow(): (_gkret0: *GkThrow, _gkret1: error) {
 	var tokens: []GkToken = p.tokens[start:p.pos]
 	if (len(tokens) == 0) {
 		return null, p.fail(keyword, `throw requires an expression`)
+	}
+	var lo: int = gkSkipTriviaIndex(tokens, 0)
+	var hi: int = len(tokens)
+	while (hi > lo && (tokens[hi-1].kind == gkTokenNewline ||
+		tokens[hi-1].kind == gkTokenComment || gkIsSemi(tokens[hi-1]))) {
+		hi--
+	}
+	while (hi-lo > 2 && gkIsPunctToken(tokens[lo], "(") &&
+		gkMatchDelimiter(tokens, lo) == hi-1) {
+		lo = gkSkipTriviaIndex(tokens, lo+1)
+		hi--
+		while (hi > lo && (tokens[hi-1].kind == gkTokenNewline ||
+			tokens[hi-1].kind == gkTokenComment)) {
+			hi--
+		}
+	}
+	if (hi-lo == 1 && gkIsIdentToken(tokens[lo], "null")) {
+		return null, p.fail(tokens[lo], "throw null is not supported: throw an error value, as in throw error(\"message\") or throw `message: ${err}`")
 	}
 	var err: error
 	if (err = p.checkRaw(tokens); err != null) {
@@ -11236,12 +11408,20 @@ func FuncDecls(file: *File): []FuncDecl {
 				paramCount++
 			}
 		}
+		var resultCount: int = 0
+		var resultName: string = ""
+		for (tok of result) {
+			if (tok.kind != gkTokenNewline && tok.kind != gkTokenComment) {
+				resultCount++
+				resultName = tok.text
+			}
+		}
 		decls = append(decls, FuncDecl{
 			Name: name,
 			Line: decl.header[first].line,
 			Receiver: receiver,
 			Params: paramCount,
-			Results: len(result) > 0,
+			Results: resultCount > 0 && !(resultCount == 1 && resultName == "void"),
 		})
 	}
 	return decls
@@ -12371,8 +12551,170 @@ func gkTranslateDiagMsg(diag: *GkDiag, ctx: DiagContext, all: []*GkDiag): string
 			}
 		}
 	}
+	/**
+	 * A func literal without a result type does not infer one from
+	 * its return statements the way an arrow does, so the compiler
+	 * reports the return and then restates the consequence at every
+	 * use of the literal. Teach the two spellings that work and drop
+	 * the restatements: one diagnostic, at the return.
+	 */
+	if (strings.Contains(msg, "too many return values") &&
+		gkDiagInUntypedFuncLiteral(diag)) {
+		return "func literal returns a value but declares no result type: write 'func(): Type { ... }' with the result type, or use an arrow '(...) => { ... }', whose result is inferred"
+	}
+	if (strings.Contains(msg, "(no value) used as value") ||
+		strings.HasPrefix(msg, "cannot use func()")) {
+		var other3: *GkDiag
+		for (other3 of all) {
+			// The primary may already carry its translated message,
+			// because translation rewrites each diagnostic in place.
+			if (other3 != diag && other3.file == diag.file &&
+				(strings.HasPrefix(other3.msg, "func literal returns a value") ||
+					(strings.Contains(other3.msg, "too many return values") &&
+						gkDiagInUntypedFuncLiteral(other3)))) {
+				return ""
+			}
+		}
+	}
 	msg = gkDiagShape(msg, diag, ctx)
 	return gkScrubDiagNames(msg, ctx, sourceLine)
+}
+
+/**
+ * gkDiagInUntypedFuncLiteral reports whether the diagnostic sits
+ * inside a func literal that declares no result type: the innermost
+ * enclosing function or arrow body decides, so a return inside a
+ * nested typed literal, a named function, a method or an arrow
+ * does not count.
+ */
+func gkDiagInUntypedFuncLiteral(diag: *GkDiag): bool {
+	if (diag.source == null || len(diag.source.Src) == 0) {
+		return false
+	}
+	var offset: int = diag.col - 1
+	var line: int = 1
+	var i: int
+	for (i = 0; i < len(diag.source.Src) && line < diag.line; i++) {
+		if (diag.source.Src[i] == '\n') {
+			line++
+			if (line == diag.line) {
+				offset = offset + i + 1
+			}
+		}
+	}
+	var tokens: []GkToken = gkTokenize(diag.source.Src)
+	var bestOpen: int = -1
+	var bestUntyped: bool = false
+	var t: int
+	for (t = 0; t < len(tokens); t++) {
+		var bodyOpen: int = -1
+		var untyped: bool = false
+		if (gkIsPunctToken(tokens[t], "=>")) {
+			var next: int = gkSkipTriviaIndex(tokens, t+1)
+			if (next < len(tokens) && gkIsPunctToken(tokens[next], "{")) {
+				bodyOpen = next
+			}
+		} else if (gkIsIdentToken(tokens[t], "func")) {
+			bodyOpen, untyped = gkDiagFuncBody(tokens, t)
+		}
+		if (bodyOpen < 0 || tokens[bodyOpen].offset > offset) {
+			continue
+		}
+		var bodyClose: int = gkMatchDelimiter(tokens, bodyOpen)
+		if (bodyClose < 0 || offset > tokens[bodyClose].end) {
+			continue
+		}
+		// A func type in the same declaration ('var f: func(): int =
+		// func() { ... }') resolves to the literal's brace as its
+		// apparent body; the literal itself wins that tie.
+		if (tokens[bodyOpen].offset > bestOpen ||
+			(tokens[bodyOpen].offset == bestOpen && untyped)) {
+			bestOpen = tokens[bodyOpen].offset
+			bestUntyped = untyped
+		}
+	}
+	return bestOpen >= 0 && bestUntyped
+}
+
+/**
+ * gkDiagFuncBody finds the body brace of the function starting at
+ * the 'func' token and whether it is a literal with no declared
+ * result. Named declarations and receiver methods are never
+ * untyped literals.
+ */
+func gkDiagFuncBody(tokens: []GkToken, at: int): (bodyOpen: int, untyped: bool) {
+	var j: int = gkSkipTriviaIndex(tokens, at+1)
+	var named: bool = false
+	if (j < len(tokens) && tokens[j].kind == gkTokenIdent) {
+		named = true
+		j = gkSkipTriviaIndex(tokens, j+1)
+	}
+	var round: int
+	for (round = 0; round < 2; round++) {
+		if (j < len(tokens) && gkIsPunctToken(tokens[j], "[")) {
+			var close: int = gkMatchDelimiter(tokens, j)
+			if (close < 0) {
+				return -1, false
+			}
+			j = gkSkipTriviaIndex(tokens, close+1)
+		}
+		if (j >= len(tokens) || !gkIsPunctToken(tokens[j], "(")) {
+			return -1, false
+		}
+		var close2: int = gkMatchDelimiter(tokens, j)
+		if (close2 < 0) {
+			return -1, false
+		}
+		j = gkSkipTriviaIndex(tokens, close2+1)
+		if (!named && round == 0 && j < len(tokens) &&
+			tokens[j].kind == gkTokenIdent) {
+			// A receiver group followed by the method name.
+			named = true
+			j = gkSkipTriviaIndex(tokens, j+1)
+			continue
+		}
+		break
+	}
+	if (j < len(tokens) && gkIsPunctToken(tokens[j], "{")) {
+		return j, !named
+	}
+	if (j >= len(tokens) || !gkIsPunctToken(tokens[j], ":")) {
+		return -1, false
+	}
+	var depth: int = 0
+	var i: int
+	for (i = j + 1; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[": {
+			depth++
+		}
+		case ")", "]": {
+			depth--
+		}
+		case "{": {
+			if (depth == 0) {
+				var prev: int = gkPrevSignificantIndex(tokens, i)
+				if (prev >= 0 && gkIsIdentToken(tokens[prev], "interface")) {
+					depth++
+					continue
+				}
+				return i, false
+			}
+			depth++
+		}
+		case "}": {
+			if (depth == 0) {
+				return -1, false
+			}
+			depth--
+		}
+		}
+	}
+	return -1, false
 }
 
 // gkDiagShape translates known compiler message shapes.
@@ -12516,6 +12858,22 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 	if (strings.Contains(msg, "too many return values") ||
 		strings.Contains(msg, "not enough return values")) {
 		return msg + ": match the number of results the function declares"
+	}
+	if (strings.Contains(msg, "can only be compared to nil")) {
+		var expr2: string = strings.TrimPrefix(msg, "invalid operation: ")
+		var kind: string = ""
+		var open: int = strings.Index(expr2, " (")
+		if (open > 0) {
+			kind = expr2[open+2:]
+			kind = kind[:strings.Index(kind, " can only")]
+			expr2 = expr2[:open]
+		}
+		var out2: string = "cannot compare " + expr2 + ": " + kind +
+		" values can only be compared to null"
+		if (kind == "slice" || kind == "map") {
+			out2 = out2 + "; compare their contents or length instead"
+		}
+		return out2
 	}
 	if (strings.Contains(msg, "cannot use nil")) {
 		return strings.Replace(msg, "nil", "null", 1) + ": only an optional type can hold null, as in 'User?'"
@@ -12783,6 +13141,11 @@ func gkScrubDiagNames(msg: string, ctx: DiagContext, sourceLine: string): string
 		}
 		out = gkReplaceDiagName(out, key, written, sourceLine)
 	}
+	if (!gkDiagLineHasIdent(sourceLine, "nil")) {
+		// The compiler's nil is Gecko's null; a line that itself
+		// writes nil keeps its spelling so the name still matches.
+		out = gkReplaceDiagName(out, "nil", "null", sourceLine)
+	}
 	out = strings.ReplaceAll(out, "struct literal", "shape literal")
 	out = strings.ReplaceAll(out, "interface type any", "any")
 	out = strings.ReplaceAll(out, "untyped ", "")
@@ -12804,6 +13167,16 @@ func gkReplaceDiagName(msg: string, lowered: string, written: string, sourceLine
 			(i == 0 || !gkIsDiagIdentByte(msg[i-1])) &&
 			(i+len(lowered) >= len(msg) || !gkIsDiagIdentByte(msg[i+len(lowered)]))) {
 			var before: string = msg[:i]
+			/**
+			 * A lowered spelling in a type or member position maps
+			 * back even when the line also writes it as a variable:
+			 * 'declare nope on a' names class A, while the selector
+			 * in '(in a.nope)' is the variable as written and stays.
+			 * A selector base alone is not a type position, because
+			 * 'animal.nope' on a line writing 'animal' is that
+			 * variable; on a line that never writes the lowered
+			 * spelling, every occurrence is the compiler's name.
+			 */
 			var typePosition: bool = strings.HasSuffix(before, "*") ||
 			strings.HasSuffix(before, "[]") ||
 			strings.HasSuffix(before, "type ") ||
@@ -12811,12 +13184,13 @@ func gkReplaceDiagName(msg: string, lowered: string, written: string, sourceLine
 			strings.HasSuffix(before, "class ") ||
 			strings.HasSuffix(before, "as ") ||
 			strings.HasSuffix(before, "of ") ||
+			strings.HasSuffix(before, "on ") ||
+			strings.HasSuffix(before, ".") ||
 			strings.HasSuffix(before, "(") ||
 			strings.HasSuffix(before, ", ") ||
 			strings.HasSuffix(before, "extends ")
 			var after: string = msg[i+len(lowered):]
-			var memberPosition: bool = strings.HasPrefix(after, ".") ||
-			strings.HasPrefix(after, " redeclared") ||
+			var memberPosition: bool = strings.HasPrefix(after, " redeclared") ||
 			strings.HasPrefix(after, " refers to")
 			if (typePosition || memberPosition || !userWroteLowered) {
 				out.WriteString(written)

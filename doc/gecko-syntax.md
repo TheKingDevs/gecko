@@ -86,6 +86,16 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   See Loops below for `in`/`of`, `range(...)` and loop-variable scope.
 - `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
   `=`. This also applies to range headers: write `for (i, v = range xs)`.
+- One declaration may bind several names to several values:
+  `var i, j = 0, n` pairs each name with its value, and a single call may
+  feed every name (`var q, r = split(7)`). The names share one type,
+  written on the last name: `var q, r: int = split(7)`.
+- Unnamed results are not limited to a plain type name:
+  `func load(): ([]string, error)`, `func conn(): (driver.Conn, error)`,
+  `func count(): (*int, error)` and `func watch(): (chan int, error)` are
+  all unnamed; a named result writes its colon (`err: error`).
+- A receive statement discards the value it receives: `<-ch` waits for
+  the next value on `ch` and drops it, the counterpart of a send.
 - A semicolon (`;`) is an optional statement terminator. It may end a simple
   statement, a declaration or a braced statement, and empty semicolons are
   ignored. Semicolons inside `for (...;...;...)` headers separate the
@@ -604,7 +614,12 @@ such methods
 (`empty.Len()` is `0`), so the call is allowed even when the pointer is
 provably null, while field access, indexing and dereferencing it remain
 compile errors. The declared optional (`User?`) is the safe contract and
-rejects every plain access, method calls included.
+rejects every plain access, method calls included. Passing a raw pointer
+local's address to a call ends its always-null proof, because the callee
+may assign through the pointer: after `var target: *ApiError`, the
+`errors.As` idiom `if (errors.As(err, &target)) { println(target.code) }`
+accesses `target` directly. A declared optional passed by address widens
+to maybe-null instead and must be checked again.
 
 ## Diagnostics
 
@@ -847,6 +862,7 @@ Throwing a string or template raises an error built from the message, so
 `catch` receives an error value. An error interpolated into the template
 is kept as the cause, with its chain intact. Throwing an error value
 raises it unchanged, and throwing any other value raises it as-is.
+`throw null` is rejected at compile time: throw an error value instead.
 
 ```gecko
 import errors from "errors"
