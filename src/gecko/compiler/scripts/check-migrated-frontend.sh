@@ -989,6 +989,42 @@ package main
 
 export var answer: int = 42
 EOF
+cat > "$fixtures/export-forms.gk" <<'EOF'
+package main
+
+export func getId(): int { return 7 }
+export const nome: string = "Gecko"
+export var contador: int = 0
+export interface User { name: string, age: int }
+export type Ids = []int
+export var (
+	first: int = 1
+	second: int = 2
+)
+
+var hidden: string = "legacy"
+export hidden
+
+var token: string = "block"
+export { token }
+
+func main() {
+	var u: User = {name: "ana", age: 20}
+	println(getId(), nome, contador, u.name, u.age, Ids{1, 2}, first, second, hidden, token)
+}
+EOF
+cat > "$fixtures/export-class.gk" <<'EOF'
+package main
+
+export class Person {
+	label: string
+}
+EOF
+cat > "$fixtures/export-empty.gk" <<'EOF'
+package main
+
+export { }
+EOF
 cat > "$fixtures/bare-loop-var.gk" <<'EOF'
 package main
 
@@ -1311,8 +1347,11 @@ expect_parity func-literal-result.gk
 expect_parity error-cause-global.gk
 expect_parity try-rethrow.gk
 
+expect_parity export.gk
+expect_parity export-forms.gk
+
 expect_pending class.gk 'class declarations are not yet supported by this compiler frontend'
-expect_pending export.gk 'export declarations are not yet supported by this compiler frontend'
+expect_pending export-class.gk 'class declarations are not yet supported by this compiler frontend'
 
 expect_invalid while-noparens.gk 'while requires parentheses'
 expect_invalid while-empty.gk 'while requires a condition'
@@ -1341,6 +1380,7 @@ expect_invalid try-void-return.gk 'too many return values'
 expect_invalid bare-loop-mixed.gk 'for loop variable "v" is not declared'
 expect_invalid bare-loop-const.gk 'cannot assign to const "limit"'
 expect_invalid bare-loop-created-scope.gk 'undefined: i'
+expect_invalid export-empty.gk 'export list cannot be empty'
 
 if [[ "$fail" -ne 0 ]]; then
 	echo "check-migrated-frontend: FAILED ($checked fixtures checked)" >&2

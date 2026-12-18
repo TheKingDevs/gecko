@@ -57,6 +57,7 @@ interface Parser {
 	geckoTryCounter: int // unique names for try lowering
 	geckoTerminatingTry: map[*BlockStmt]boolean
 	geckoGeneratedReturns: map[*ReturnStmt]boolean // try action returns, already assigned
+	geckoExports: map[string]boolean // names named by export statements in this file
 	top: boolean   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -549,20 +550,24 @@ func (p: *Parser) fileOrNil(): *File {
 			}
 		}
 		default {
-			if (p.gecko && p.scanner.tok == _Name && (p.scanner.lit == "class" || p.scanner.lit == "export")) {
-				// Their lowering has not moved to this frontend yet.
-				p.syntaxError(p.scanner.lit + " declarations are not yet supported by this compiler frontend")
+			if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "export") {
+				f.DeclList = p.geckoExportDecl(f.DeclList)
+			} else if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "class") {
+				// Class lowering, inheritance and the package graph
+				// have not moved to this frontend yet.
+				p.syntaxError("class declarations are not yet supported by this compiler frontend")
+				p.advance(_Import, _Const, _Type, _Var, _Func)
+				continue
+			} else {
+				if (p.scanner.tok == _Lbrace && len(f.DeclList) > 0 && isEmptyFuncDecl(f.DeclList[len(f.DeclList)-1])) {
+					// opening { of function declaration on next line
+					p.syntaxError("unexpected semicolon or newline before {")
+				} else {
+					p.syntaxError("non-declaration statement outside function body")
+				}
 				p.advance(_Import, _Const, _Type, _Var, _Func)
 				continue
 			}
-			if (p.scanner.tok == _Lbrace && len(f.DeclList) > 0 && isEmptyFuncDecl(f.DeclList[len(f.DeclList)-1])) {
-				// opening { of function declaration on next line
-				p.syntaxError("unexpected semicolon or newline before {")
-			} else {
-				p.syntaxError("non-declaration statement outside function body")
-			}
-			p.advance(_Import, _Const, _Type, _Var, _Func)
-			continue
 		}
 		}
 		// Reset p.pragma BEFORE advancing to the next token (consuming ';')
@@ -930,6 +935,150 @@ func (p: *Parser) geckoInterfaceDecl(): *TypeDecl {
 	p.want(_Rbrace)
 	d.Type = styp
 	return d
+}
+
+/**
+ * geckoMarkExport records one exported name. The declaration keeps
+ * its written spelling in the compiler AST; package boundaries are
+ * where exported names are title-cased, so marking is all the
+ * parser does. Marking is idempotent: the migrated standard
+ * library repeats export statements, and the frontend is the layer
+ * that rejects a duplicate export in user code.
+ */
+func (p: *Parser) geckoMarkExport(name: *Name) {
+	if (name == null) {
+		return
+	}
+	if (p.geckoExports == null) {
+		p.geckoExports = make(map[string]boolean)
+	}
+	p.geckoExports[name.Value] = true
+}
+
+/**
+ * geckoExportDecl consumes a Gecko export declaration in any of
+ * its three spellings, which all mean the same thing:
+ *
+ *	export { x, y }          // the preferred end-of-file list
+ *	export x                 // the legacy single name
+ *	export func getId() {}   // declare and export in one step
+ *
+ * The prefix form accepts func, var, const, type and interface
+ * declarations, including grouped var/const/type declarations,
+ * whose every name is exported. The declaration itself is parsed
+ * exactly as written without the prefix; only the export is
+ * recorded. An exported class still waits on the class lowering,
+ * so it keeps the class diagnostic instead of compiling as a
+ * plain declaration.
+ */
+func (p: *Parser) geckoExportDecl(list: []Decl): []Decl {
+	p.next() // export
+	if (p.scanner.tok == _Func) {
+		p.next()
+		var d = p.funcDeclOrNil()
+		if (d != null) {
+			p.geckoMarkExport(d.Name)
+			list = append(list, d)
+		}
+		return list
+	}
+	if (p.scanner.tok == _Const) {
+		p.next()
+		var before: int = len(list)
+		list = p.appendGroup(list, p.constDecl)
+		p.geckoMarkDeclNames(list[before:])
+		return list
+	}
+	if (p.scanner.tok == _Var) {
+		p.next()
+		var before: int = len(list)
+		list = p.appendGroup(list, p.varDecl)
+		p.geckoMarkDeclNames(list[before:])
+		return list
+	}
+	if (p.scanner.tok == _Type) {
+		p.next()
+		var before: int = len(list)
+		list = p.appendGroup(list, p.typeDecl)
+		p.geckoMarkDeclNames(list[before:])
+		return list
+	}
+	if (p.scanner.tok == _Interface) {
+		p.next()
+		var d = p.geckoInterfaceDecl()
+		p.geckoMarkExport(d.Name)
+		return append(list, d)
+	}
+	if (p.scanner.tok == _Name && p.scanner.lit == "class") {
+		p.syntaxError("class declarations are not yet supported by this compiler frontend")
+		p.advance(_Import, _Const, _Type, _Var, _Func)
+		return list
+	}
+	if (p.scanner.tok == _Lbrace) {
+		p.next()
+		var count: int = 0
+		for (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
+			if (p.scanner.tok == _Semi || p.scanner.tok == _Comma) {
+				p.next()
+				continue
+			}
+			if (p.scanner.tok != _Name) {
+				p.syntaxError("expected a name in export list")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
+			p.geckoMarkExport(p.name())
+			count++
+			if (p.scanner.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma)) {
+				p.syntaxError("expected , or newline in export list")
+				p.advance(_Semi, _Rbrace)
+			}
+		}
+		if (count == 0) {
+			p.syntaxError("export list cannot be empty")
+		}
+		p.want(_Rbrace)
+		return list
+	}
+	if (p.scanner.tok == _Name) {
+		p.geckoMarkExport(p.name())
+		return list
+	}
+	p.syntaxError("export requires a name, a braced list, or a declaration: use 'export { x, y }', 'export x' or 'export func name() { ... }'")
+	p.advance(_Semi, _Rbrace)
+	return list
+}
+
+// geckoMarkDeclNames exports every name a parsed declaration introduces.
+func (p: *Parser) geckoMarkDeclNames(decls: []Decl) {
+	var decl: Decl
+	for (decl of decls) {
+		var constDecl, isConst = decl.(*ConstDecl)
+		if (isConst) {
+			var name: *Name
+			for (name of constDecl.NameList) {
+				p.geckoMarkExport(name)
+			}
+			continue
+		}
+		var varDecl, isVar = decl.(*VarDecl)
+		if (isVar) {
+			var name: *Name
+			for (name of varDecl.NameList) {
+				p.geckoMarkExport(name)
+			}
+			continue
+		}
+		var typeDecl, isType = decl.(*TypeDecl)
+		if (isType) {
+			p.geckoMarkExport(typeDecl.Name)
+			continue
+		}
+		var funcDecl, isFunc = decl.(*FuncDecl)
+		if (isFunc) {
+			p.geckoMarkExport(funcDecl.Name)
+		}
+	}
 }
 
 // ConstSpec = IdentifierList [ [ Type ] "=" ExpressionList ] .
