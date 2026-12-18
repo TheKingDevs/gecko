@@ -30,8 +30,10 @@ gpm="$root/dist/gecko/bin/gpm"
 which="${1:-all}"
 work="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/gecko-migrate-check.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/home"
-run_env() { env -i HOME="$work/home" PATH=/usr/bin:/bin "$@"; }
+mkdir -p "$work/home" "$work/tmp"
+# TMPDIR stays inside the work dir: the hermetic env must not fall back
+# to a small system /tmp for compiler work files.
+run_env() { env -i HOME="$work/home" PATH=/usr/bin:/bin TMPDIR="$work/tmp" "$@"; }
 
 # Real checks are counted so the summary cannot inflate coverage:
 # skipped-isolated placeholders are data entries at the end of this file

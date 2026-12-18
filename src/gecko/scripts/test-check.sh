@@ -20,7 +20,7 @@ fail=0
 run_gecko() { # run_gecko <dir> <args...>; prints output, returns exit code
 	local dir="$1"
 	shift
-	(cd "$dir" && env -i HOME="$tmp/home" PATH=/usr/bin:/bin "$gecko" "$@")
+	(cd "$dir" && env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$gecko" "$@")
 }
 
 check() { # check <name> <expected-code> <actual-code> <substring> <output>
