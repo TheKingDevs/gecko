@@ -1596,6 +1596,11 @@ class Cat extends Animal {
 	}
 }
 
+type Option struct {
+	Name: string
+	Feature: *bool
+}
+
 func main() {
 	var xs: []int = [1, 2, 3]
 	var names = ["a", "b"]
@@ -1607,7 +1612,11 @@ func main() {
 	var colors = [Color.Red, Color.Blue]
 	var pets = [new Dog(), new Cat()]
 	var nested: [][]int = [[1, 2], [3]]
-	println(xs[2], names[0], m["b"], inferred["x"], point.x + point.y, len(empty), single[0], colors[1], pets[0].speak(), pets[1].speak(), nested[1][0])
+	var flag: boolean = true
+	var options: []Option = []Option{
+		{Name: "adx", Feature: &flag},
+	}
+	println(xs[2], names[0], m["b"], inferred["x"], point.x + point.y, len(empty), single[0], colors[1], pets[0].speak(), pets[1].speak(), nested[1][0], options[0].Name)
 }
 EOF
 
