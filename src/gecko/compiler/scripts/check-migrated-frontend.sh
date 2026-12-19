@@ -15,7 +15,8 @@
 # variable scope resolution and common-mode type inference for
 # untyped parameters and missing result lists, then classes and
 # inheritance with the package graph that carries a hierarchy
-# across files and packages.
+# across files and packages, nominal enums with switch
+# exhaustiveness, and arrow functions.
 # This gate
 # builds a compile tool whose syntax package is the migrated one and
 # runs both compilers over the same programs:
@@ -1427,6 +1428,80 @@ func main() {
 }
 EOF
 
+cat > "$fixtures/arrow.gk" <<'EOF'
+package main
+
+var double = (n: int): int => { return n * 2 }
+var inc = (n) => { return n + 1 }
+var greet = (): string => { return "oi" }
+var pair = (n: int): (int, string) => { return n, "x" }
+var shout = (s: string): void => { println(s) }
+var square = (n: int) => n * n
+
+func apply(f: func(n: int): int, n: int): int {
+	return f(n)
+}
+
+func main() {
+	println(double(2), inc(2), greet(), square(3), apply((n: int): int => { return n + 10 }, 1))
+	var a, b = pair(7)
+	println(a, b)
+	shout("ola")
+	var xs: []int = []int{1, 2, 3}
+	var i: int = 1
+	println(xs[(i):])
+	switch (i) {
+	case (1): {
+		println("um")
+	}
+	default {
+		println("outro")
+	}
+	}
+	var m: map[string]int = map[string]int{"a": 1}
+	println(m["a"])
+}
+EOF
+
+cat > "$fixtures/arrow-join.gk" <<'EOF'
+package main
+
+class Animal {
+	speak(): string {
+		return "som"
+	}
+}
+
+class Dog extends Animal {
+	speak(): string {
+		return "au"
+	}
+}
+
+class Cat extends Animal {
+	speak(): string {
+		return "miau"
+	}
+}
+
+var pick = (flag: boolean) => {
+	if (flag) {
+		return new Dog()
+	}
+	return new Cat()
+}
+
+func main() {
+	println(pick(true).speak(), pick(false).speak())
+}
+EOF
+
+cat > "$fixtures/arrow-invalid.gk" <<'EOF'
+package main
+
+var f = (n: int): int { return n }
+EOF
+
 cat > "$fixtures/class-basic.gk" <<'EOF'
 package main
 
@@ -1815,6 +1890,9 @@ expect_invalid enum-nonexhaustive.gk 'switch over Color is not exhaustive: missi
 expect_invalid enum-convert.gk 'cannot convert to enum Color: use a variant such as Color.Red'
 expect_invalid enum-value.gk 'enum variants cannot carry an integral value'
 expect_invalid enum-assign.gk 'cannot assign to enum variant Color.Red'
+expect_parity arrow.gk
+expect_parity arrow-join.gk
+expect_invalid arrow-invalid.gk 'expected => after arrow parameters'
 expect_invalid class-unknown-parent.gk 'is not declared in this package'
 expect_invalid class-shape-parent.gk 'is not declared in this package'
 expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'

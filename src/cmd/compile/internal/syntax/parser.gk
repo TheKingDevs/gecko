@@ -62,6 +62,7 @@ interface Parser {
 	geckoExports: map[string]boolean // names named by export statements in this file
 	geckoClasses: map[string]string // source class -> lowered type name
 	geckoEnums: map[string]*GeckoEnumInfo // source enum -> enum info
+	geckoNoArrowResult: int // ':' after ')' belongs to the context, not an arrow result
 	geckoClassInfo: map[string]*GeckoClassInfo // classes of this file, by source and lowered name
 	geckoMethodResults: map[string]string // class method -> inferred result type
 	geckoNameMap: map[string]string // source identifier -> lowered identifier
@@ -1545,7 +1546,12 @@ func (p: *Parser) funcDeclOrNil(): *FuncDecl {
 func (p: *Parser) funcBody(): *BlockStmt {
 	p.fnest++
 	var errcnt = p.errcnt
+	// A function body is a fresh context for arrow annotations, even
+	// when the literal itself sits in a case clause or an index.
+	var noArrowResult = p.geckoNoArrowResult
+	p.geckoNoArrowResult = 0
 	var body = p.blockStmt("")
+	p.geckoNoArrowResult = noArrowResult
 	p.fnest--
 	/**
 	 * Don't check branches if there were syntax errors in the function
@@ -1783,9 +1789,149 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 		var pos = p.pos()
 		p.next()
 		p.xnest++
-		var x = p.expr()
+		/**
+		 * In a case clause, an index/slice or a composite-literal key,
+		 * a ':' after this parenthesized expression belongs to the
+		 * context (`case (x):`, `a[(i):]`, `{(k): v}`), so it must not
+		 * be read as an arrow result annotation. The restriction covers
+		 * this parenthesis level only: a nested arrow inside it keeps
+		 * its annotation.
+		 */
+		var noArrowResult = p.geckoNoArrowResult > 0
+		p.geckoNoArrowResult = 0
+		var parts: []Expr
+		var fields: []*Field
+		if (p.scanner.tok != _Rparen) {
+			for {
+				var part = p.expr()
+				parts = append(parts, part)
+				/**
+				 * A name followed by ':' starts a typed arrow parameter
+				 * list: (n: int, s: string): int => { ... }. A plain
+				 * parenthesized expression never has this shape (ternary
+				 * and slice colons are consumed inside expr()).
+				 */
+				var name, isName = part.(*Name)
+				if (isName && p.scanner.tok == _Colon && fields == null && len(parts) == 1) {
+					fields = []*Field{}
+					for {
+						p.want(_Colon)
+						var typ: Expr
+						if (p.scanner.tok == _DotDotDot) {
+							var dots = new(DotsType)
+							dots.expr.node.pos = p.pos()
+							p.next()
+							dots.Elem = p.type_()
+							typ = dots
+						} else {
+							typ = p.type_()
+						}
+						fields = append(fields, geckoFieldExpr(name.Pos(), name.Value, typ))
+						if (!p.got(_Comma)) {
+							break
+						}
+						if (p.scanner.tok != _Name) {
+							p.syntaxError("expected arrow parameter name")
+							break
+						}
+						name = p.name()
+						if (p.scanner.tok != _Colon) {
+							fields = append(fields, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), geckoUntypedParam)))
+							if (!p.got(_Comma)) {
+								break
+							}
+							if (p.scanner.tok != _Name) {
+								p.syntaxError("expected arrow parameter name")
+								break
+							}
+							name = p.name()
+						}
+					}
+					break
+				}
+				if (p.scanner.tok != _Comma) {
+					break
+				}
+				p.next()
+			}
+		}
 		p.xnest--
 		p.want(_Rparen)
+		var results: []*Field
+		/**
+		 * An arrow result annotation may follow typed parameters,
+		 * untyped name parameters or an empty list: (n: int): int,
+		 * (n): int and (): int are all arrows when => follows. A
+		 * parenthesized expression whose parts are not all names is
+		 * never an arrow parameter list.
+		 */
+		var arrowParams = fields != null
+		if (!arrowParams) {
+			arrowParams = true
+			var part: Expr
+			for (_, part = range parts) {
+				var _, isName = part.(*Name)
+				if (!isName) {
+					arrowParams = false
+					break
+				}
+			}
+		}
+		if (arrowParams && !noArrowResult && p.scanner.tok == _Colon) {
+			// Arrow result: (n: int): int => ... / ): void => ...
+			p.next()
+			if (p.scanner.tok == _Name && (p.scanner.lit == "void" || p.scanner.lit == "Void")) {
+				p.next()
+				results = []*Field{}
+			} else if (p.scanner.tok == _Lparen) {
+				p.next()
+				for (p.scanner.tok != _EOF && p.scanner.tok != _Rparen) {
+					if (p.got(_Comma)) {
+						continue
+					}
+					if (p.scanner.tok == _Name) {
+						/**
+						 * Named result "(label: string, ok: bool)": the
+						 * name is only a name when ':' follows; a bare
+						 * name is an unnamed result type. Parse the name
+						 * first, then decide.
+						 */
+						var name = p.name()
+						if (p.got(_Colon)) {
+							results = append(results, geckoFieldExpr(name.Pos(), name.Value, p.type_()))
+						} else {
+							results = append(results, geckoFieldExpr(name.Pos(), "", p.qualifiedName(name)))
+						}
+					} else {
+						results = append(results, geckoFieldExpr(p.pos(), "", p.type_()))
+					}
+					if (p.scanner.tok != _Rparen && !p.got(_Comma)) {
+						p.syntaxError("expected , in arrow result list")
+						p.advance(_Comma, _Rparen)
+					}
+				}
+				p.want(_Rparen)
+			} else {
+				results = []*Field{geckoFieldExpr(p.pos(), "", p.type_())}
+			}
+		}
+		if (p.scanner.tok == _Operator && p.scanner.op == GeckoArrow) {
+			p.next()
+			var lit = p.geckoArrowLit(pos, parts, fields, results)
+			if (noArrowResult) {
+				p.geckoNoArrowResult++
+			}
+			return lit
+		}
+		if (fields != null || results != null) {
+			p.syntaxError("expected => after arrow parameters")
+		}
+		var x: Expr
+		if (len(parts) == 1) {
+			x = parts[0]
+		} else {
+			x = p.badExpr()
+		}
 		/**
 		 * Optimization: Record presence of ()'s only where needed
 		 * for error reporting. Don't bother in other cases; it is
@@ -1809,6 +1955,9 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 			px.expr.node.pos = pos
 			px.X = x
 			x = px
+		}
+		if (noArrowResult) {
+			p.geckoNoArrowResult++
 		}
 		return x
 	}
@@ -2031,7 +2180,10 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 					p.syntaxError("expected operand")
 					i = p.badExpr()
 				} else {
+					// a[(i):] is a slice, not an arrow result.
+					p.geckoNoArrowResult++
 					i, comma = p.typeList(false)
+					p.geckoNoArrowResult--
 				}
 				if (comma || p.scanner.tok == _Rbrack) {
 					p.want(_Rbrack)
@@ -2057,7 +2209,9 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 			t.Index[0] = i
 			if (p.scanner.tok != _Colon && p.scanner.tok != _Rbrack) {
 				// x[i:j...
+				p.geckoNoArrowResult++
 				t.Index[1] = p.expr()
+				p.geckoNoArrowResult--
 			}
 			if (p.scanner.tok == _Colon) {
 				t.Full = true
@@ -2195,8 +2349,10 @@ func (p: *Parser) literalVal(): *CompositeLit {
 	p.xnest++
 	p.want(_Lbrace)
 	x.Rbrace = p.list("composite literal", _Comma, _Rbrace, func(): boolean {
-		// value
+		// value; {(k): v} is a key, not an arrow result annotation.
+		p.geckoNoArrowResult++
 		var e = p.expr()
+		p.geckoNoArrowResult--
 		if (p.scanner.tok == _Colon) {
 			// key ':' value
 			var l = new(KeyValueExpr)
@@ -10303,6 +10459,64 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
  * and read method signatures after the whole file is known, when
  * children are visible too.
  */
+// geckoArrowLit builds a function literal from a Gecko
+// `(params) => body` expression. Common-mode parameters are untyped
+// in Gecko and become any; the result is inferred from the body
+// (joining class results to their common parent) unless annotated.
+func (p: *Parser) geckoArrowLit(pos: Pos, parts: []Expr, fields: []*Field, results: []*Field): Expr {
+	var ft = new(FuncType)
+	ft.expr.node.pos = pos
+	var params = fields
+	if (params == null) {
+		params = []*Field{}
+		var part: Expr
+		for (_, part = range parts) {
+			var name, ok = part.(*Name)
+			if (!ok) {
+				p.syntaxError("arrow parameter must be an identifier")
+				continue
+			}
+			params = append(params, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), geckoUntypedParam)))
+		}
+	}
+	ft.ParamList = params
+	var paramTypes = make(map[string]string)
+	var field: *Field
+	for (_, field = range params) {
+		if (field != null && field.Name != null) {
+			paramTypes[field.Name.Value] = geckoTypeString(field.Type)
+		}
+	}
+	var body: *BlockStmt
+	if (p.scanner.tok == _Lbrace) {
+		ft.ResultList = results
+		var frame = p.geckoPushTryFrame(ft, false)
+		body = p.funcBody()
+		p.geckoPopTryFrame()
+		var inferred = geckoInferResult(body, paramTypes, null, null, p.geckoClassTypes())
+		p.geckoFinishTryFrame(frame, body, inferred)
+		if (results == null && ft.ResultList == null) {
+			var typ: string
+			for (_, typ = range geckoInferResults(body, ft, p.geckoClassTypes())) {
+				ft.ResultList = append(ft.ResultList, geckoFieldNode(pos, "", typ))
+			}
+		}
+	} else {
+		var x = p.expr()
+		body = geckoBlockNode(pos, []Stmt{geckoReturnNode(x.Pos(), x)})
+		if (results != null) {
+			ft.ResultList = results
+		} else {
+			ft.ResultList = []*Field{geckoFieldNode(pos, "", geckoExprResultType(x, paramTypes, null, null, p.geckoClassTypes()))}
+		}
+	}
+	var lit = new(FuncLit)
+	lit.expr.node.pos = pos
+	lit.Type = ft
+	lit.Body = body
+	return lit
+}
+
 /**
  * Nominal enums: a closed set of variants, in the Rust/Kotlin/Swift
  * sense. An enum is its own type, never an int or a string in
@@ -15962,7 +16176,10 @@ func (p: *Parser) caseClause(): *CaseClause {
 	switch (p.scanner.tok) {
 	case _Case: {
 		p.next()
+		// case (x): is a clause, not an arrow result annotation.
+		p.geckoNoArrowResult++
 		c.Cases = p.exprList()
+		p.geckoNoArrowResult--
 	}
 	case _Default: {
 		p.next()
