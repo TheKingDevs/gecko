@@ -2592,6 +2592,119 @@ cachorro quente e late
 cachorro
 Happy Calm'
 
+# Manifest aliases and source-root short imports resolve in the
+# migrated frontend through the same shared alias package the loader
+# uses: default, named and suffixed alias imports, a parent class
+# reached through an alias, an alias shadowing a std package name in
+# user code only, and short imports under source.root.
+mkdir -p "$programs/manifest-alias/lib/sub" "$programs/manifest-alias/localstrings" \
+	"$programs/source-short/src/lib"
+cat > "$programs/manifest-alias/gecko.json" <<'EOF'
+{"name":"migrated-manifest-alias","version":"1.0.0","main":"main.gk","type":"common","alias":{"@lib":["$root/lib"],"strings":["$root/localstrings"]},"scripts":{}}
+EOF
+cat > "$programs/manifest-alias/lib/animal.gk" <<'EOF'
+package lib
+
+export class Animal {
+	constructor(public kind: string) {}
+
+	speak(): string {
+		return this.kind + " faz som"
+	}
+}
+
+export { kind, speak }
+EOF
+cat > "$programs/manifest-alias/lib/sub/sub.gk" <<'EOF'
+package sub
+
+export func Label(): string {
+	return "sub"
+}
+EOF
+cat > "$programs/manifest-alias/localstrings/strings.gk" <<'EOF'
+package strings
+
+export func Shout(text: string): string {
+	return "local:" + text
+}
+EOF
+cat > "$programs/manifest-alias/main.gk" <<'EOF'
+package main
+
+import fmt from "fmt"
+import lib from "@lib"
+import { Animal } from "@lib"
+import sub from "@lib/sub"
+import strings from "strings"
+
+class Dog extends Animal {
+	constructor() {
+		super("cachorro")
+	}
+
+	speak(): string {
+		return super.speak() + " e late"
+	}
+}
+
+class Cat extends lib.Animal {
+	constructor() {
+		super("gato")
+	}
+}
+
+func main() {
+	var pets: []*Animal = []*Animal{new Dog(), new Cat()}
+	for (item of pets) {
+		println(item.speak())
+	}
+	println(sub.Label(), strings.Shout("ok"), fmt.Sprintf("%s", "std"))
+}
+EOF
+expect_program manifest-alias 'cachorro faz som e late
+gato faz som
+sub local:ok std'
+
+cat > "$programs/source-short/gecko.json" <<'EOF'
+{"name":"migrated-source-short","version":"1.0.0","main":"src/main.gk","type":"common","source":{"root":"src"},"scripts":{}}
+EOF
+cat > "$programs/source-short/src/lib/animal.gk" <<'EOF'
+package lib
+
+export class Animal {
+	constructor(public kind: string) {}
+
+	speak(): string {
+		return this.kind + " faz som"
+	}
+}
+
+export { kind, speak }
+EOF
+cat > "$programs/source-short/src/main.gk" <<'EOF'
+package main
+
+import lib from "lib"
+import { Animal } from "lib"
+
+class Dog extends Animal {
+	constructor() {
+		super("cachorro")
+	}
+
+	speak(): string {
+		return super.speak() + " e late"
+	}
+}
+
+func main() {
+	var rex: *lib.Animal = new Dog()
+	println(rex.speak())
+}
+EOF
+expect_program source-short 'cachorro faz som e late'
+
 # A parent the other package does not export is a clear diagnostic
 # through the same graph, never a silent lowering.
 cp -a --no-preserve=ownership "$programs/cross-package" "$programs/unexported-parent"
