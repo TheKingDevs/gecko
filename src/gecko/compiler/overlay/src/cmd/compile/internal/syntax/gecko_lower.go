@@ -1165,6 +1165,66 @@ func geckoFuncResult(typ string) string {
 	return rest
 }
 
+/**
+ * geckoRefineFuncType merges two inferred function types for the
+ * same parameter: an any parameter or a missing result yields to
+ * the concrete part learned later, so apply(4, twice) refines
+ * func(any) into func(int) int once twice is inferred, instead of
+ * the first call site pinning the imprecise shape forever.
+ */
+func geckoRefineFuncType(current, next string) string {
+	parse := func(typ string) ([]string, string, bool) {
+		if !strings.HasPrefix(typ, "func(") {
+			return nil, "", false
+		}
+		end := geckoMatchClose(typ[4:], '(', ')')
+		if end < 0 {
+			return nil, "", false
+		}
+		params := geckoSplitTypeList(typ[5 : 4+end])
+		result := strings.TrimSpace(typ[4+end+1:])
+		return params, result, true
+	}
+	curParams, curResult, ok := parse(current)
+	if !ok {
+		return ""
+	}
+	nextParams, nextResult, ok := parse(next)
+	if !ok || len(curParams) != len(nextParams) {
+		return ""
+	}
+	params := make([]string, len(curParams))
+	for i := range curParams {
+		switch {
+		case curParams[i] == nextParams[i]:
+			params[i] = curParams[i]
+		case curParams[i] == "any":
+			params[i] = nextParams[i]
+		case nextParams[i] == "any":
+			params[i] = curParams[i]
+		default:
+			return ""
+		}
+	}
+	result := curResult
+	switch {
+	case curResult == nextResult:
+	case curResult == "" || curResult == "any":
+		result = nextResult
+	case nextResult == "" || nextResult == "any":
+	default:
+		return ""
+	}
+	out := "func(" + strings.Join(params, ", ") + ")"
+	if result != "" {
+		out += " " + result
+	}
+	if out == current {
+		return ""
+	}
+	return out
+}
+
 func geckoElemType(typ string) string {
 	typ = strings.TrimSpace(typ)
 	for _, prefix := range []string{"[]", "chan ", "chan<- ", "<-chan "} {
@@ -1504,6 +1564,8 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 					}
 				} else if !geckoKnownType(current) {
 					callee.params[name] = typ
+				} else if refined := geckoRefineFuncType(current, typ); refined != "" {
+					callee.params[name] = refined
 				} else if joined := v.ctx.classes.join(current, typ); joined != "" {
 					/**
 					 * Common-mode calls with two subclasses pin the
