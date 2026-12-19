@@ -431,7 +431,10 @@ func (s *scanner) ident() {
 			return
 		}
 		if s.lit == "boolean" {
-			// Gecko's boolean type maps to bool in the Go bridge.
+			// boolean is not a Gecko type: bool is the one name.
+			// Report it and keep scanning as bool so one bad
+			// spelling does not cascade into type errors.
+			s.errorf("boolean is not a type in Gecko: use bool")
 			s.nlsemi = true
 			s.lit = "bool"
 			s.tok = _Name

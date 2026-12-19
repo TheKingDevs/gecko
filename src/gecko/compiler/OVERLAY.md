@@ -20,7 +20,7 @@ and leaves the overlay.
 
 The first slices of that move have landed in
 `src/cmd/compile/internal/syntax/*.gk`: the Gecko scanner and tokens
-(`?`, `??`, `?.`, `=>`, the `null`/`number`/`boolean` renames, template
+(`?`, `??`, `?.`, `=>`, the `null`/`number` renames, template
 literal scanning), the `while` loop, typed declarations (`var`/`const`,
 parameters, results, receivers, fields and interface shapes with `:`
 annotations), parenthesized `if`/`for`/`switch` headers (including

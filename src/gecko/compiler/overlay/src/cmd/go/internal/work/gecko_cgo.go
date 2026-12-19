@@ -787,7 +787,7 @@ func (tr *gkTranslator) walk(start, end int) {
 			tr.unsupported(i, "class members (this/super)")
 			i++
 		case "boolean":
-			tr.tok(i).replace("bool")
+			tr.fail(i, "boolean is not a type in Gecko: use bool")
 			i++
 		case "number":
 			tr.tok(i).replace("float64")
@@ -1378,7 +1378,7 @@ func (tr *gkTranslator) translateParams(open, close int, pending *gkPending) {
 
 func isTypeName(name string) bool {
 	switch name {
-	case "any", "bool", "boolean", "byte", "rune", "string", "error",
+	case "any", "bool", "byte", "rune", "string", "error",
 		"int", "int8", "int16", "int32", "int64",
 		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
 		"float32", "float64", "number", "complex64", "complex128":
@@ -1487,7 +1487,7 @@ func (tr *gkTranslator) translateType(start, end int) {
 		text := tr.text(i)
 		switch {
 		case text == "boolean" && tr.prevText(i) != ".":
-			tr.tok(i).replace("bool")
+			tr.fail(i, "boolean is not a type in Gecko: use bool")
 			i++
 		case text == "number" && tr.prevText(i) != ".":
 			tr.tok(i).replace("float64")

@@ -100,16 +100,18 @@ echo "check-migrated-frontend: building compile with migrated syntax"
 )
 migrated_compile="$work/compile-migrated"
 
-# Gecko lowering injects imports (fmt for templates, bufio/os/reflect/
-# strings for the runtime helpers); give both compilers those archives
-# from the distribution so a direct compile can resolve them.
+# Gecko lowering injects imports (fmt for templates, reflect/strings
+# for the runtime helpers, io/os/gecko/input for the native input
+# family); give both compilers those archives from the distribution
+# so a direct compile can resolve them.
 dist_goroot="$dist/libexec/gecko"
 : > "$work/importcfg"
-for pkg in fmt bufio os reflect strings; do
+for pkg in fmt bufio io os reflect strings gecko/input; do
+	archive="$work/$(printf '%s' "$pkg" | tr / _).a"
 	env HOME="$work/home" GOROOT="$dist_goroot" GO111MODULE=off GOTOOLCHAIN=local \
 		GOENV=off GOWORK=off CGO_ENABLED=0 \
-		"$dist_goroot/bin/driver" build -o "$work/$pkg.a" "$pkg"
-	printf 'packagefile %s=%s/%s.a\n' "$pkg" "$work" "$pkg" >> "$work/importcfg"
+		"$dist_goroot/bin/driver" build -o "$archive" "$pkg"
+	printf 'packagefile %s=%s\n' "$pkg" "$archive" >> "$work/importcfg"
 done
 
 fixtures="$work/fixtures"
@@ -128,7 +130,7 @@ EOF
 cat > "$fixtures/lex-names.gk" <<'EOF'
 package main
 
-func find(ok boolean) *int {
+func find(ok bool) *int {
 	if ok {
 		var n int = 7
 		return &n
@@ -137,7 +139,7 @@ func find(ok boolean) *int {
 }
 
 var ratio number = 1.5
-var found boolean = find(true) != null && find(false) == null
+var found bool = find(true) != null && find(false) == null
 EOF
 cat > "$fixtures/while.gk" <<'EOF'
 package main
@@ -170,7 +172,7 @@ package main
 
 var count: int = 3
 var ratio: number
-var ready: boolean = true
+var ready: bool = true
 var left, right: int = 1, 2
 
 const limit: int = 10
@@ -205,7 +207,7 @@ func split(n: int): (int, int) {
 	return n / 2, n % 2
 }
 
-func classify(n: int): (label: string, ok: boolean) {
+func classify(n: int): (label: string, ok: bool) {
 	if (n > 0) {
 		label = "positive"
 		ok = true
@@ -377,7 +379,7 @@ import { Repeat as rep } from "strings"
 
 var greeting: string = Sprintf("hello %s", "gecko")
 var viaDefault: string = f.Sprintf("%d", 42)
-var has: boolean = Contains(greeting, "gecko")
+var has: bool = Contains(greeting, "gecko")
 var repeated: string = rep("ab", 2)
 var builder: Builder
 
@@ -1292,12 +1294,12 @@ func label(color: Color): string {
 
 var current: Color = Color.Red
 var zero: Color
-var same: boolean = current == Color.Red && current != Color.Blue
+var same: bool = current == Color.Red && current != Color.Blue
 var colors: []Color = []Color{Color.Red, Color.Green}
 var text: string = label(colors[1])
 var inferred = Color.Blue
 
-func pick(flag: boolean) {
+func pick(flag: bool) {
 	if (flag) {
 		return Color.Red
 	}
@@ -1484,7 +1486,7 @@ class Cat extends Animal {
 	}
 }
 
-var pick = (flag: boolean) => {
+var pick = (flag: bool) => {
 	if (flag) {
 		return new Dog()
 	}
@@ -1612,7 +1614,7 @@ func main() {
 	var colors = [Color.Red, Color.Blue]
 	var pets = [new Dog(), new Cat()]
 	var nested: [][]int = [[1, 2], [3]]
-	var flag: boolean = true
+	var flag: bool = true
 	var options: []Option = []Option{
 		{Name: "adx", Feature: &flag},
 	}
@@ -1701,7 +1703,7 @@ func makeDog(): *Animal {
 	return new Dog()
 }
 
-func pick(dog: boolean) {
+func pick(dog: bool) {
 	if (dog) {
 		return new Dog()
 	}
@@ -1847,6 +1849,262 @@ EOF
 
 fail=0
 checked=0
+
+# Language contract fixtures: escapes and multiline templates, loop
+# closure capture, switch init scope, address escape, const binding
+# mutation, numeric literal types, bare function types in callbacks,
+# a verified override, contextual keyword names, an unbound method,
+# a literal converting to a class under an annotation, the throw
+# contract and left-to-right evaluation. The invalid twins pin the
+# diagnostics both compilers must agree on.
+cat > "$fixtures/language-contract.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+class Animal {
+	constructor(public kind: string) {}
+
+	speak(): string {
+		return this.kind
+	}
+}
+
+class Dog extends Animal {
+	constructor() {
+		super("cao")
+	}
+
+	override speak(): string {
+		return super.speak() + " late"
+	}
+}
+
+class Person {
+	constructor(public name: string, public age: int) {}
+}
+
+func apply(f: func(int): func(int): int, x: int): func(int): int {
+	return f(x)
+}
+
+func make(): *int {
+	var n = 41
+	return &n
+}
+
+var counter: int = 0
+
+func next(): int {
+	counter++
+	return counter
+}
+
+func main() {
+	print("first\nsecond\n")
+	println(`template
+spans lines`)
+	var fs: []func(): int = []
+	for (i of range(3)) {
+		fs = append(fs, (): int => { return i })
+	}
+	println(fs[0](), fs[1](), fs[2]())
+	var v = 100
+	switch (var v = 2; v) {
+	case 2: {
+		var v = 3
+		println(v)
+	}
+	default {
+		println("other")
+	}
+	}
+	println(v)
+	var p = make()
+	var xs: []int = []
+	for (i of range(1000)) {
+		xs = append(xs, i)
+	}
+	*p = *p + 1
+	println(*p, len(xs))
+	const scores = [1, 2]
+	scores[0] = 99
+	println(scores, 1/2, 1.0/2)
+	var add: func(int): int = apply((x: int): func(int): int => {
+		return (y: int): int => { return x + y }
+	}, 10)
+	println(add(5))
+	var map = 1
+	var type = "tipo"
+	var class = 2
+	var get = 3
+	var set = 4
+	var from = 5
+	println(map, type, class, get, set, from)
+	var dog = new Dog()
+	var speak = dog.speak
+	println(speak())
+	var person: *Person = {name: "ana", age: 20}
+	println(person.name, person.age)
+	try {
+		throw error("outer", error("inner"))
+	} catch (e) {
+		println(e)
+	}
+	println(next(), next(), next())
+	println(strings.Join(["a", "b"], "-"))
+}
+EOF
+
+cat > "$fixtures/boolean-type.gk" <<'EOF'
+package main
+
+func main() {
+	var ready: boolean = true
+	println(ready)
+}
+EOF
+
+cat > "$fixtures/override-typo.gk" <<'EOF'
+package main
+
+class Animal {
+	speak(): string {
+		return "som"
+	}
+}
+
+class Dog extends Animal {
+	override speek(): string {
+		return "au"
+	}
+}
+
+func main() {
+	println(new Dog().speak())
+}
+EOF
+
+cat > "$fixtures/override-near-miss.gk" <<'EOF'
+package main
+
+class Animal {
+	speak(): string {
+		return "som"
+	}
+}
+
+class Dog extends Animal {
+	speek(): string {
+		return "au"
+	}
+}
+
+func main() {
+	println(new Dog().speak())
+}
+EOF
+
+cat > "$fixtures/override-no-parent.gk" <<'EOF'
+package main
+
+class Dog {
+	override speak(): string {
+		return "au"
+	}
+}
+
+func main() {
+	println(new Dog().speak())
+}
+EOF
+
+cat > "$fixtures/export-as.gk" <<'EOF'
+package main
+
+var x = 1
+
+export { x as y }
+
+func main() {
+	println(x)
+}
+EOF
+
+cat > "$fixtures/export-from.gk" <<'EOF'
+package main
+
+export { Join } from "strings"
+
+func main() {
+	println(1)
+}
+EOF
+
+cat > "$fixtures/shorthand-entry.gk" <<'EOF'
+package main
+
+func main() {
+	var name = "ana"
+	var age = 20
+	var person = {name, age}
+	println(person)
+}
+EOF
+
+cat > "$fixtures/void-value.gk" <<'EOF'
+package main
+
+func announce() {
+	println("ok")
+}
+
+func main() {
+	var x = announce()
+	println(x)
+}
+EOF
+
+cat > "$fixtures/keyword-member.gk" <<'EOF'
+package main
+
+class Box {
+	map(): int {
+		return 1
+	}
+}
+
+func main() {
+	println(new Box())
+}
+EOF
+
+cat > "$fixtures/join-arity.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+func main() {
+	println(strings.Join(["a", "b"]))
+}
+EOF
+
+cat > "$fixtures/fallthrough-case.gk" <<'EOF'
+package main
+
+func main() {
+	switch (1) {
+	case 1: {
+		println("one")
+		fallthrough
+	}
+	default {
+		println("other")
+	}
+	}
+}
+EOF
+
 parity_count=0
 pending_count=0
 invalid_count=0
@@ -2025,6 +2283,18 @@ expect_invalid class-override-sig.gk 'overrides Animal.speak with an incompatibl
 expect_invalid class-field-redeclare.gk 'redeclares field kind inherited from Animal'
 expect_invalid class-super-no-parent.gk 'super(...) is only valid in a constructor of a class with extends'
 expect_invalid class-ctor-return.gk 'as *animal value in return statement'
+expect_parity language-contract.gk
+expect_invalid boolean-type.gk 'boolean is not a type in Gecko: use bool'
+expect_invalid override-typo.gk 'has no method speek'
+expect_invalid override-near-miss.gk 'did you mean speak?'
+expect_invalid override-no-parent.gk 'has no parent class'
+expect_invalid export-as.gk 'export rename is not supported'
+expect_invalid export-from.gk 're-export is not supported'
+expect_invalid shorthand-entry.gk "expected : after shortcut literal key"
+expect_invalid void-value.gk 'used as value'
+expect_invalid keyword-member.gk 'map is a keyword and cannot be a field or method name'
+expect_invalid join-arity.gk 'not enough arguments'
+expect_invalid fallthrough-case.gk 'fallthrough statement out of place'
 
 
 # Single-file fixtures cannot prove the package graph: a hierarchy

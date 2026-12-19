@@ -887,6 +887,16 @@ func (h *geckoInherit) validate() {
 		}
 		h.validateReserved(info)
 		if info.parentSource == "" {
+			// override without a parent overrides nothing: the
+			// marker is a checked claim, not decoration.
+			for _, method := range info.methods {
+				source := methodSource(info, method)
+				if info.overrideMethods[source] {
+					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
+						" is marked override but "+info.sourceName+
+						" has no parent class: remove override, or add extends")
+				}
+			}
 			continue
 		}
 		parent := h.classes[info.parent]
@@ -917,6 +927,22 @@ func (h *geckoInherit) validate() {
 			source := methodSource(info, method)
 			base, ok := h.visibleMethod(parent, source)
 			if !ok {
+				if info.overrideMethods[source] {
+					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
+						" is marked override but "+parent.sourceName+
+						" has no method "+source+
+						": check the spelling against the parent method, or remove override")
+				} else if near := h.nearMissMethod(parent, source); near != "" {
+					// A near-miss of a parent method is a typo
+					// until proven otherwise: silently adding a
+					// new method leaves the parent behavior in
+					// place and the author none the wiser.
+					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
+						" does not override any method of "+parent.sourceName+
+						": did you mean "+near+"? Write override "+near+
+						"(...) to override it, or rename "+source+
+						" so it does not look like a misspelling of it")
+				}
 				continue
 			}
 			if base.defining.qualifier != "" && !base.exported {
@@ -940,6 +966,51 @@ func (h *geckoInherit) validate() {
 				" constructor must call super(...) with them")
 		}
 	}
+}
+
+// nearMissMethod returns the visible parent method whose name is a
+// likely misspelling of source (edit distance at most two, same
+// first letter, at least four letters), or "".
+func (h *geckoInherit) nearMissMethod(parent *geckoClassInfo, source string) string {
+	if len(source) < 4 {
+		return ""
+	}
+	best := ""
+	bestDist := 3
+	for _, method := range h.visibleMethods(parent) {
+		name := method.source
+		if len(name) < 4 || name[0] != source[0] {
+			continue
+		}
+		if dist := geckoEditDistance(source, name); dist < bestDist {
+			best, bestDist = name, dist
+		}
+	}
+	if bestDist <= 2 {
+		return best
+	}
+	return ""
+}
+
+// geckoEditDistance is the Levenshtein distance of two method names.
+func geckoEditDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
 }
 
 // validateUnknownParent diagnoses an extends whose parent no graph

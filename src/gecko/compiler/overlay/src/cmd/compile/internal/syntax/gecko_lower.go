@@ -1628,8 +1628,14 @@ func (p *parser) geckoExportDecl(list []Decl) []Decl {
 				p.advance(_Semi, _Rbrace)
 				continue
 			}
-			p.geckoMarkExport(p.name())
+			exportedName := p.name()
+			p.geckoMarkExport(exportedName)
 			count++
+			if p.tok == _Name && p.lit == "as" {
+				p.syntaxErrorAt(p.pos(), "export rename is not supported: 'export { "+exportedName.Value+" }' exports "+exportedName.Value+" under its own name; rename the declaration, or let importers write 'import { "+exportedName.Value+" as other }'")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
 			if p.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma) {
 				p.syntaxError("expected , or newline in export list")
 				p.advance(_Semi, _Rbrace)
@@ -1639,9 +1645,17 @@ func (p *parser) geckoExportDecl(list []Decl) []Decl {
 			p.syntaxError("export list cannot be empty")
 		}
 		p.want(_Rbrace)
+		if p.tok == _Name && p.lit == "from" {
+			p.syntaxErrorAt(p.pos(), "re-export is not supported: import the name first, then export it with 'export { name }'")
+			p.advance(_Semi, _Rbrace)
+		}
 		return list
 	case p.tok == _Name:
 		p.geckoMarkExport(p.name())
+		if p.tok == _Name && (p.lit == "as" || p.lit == "from") {
+			p.syntaxErrorAt(p.pos(), "export rename and re-export are not supported: 'export { name }' exports a name under its own name")
+			p.advance(_Semi, _Rbrace)
+		}
 		return list
 	default:
 		p.syntaxError("export requires a name, a braced list, or a declaration: use 'export { x, y }', 'export x' or 'export func name() { ... }'")
@@ -5705,6 +5719,7 @@ type geckoClassInfo struct {
 	ctorDecl       *FuncDecl
 	methods        []*FuncDecl
 	methodSources  map[*FuncDecl]string // method decl -> name as written
+	overrideMethods map[string]bool     // source names written with the override modifier
 	fieldSources   map[string]string    // lowered field name -> name as written
 	children       []*geckoClassInfo
 	root           *geckoClassInfo
@@ -5917,7 +5932,7 @@ func geckoCtorName(typeName string) string {
 
 func geckoIsClassModifier(text string) bool {
 	switch text {
-	case "public", "private", "protected", "readonly":
+	case "public", "private", "protected", "readonly", "override":
 		return true
 	}
 	return false
@@ -6414,7 +6429,11 @@ func (p *parser) geckoClassParams() ([]*Field, []string, map[string]string) {
 	for p.tok != _EOF && p.tok != _Rparen {
 		isProperty := false
 		for p.tok == _Name && geckoIsClassModifier(p.lit) {
-			isProperty = true
+			if p.lit == "override" {
+				p.syntaxError("override is only valid on a method that overrides a parent method, not on a constructor parameter")
+			} else {
+				isProperty = true
+			}
 			p.next()
 		}
 		if p.tok != _Name {
@@ -6581,17 +6600,31 @@ func (p *parser) geckoClassDecl() []Decl {
 		if p.got(_Semi) {
 			continue
 		}
+		isOverride := false
 		for p.tok == _Name && geckoIsClassModifier(p.lit) {
+			if p.lit == "override" {
+				isOverride = true
+			}
 			p.next()
 		}
 		if p.tok != _Name {
-			p.syntaxError("expected class member")
+			if p.tok == _Map || p.tok == _Type {
+				// map and type name types, so they stay hard in
+				// member position even though they may name a
+				// variable or function.
+				p.syntaxError(p.lit + " is a keyword and cannot be a field or method name: rename the member, as in '" + p.lit + "Value'")
+			} else {
+				p.syntaxError("expected class member")
+			}
 			p.advance(_Semi, _Rbrace)
 			continue
 		}
 		member := p.name()
 		memberPos := member.Pos()
 
+		if isOverride && member.Value == "constructor" {
+			p.syntaxErrorAt(memberPos, "override is only valid on a method that overrides a parent method, not on the constructor")
+		}
 		if member.Value == "constructor" {
 			ctorParams, promoted, ctorParamTypes = p.geckoClassParams()
 			info.ctorParams = len(ctorParams)
@@ -6608,6 +6641,9 @@ func (p *parser) geckoClassDecl() []Decl {
 		}
 
 		if p.got(_Colon) {
+			if isOverride {
+				p.syntaxErrorAt(memberPos, "override is only valid on a method that overrides a parent method, not on a field")
+			}
 			typ := p.type_()
 			lower := geckoMemberName(member.Value)
 			fields = append(fields, geckoFieldExpr(memberPos, lower, typ))
@@ -6655,6 +6691,12 @@ func (p *parser) geckoClassDecl() []Decl {
 		recv := geckoFieldExpr(memberPos, "_geckoThis", recvType)
 		methodDecl := geckoFuncDeclNode(memberPos, methodName, ft, body, recv)
 		info.methodSources[methodDecl] = member.Value
+		if isOverride {
+			if info.overrideMethods == nil {
+				info.overrideMethods = make(map[string]bool)
+			}
+			info.overrideMethods[member.Value] = true
+		}
 		methods = append(methods, methodDecl)
 	}
 	p.want(_Rbrace)
@@ -6963,7 +7005,7 @@ func geckoExpectedBrace(expected Expr) bool {
 		switch typ.Value {
 		case "string", "int", "int8", "int16", "int32", "int64",
 			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
-			"byte", "rune", "float32", "float64", "bool", "boolean",
+			"byte", "rune", "float32", "float64", "bool",
 			"number", "any", "error", "complex64", "complex128":
 			return false
 		}

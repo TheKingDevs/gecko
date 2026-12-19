@@ -111,6 +111,26 @@ check_invalid_direct "$invalid_dir/default-colon.gk" \
 check_invalid_direct "$invalid_dir/default-colon-select.gk" \
 	"'default:' is not Gecko syntax: use 'default { ... }'"
 
+# The language contract: bool is the only boolean type name, an
+# override is verified against the parent (and a near-miss method
+# name is not a silent new method), export has no rename form,
+# shorthand entries need ':', a void call is not a value and map
+# stays a keyword in member position.
+check_invalid_direct "$invalid_dir/boolean-type.gk" \
+	'boolean is not a type in Gecko: use bool'
+check_invalid_direct "$invalid_dir/override-typo.gk" \
+	'has no method speek'
+check_invalid_direct "$invalid_dir/override-near-miss.gk" \
+	'did you mean speak?'
+check_invalid_direct "$invalid_dir/export-as.gk" \
+	'export rename is not supported'
+check_invalid_direct "$invalid_dir/shorthand-entry.gk" \
+	"expected : after shortcut literal key"
+check_invalid_direct "$invalid_dir/void-value.gk" \
+	'used as value'
+check_invalid_direct "$invalid_dir/keyword-member.gk" \
+	'map is a keyword and cannot be a field or method name'
+
 
 # Null safety lives in the frontend, which the direct fixtures above
 # bypass, so its fixtures go through a real gecko build and run: the
@@ -205,6 +225,26 @@ check_invalid_frontend "$invalid_dir/null-optional-method.gk" \
 	'"user" is always null here: use '"'"'user?.greet'"'"' or assign a value first'
 check_invalid_frontend "$invalid_dir/null-raw-field.gk" \
 	'"empty" is always null here: use '"'"'empty?.Value'"'"' or assign a value first'
+
+# Member modifiers and statement forms live in the frontend, like
+# null safety: private and readonly constructor properties are
+# enforced, boolean teaches bool, and ++ is a statement.
+check_invalid_frontend "$invalid_dir/private-access.gk" \
+	'name is private to class Person'
+check_invalid_frontend "$invalid_dir/readonly-assign.gk" \
+	'name is readonly in class Person'
+check_invalid_frontend "$invalid_dir/boolean-type.gk" \
+	'boolean is not a type in Gecko: use bool'
+check_invalid_frontend "$invalid_dir/export-as.gk" \
+	'export rename is not supported'
+check_invalid_frontend "$invalid_dir/increment-expression.gk" \
+	'i++ is a statement, not an expression'
+check_invalid_frontend "$invalid_dir/crossed-index.gk" \
+	'use ana.name instead'
+check_invalid_frontend "$invalid_dir/crossed-dot.gk" \
+	'use scores["ana"] instead'
+check_invalid_frontend "$invalid_dir/literal-class-arg.gk" \
+	'construct it with new Person(...) instead of a literal'
 
 # Cross-file contracts go through the real driver, which is what
 # computes the package graph and validates null safety across files:
@@ -438,6 +478,10 @@ func main() { println(1) }' \
 export class Animal { constructor(public kind: string) {} }
 export func make(): *Animal { return new Animal("cao") }'
 
+check_diagnostic "fallthrough-case" \
+	'fallthrough is not supported: a case does not fall into the next one' \
+	'package main
+func main() { switch (1) { case 1: { println("one"); fallthrough } default { println("other") } } }'
 check_diagnostic "range-step-zero" \
 	'range(...) step cannot be zero' \
 	'package main

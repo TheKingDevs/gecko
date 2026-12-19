@@ -169,7 +169,11 @@ export GECKO_GO_DIRECTIVE
 # of a different Go version/architecture than the installed one is a silent
 # downgrade.
 overlay_hash="$(cd "$overlay_dir" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
-cache_key="$(printf '%s|%s|%s|%s' "$overlay_hash" "$go_version" "$host_triplet" "$base_goroot" | sha256sum | cut -c1-16)"
+# The native input helpers import gecko/input, which the patched
+# toolchain carries as a standard package; its source is part of
+# the toolchain identity too.
+input_hash="$(cd "$root/src/gecko/input" && find . -type f -name '*.gk' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+cache_key="$(printf '%s|%s|%s|%s|%s' "$overlay_hash" "$input_hash" "$go_version" "$host_triplet" "$base_goroot" | sha256sum | cut -c1-16)"
 build="$cache/$cache_key"
 patched_compile="$build/goroot/pkg/tool/$host_triplet/compile"
 
@@ -212,6 +216,8 @@ if [[ ! -f "$build/.complete" || ! -x "$build/compile" || ! -x "$build/go" || ! 
 	cp -a "$base_goroot" "$build/goroot"
 	chmod -R u+w "$build/goroot"
 	stamp="$(bash "$overlay_script" "$build/goroot")"
+	mkdir -p "$build/goroot/src/gecko/input"
+	cp "$root"/src/gecko/input/*.gk "$build/goroot/src/gecko/input/"
 	printf '%s\n' "$stamp" > "$build/patch-stamp"
 	# The patched toolchain must always be built for the host. Otherwise a
 	# cross-target GOOS/GOARCH inherited from the caller would poison the cached

@@ -345,7 +345,7 @@ func (p *parser) geckoClassSpelling(identity string) string {
 /**
  * geckoGraphType normalizes a type as written in a package graph to
  * a spelling usable in this file: class names to their struct or
- * qualified names, number/boolean to float64/bool, and an optional
+ * qualified names, number to float64, and an optional
  * T? to *T (a nilable type stays itself). A type this file cannot
  * name (an unexported type of another package, a package this file
  * does not import) becomes any, which callers treat as unknown
@@ -433,8 +433,6 @@ func (p *parser) geckoGraphTypeIn(graph *geckoPackageGraph, text string) string 
 	switch text {
 	case "number":
 		return "float64"
-	case "boolean":
-		return "bool"
 	case "void":
 		return ""
 	case "null":

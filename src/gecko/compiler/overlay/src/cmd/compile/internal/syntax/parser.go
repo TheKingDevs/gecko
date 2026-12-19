@@ -1708,7 +1708,11 @@ loop:
 				p.want(_Rparen)
 
 			default:
-				p.syntaxError("expected name or (")
+				if p.gecko && (p.tok == _Map || p.tok == _Type) {
+					p.syntaxError(p.lit + " is a keyword and cannot be a field or method name: rename the member, as in '" + p.lit + "Value'")
+				} else {
+					p.syntaxError("expected name or (")
+				}
 				p.advance(_Semi, _Rparen)
 			}
 
@@ -2526,6 +2530,21 @@ func (p *parser) embeddedTerm() Expr {
 }
 
 // ParameterDecl = [ IdentifierList ] [ "..." ] Type .
+// geckoBareTypeName reports whether a bare parameter-list name spells
+// a type rather than a parameter: a builtin type or a capitalized
+// class/shape name. Lowercase user types stay parameter names in
+// common mode, where "func(user)" declares an untyped parameter.
+func geckoBareTypeName(name string) bool {
+	switch name {
+	case "string", "number", "int", "int8", "int16", "int32", "int64",
+		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+		"bool", "byte", "rune", "float32", "float64", "error", "any",
+		"complex64", "complex128":
+		return true
+	}
+	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
 func (p *parser) paramDeclOrNil(name *Name, follow token) *Field {
 	if trace {
 		defer p.trace("paramDeclOrNil")()
@@ -2656,11 +2675,16 @@ func (p *parser) paramDeclOrNil(name *Name, follow token) *Field {
 		// [name] type "|"
 		f = p.embeddedElem(f)
 	}
-	if p.gecko && !p.geckoFuncResult && f.Name != nil && f.Type == nil {
+	if p.gecko && !p.geckoFuncResult && f.Name != nil && f.Type == nil &&
+		!geckoBareTypeName(f.Name.Value) {
 		/**
 		 * Gecko common mode allows untyped parameters. Result lists contain
 		 * unnamed types ("func f(): (int, int)"), so they must keep the stock
-		 * Go interpretation instead of receiving the inference sentinel.
+		 * Go interpretation instead of receiving the inference sentinel. A
+		 * bare type name ("func(int): int", "func(Person)") is an unnamed
+		 * parameter of that type, never a parameter named int or Person:
+		 * the sentinel would turn it into a named any parameter and every
+		 * callback type with unnamed parameters would mismatch.
 		 */
 		f.Type = NewName(pos, geckoUntypedParam)
 	}
