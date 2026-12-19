@@ -662,6 +662,7 @@ func (p: *Parser) fileOrNil(): *File {
 			geckoRewriteExportedFields(f, p.geckoNameMap, p.geckoExportedFields)
 		}
 		p.geckoLowerInheritance(f)
+		geckoFoldCompoundAssign(f)
 		var lowered, needsFmt = geckoLowerPrints(p, f)
 		if (lowered) {
 			p.geckoUseRuntime = true
@@ -774,6 +775,85 @@ func (p: *Parser) importDecl(group: *Group): Decl {
 	}
 	// d.Path.Bad || d.Path.Kind == StringLit
 	return d
+}
+
+/**
+ * geckoSameFoldExpr compares two call-free expressions structurally. Source
+ * positions are ignored: a map index and the same index on the right-hand
+ * side of an assignment are equivalent for the compound fold.
+ */
+func geckoSameFoldExpr(x: Expr, y: Expr): bool {
+	if (var name, ok = x.(*Name); ok) {
+		var other, otherOk = y.(*Name)
+		return otherOk && name.Value == other.Value
+	}
+	if (var lit, ok = x.(*BasicLit); ok) {
+		var other, otherOk = y.(*BasicLit)
+		return otherOk && lit.Value == other.Value && lit.Kind == other.Kind
+	}
+	if (var paren, ok = x.(*ParenExpr); ok) {
+		var other, otherOk = y.(*ParenExpr)
+		return otherOk && geckoSameFoldExpr(paren.X, other.X)
+	}
+	if (var sel, ok = x.(*SelectorExpr); ok) {
+		var other, otherOk = y.(*SelectorExpr)
+		return otherOk && sel.Sel.Value == other.Sel.Value && geckoSameFoldExpr(sel.X, other.X)
+	}
+	if (var index, ok = x.(*IndexExpr); ok) {
+		var other, otherOk = y.(*IndexExpr)
+		return otherOk && geckoSameFoldExpr(index.X, other.X) && geckoSameFoldExpr(index.Index, other.Index)
+	}
+	return false
+}
+
+/**
+ * geckoCallFreeFoldExpr accepts only shapes whose evaluation has no observable
+ * side effects, so folding cannot change how many times a call runs.
+ */
+func geckoCallFreeFoldExpr(x: Expr): bool {
+	if (var _, ok = x.(*Name); ok) {
+		return true
+	}
+	if (var _, ok = x.(*BasicLit); ok) {
+		return true
+	}
+	if (var paren, ok = x.(*ParenExpr); ok) {
+		return geckoCallFreeFoldExpr(paren.X)
+	}
+	if (var sel, ok = x.(*SelectorExpr); ok) {
+		return geckoCallFreeFoldExpr(sel.X)
+	}
+	if (var index, ok = x.(*IndexExpr); ok) {
+		return geckoCallFreeFoldExpr(index.X) && geckoCallFreeFoldExpr(index.Index)
+	}
+	return false
+}
+
+/**
+ * geckoFoldCompoundAssign rewrites `x = x + y` into `x += y` on the syntax
+ * tree. For map indexes the compiler then evaluates the key and performs the
+ * lookup once instead of twice, matching the bridge's generated Go.
+ */
+func geckoFoldCompoundAssign(f: *File) {
+	Inspect(f, func(n: Node): bool {
+		var as, ok = n.(*AssignStmt)
+		if (!ok || as.Op != 0 || as.Rhs == null) {
+			return true
+		}
+		if (var _, isList = as.Lhs.(*ListExpr); isList) {
+			return true
+		}
+		var op, isOp = as.Rhs.(*Operation)
+		if (!isOp || op.Op != Add || op.Y == null) {
+			return true
+		}
+		if (!geckoCallFreeFoldExpr(as.Lhs) || !geckoSameFoldExpr(as.Lhs, op.X)) {
+			return true
+		}
+		as.Op = Add
+		as.Rhs = op.Y
+		return true
+	})
 }
 
 func geckoTitle(name: string): string {

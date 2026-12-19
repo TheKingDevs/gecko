@@ -2166,6 +2166,27 @@ func main() {
 }
 EOF
 
+cat > "$fixtures/compound-fold.gk" <<'EOF'
+package main
+
+var calls: int = 0
+
+func key(): string {
+	calls = calls + 1
+	return "a"
+}
+
+func main() {
+	var m: map[string]int = map[string]int{}
+	m["a"] = 3
+	var k: string = "a"
+	m[k] = m[k] + 4
+	println(m["a"])
+	m[key()] = m[key()] + 5
+	println(m["a"], calls)
+}
+EOF
+
 cat > "$fixtures/keywords.gk" <<'EOF'
 package main
 
@@ -2493,6 +2514,7 @@ expect_invalid fallthrough-case.gk 'fallthrough statement out of place'
 expect_parity arrow-type.gk
 expect_parity keyed-array.gk
 expect_parity keywords.gk
+expect_parity compound-fold.gk
 expect_invalid arrow-type-invalid.gk 'expected => after arrow type parameters'
 expect_parity input-family.gk
 expect_invalid parseint-arity.gk 'parseInt(...) requires exactly one argument'
