@@ -68,7 +68,7 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `interfaces.gk` † | `interface` com campos `:`, receivers com `:` (obrigatório), métodos com resultado, ponteiros, `Stringer`, `export { Point, String }` em bloco (campos inclusos) |
 | `native_interface.gk` † | `interface` nativa, tipos `String`/`Number`, `export { User }` em bloco (campos inclusos) |
 | `classes.gk` | `class`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método inferido, campos inferidos, construtor opcional |
-| `inheritance.gk` | `extends`, `super`, herança de campos e métodos, com GkDoc `@param` no construtor de `typed/` |
+| `inheritance.gk` | `extends`, `super`, `override` verificado, herança de campos e métodos, com GkDoc `@param` no construtor de `typed/` |
 | `generics.gk` † | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
 | `errors.gk` † | retorno `error`, receiver tipado (obrigatório), `errors.New` com template string, `panic`, `recover`, `defer` |
 | `null_safety.gk` † | `null`, resultado opcional inferido em `common/` e `User?` em `typed/`, `?.`, `??`, `!` |
@@ -77,7 +77,7 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `concurrency.gk` † | tarefas concorrentes (`go func`), canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
-| `input.gk` | builtin nativo `input`, com e sem prompt; apara `\r\n`, EOF distinguível de Enter vazio |
+| `input.gk` | builtin nativo `input`, com e sem prompt; apara só o terminador (`\n`/`\r\n`), EOF lança erro embrulhando `io.EOF` (Enter vazio retorna `""`); `readLine`/`inputInt`/`parseInt` no doc de sintaxe |
 | `visibility.gk` | nome minúsculo privado até o `export { ... }` em bloco, declarações nascendo exportando (`export const`); PascalCase exporta sem marcador |
 | `keywords.gk` | palavras contextuais reutilizáveis como nomes (`map`, `type`, `class`, `string`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |

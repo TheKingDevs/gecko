@@ -534,7 +534,7 @@ check_type_error_diagnostic() {
 		die "forced color did not underline the source path: $output"
 	grep -Fq $'\x1b[2m06\x1b[0m' <<<"$output" ||
 		die "forced color did not paint context line numbers: $output"
-	grep -Fq $'\x1b[1m\x1b[91m07\x1b[0m' <<<"$output" ||
+	grep -Fq $'\x1b[1m\x1b[91m04\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the offending line number: $output"
 	grep -Fq $'\x1b[1m\x1b[91m> \x1b[0m' <<<"$output" ||
 		die "forced color did not paint the line marker: $output"
@@ -626,15 +626,15 @@ check_null_value_return() {
 package main
 
 func maybe(ok) {
-	if (ok) {
-		return 1
-	}
-	return null
+  if (ok) {
+    return 1
+  }
+  return null
 }
 
 func main() {
-	println(maybe(true))
-	println(maybe(false) == null)
+  println(maybe(true))
+  println(maybe(false) == null)
 }
 EOF
 	local output
@@ -1065,7 +1065,7 @@ check_invalid public-case 'main.gk:5:2 public case is not supported: use case <e
 check_invalid private-case 'main.gk:5:2 private case is not supported: use case <expr>: { ... }' 'invalid_private_case.gk'
 check_invalid switch-decl 'main.gk:5:2 switch declarations must be var statements: use '\''var name = value'\'' before the first case' 'invalid_switch_decl.gk'
 check_invalid switch-duplicate 'main.gk:6:6 switch variable "label" is already declared in this switch' 'invalid_switch_duplicate.gk'
-check_invalid typed-switch-var 'main.gk:5:12 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
+check_invalid typed-switch-var 'main.gk:5:15 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
 check_backend_failure switch-shared-scope 'undefined: label' 'switch_shared_scope.gk'
 check_invalid nil "main.gk:4:10 'nil' is not Gecko syntax: use 'null'" 'invalid_nil.gk'
 check_invalid null-deref "main.gk:9:10 \"user\" is always null here: use 'user?.name' or assign a value first" 'invalid_null_deref.gk'
@@ -1094,7 +1094,7 @@ check_invalid template-format-args 'main.gk:4:18 invalid template format spec "*
 check_invalid var-no-value "main.gk:4:6 var x requires a type or a value: use 'var x: Type' or 'var x = value'" 'invalid_var_no_value.gk'
 check_invalid const-no-value "main.gk:4:8 const x requires a value: use 'const x = value'" 'invalid_const_no_value.gk'
 check_invalid export-nonexistent 'main.gk:3:8 cannot export "naoExiste": no declaration named "naoExiste" in this package' 'invalid_export_nonexistent.gk'
-check_invalid export-duplicate 'main.gk:6:8 duplicate export "x": "x" is already exported in this file' 'invalid_export_duplicate.gk'
+check_invalid export-duplicate 'main.gk:7:8 duplicate export "x": "x" is already exported in this file' 'invalid_export_duplicate.gk'
 check_invalid export-duplicate-prefix 'main.gk:6:10 duplicate export "f": "f" is already exported in this file' 'invalid_export_duplicate_prefix.gk'
 check_invalid const-for 'main.gk:4:7 const cannot be a for loop variable' 'invalid_const_for.gk'
 check_invalid for-literal 'main.gk:4:7 for loop variable must be a name' 'invalid_for_literal.gk'
@@ -1110,11 +1110,11 @@ check_invalid import-syntax 'main.gk:3:8 invalid import syntax' 'invalid_import_
 check_invalid import-go 'main.gk:3:8 go-style imports are not supported: use import name from "module"' 'invalid_go_import.gk'
 check_invalid import-grouped 'main.gk:3:8 grouped imports are not supported: use import name from "module"' 'invalid_grouped_import.gk'
 check_invalid shorthand-object "main.gk:4:13 shorthand object entries require ':': use name: value" 'invalid_shorthand_object.gk'
-check_invalid typed-var "main.gk:4:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_var.gk'
-check_invalid typed-arrow "main.gk:4:4 typed mode requires explicit types: use 'v: Type'" 'invalid_typed_arrow.gk'
-check_invalid typed-ctor-param "main.gk:4:14 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_ctor_param.gk'
-check_invalid typed-method-param "main.gk:4:8 typed mode requires explicit types: use 'value: Type'" 'invalid_typed_method_param.gk'
-check_invalid typed-method-result "main.gk:4:2 typed mode requires explicit types: use '): Type'" 'invalid_typed_method_result.gk'
+check_invalid typed-var "main.gk:4:12 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_var.gk'
+check_invalid typed-arrow "main.gk:4:5 typed mode requires explicit types: use 'v: Type'" 'invalid_typed_arrow.gk'
+check_invalid typed-ctor-param "main.gk:4:15 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_ctor_param.gk'
+check_invalid typed-method-param "main.gk:4:9 typed mode requires explicit types: use 'value: Type'" 'invalid_typed_method_param.gk'
+check_invalid typed-method-result "main.gk:4:3 typed mode requires explicit types: use '): Type'" 'invalid_typed_method_result.gk'
 check_invalid typed-func-param "main.gk:3:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_func_param.gk'
 check_invalid typed-func-result "main.gk:3:1 typed mode requires explicit types: use '): Type'" 'invalid_typed_func_result.gk'
 check_invalid type-error 'main.gk:4:18 Expected a value string in x' 'invalid_type_error.gk'
@@ -1125,8 +1125,8 @@ check_type_error_diagnostic
 check_gkdoc_hint
 check_missing_type_default
 check_invalid throw-null 'main.gk:4:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid_throw_null.gk'
-check_invalid slice-compare 'main.gk:6:10 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
-check_invalid missing-method 'main.gk:11:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
+check_invalid slice-compare 'main.gk:6:11 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
+check_invalid missing-method 'main.gk:11:12 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
 check_invalid enum 'main.gk:6:2 duplicate variant Red in enum Color' 'invalid_enum.gk'
 check_invalid_manifest_type
 check_lsp
