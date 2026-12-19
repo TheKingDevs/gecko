@@ -2018,6 +2018,11 @@ func (p *parser) typeOrNilBase() Expr {
 
 	case _Lparen:
 		p.next()
+		if p.gecko {
+			if t := p.geckoArrowType(pos); t != nil {
+				return t
+			}
+		}
 		t := p.type_()
 		p.want(_Rparen)
 		/**
@@ -2036,6 +2041,106 @@ func (p *parser) typeOrNilBase() Expr {
 	}
 
 	return nil
+}
+
+/**
+ * geckoArrowType parses a parenthesized type position after '(':
+ * an arrow function type "(msg: string) => void", "(string, int)
+ * => bool" or "() => int", or a plain parenthesized type "(int)".
+ * Parameter names are documentation, as in a func type; a bare
+ * name is an unnamed parameter of that type. The result is void,
+ * one type, or a parenthesized result list "(int, error)".
+ */
+func (p *parser) geckoArrowType(pos Pos) Expr {
+	var params []*Field
+	named := false
+	if p.tok != _Rparen {
+		for {
+			field := new(Field)
+			field.pos = p.pos()
+			if p.tok == _DotDotDot {
+				dots := new(DotsType)
+				dots.pos = p.pos()
+				p.next()
+				dots.Elem = p.type_()
+				field.Type = dots
+			} else if p.tok == _Name {
+				name := p.name()
+				if p.got(_Colon) {
+					named = true
+					field.Name = name
+					if p.tok == _DotDotDot {
+						dots := new(DotsType)
+						dots.pos = p.pos()
+						p.next()
+						dots.Elem = p.type_()
+						field.Type = dots
+					} else {
+						field.Type = p.type_()
+					}
+				} else {
+					field.Type = p.qualifiedName(name)
+				}
+			} else {
+				field.Type = p.type_()
+			}
+			params = append(params, field)
+			if !p.got(_Comma) {
+				break
+			}
+			if p.tok == _Rparen {
+				break // trailing comma
+			}
+		}
+	}
+	p.want(_Rparen)
+	if p.tok != _Operator || p.op != GeckoArrow {
+		if !named && len(params) == 1 {
+			return params[0].Type // parenthesized type
+		}
+		p.syntaxError("expected => after arrow type parameters")
+		return p.badExpr()
+	}
+	p.next() // =>
+	typ := new(FuncType)
+	typ.pos = pos
+	typ.ParamList = params
+	if p.tok == _Name && (p.lit == "void" || p.lit == "Void") {
+		p.next()
+		typ.ResultList = []*Field{}
+	} else if p.tok == _Lparen {
+		p.next()
+		for p.tok != _EOF && p.tok != _Rparen {
+			if p.got(_Comma) {
+				continue
+			}
+			field := new(Field)
+			field.pos = p.pos()
+			if p.tok == _Name {
+				name := p.name()
+				if p.got(_Colon) {
+					field.Name = name
+					field.Type = p.type_()
+				} else {
+					field.Type = p.qualifiedName(name)
+				}
+			} else {
+				field.Type = p.type_()
+			}
+			typ.ResultList = append(typ.ResultList, field)
+			if p.tok != _Rparen && !p.got(_Comma) {
+				p.syntaxError("expected , in arrow type result list")
+				p.advance(_Comma, _Rparen)
+			}
+		}
+		p.want(_Rparen)
+	} else {
+		field := new(Field)
+		field.pos = p.pos()
+		field.Type = p.type_()
+		typ.ResultList = []*Field{field}
+	}
+	return typ
 }
 
 func (p *parser) typeInstance(typ Expr) Expr {

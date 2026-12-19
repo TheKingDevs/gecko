@@ -1106,7 +1106,11 @@ func geckoTypeString(x Expr) string {
 				continue
 			}
 			typ := geckoTypeString(field.Type)
-			if typ == "" {
+			if typ == "" || typ == geckoUntypedParam {
+				// An unannotated callback parameter is any, so the
+				// function type itself is known: func run(cb) can
+				// infer cb from an arrow or named function passed
+				// to it instead of falling back to any.
 				typ = "any"
 			}
 			parts = append(parts, typ)
@@ -2726,7 +2730,7 @@ func geckoFuncTypeString(info *geckoCommonFunc) string {
 	for i, name := range info.order {
 		typ := info.params[name]
 		if !geckoKnownType(typ) {
-			typ = geckoUntypedParam
+			typ = "any"
 		}
 		if info.variadic && i == len(info.order)-1 {
 			typ = "..." + geckoElemType(typ)
@@ -2741,8 +2745,8 @@ func geckoFuncTypeString(info *geckoCommonFunc) string {
 	if result == "" && info.decl.Type.ResultList != nil && len(info.decl.Type.ResultList) > 0 {
 		result = geckoTypeString(info.decl.Type.ResultList[0].Type)
 	}
-	if result == "" {
-		result = geckoUntypedParam
+	if result == "" || result == geckoUntypedParam {
+		return out
 	}
 	return out + " " + result
 }
