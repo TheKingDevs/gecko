@@ -59,7 +59,7 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `variables.gk` | `var`, `const`, tipos com `:`, atribuição, ponteiros inferidos, incremento, múltipla atribuição |
 | `conditions.gk` | `if`/`else if`/`else`, `switch` com e sem tag, `case`/`default` com bloco, `while` |
 | `switch_scope.gk` | declaração compartilhada antes do primeiro `case`, escopo por caso isolado, inicialização única, variável inferida em `common/` e tipada em `typed/` |
-| `loops.gk` | `for` clássico, `for` condicional, `for ()`, `range`, `break`, `continue`, laços aninhados |
+| `loops.gk` | `for` clássico, `for` condicional, `for (true)`, `in`/`of`/par, `range`, `break`, `continue`, laços aninhados |
 | `functions.gk` | parâmetros e retornos inferidos em `common/`, assinaturas explícitas em `typed/`, variádicos, recursão, `defer` |
 | `callbacks.gk` | callback de verdade: `run(cb)` recebendo arrow, função nomeada e closure; em `typed/` o parâmetro é `(msg: string) => void` |
 | `collections.gk` | slices, arrays, mapas, `make`, `append`, `copy`, `delete`, `len`, `cap`, `range`, `sort` |

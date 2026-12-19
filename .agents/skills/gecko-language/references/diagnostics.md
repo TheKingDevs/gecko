@@ -227,7 +227,8 @@ feature.
 | `package <name>/src/... is not in std (...)` | Local import missing the `gecko.local/<manifest-name>/` prefix in a project without `source.root` | Add the prefix from `gecko.json` `name`, or set `source.root` and use a short local path |
 | `import "./x" is not allowed; use a module-relative path or an alias` | Relative, absolute or `..`-escaping import specifier | Use a module-relative path, a manifest alias or `source.root` |
 | `gecko: stat -o: no such file or directory` | Flags placed after the path: `gecko build . -o out` | Put flags first: `gecko build -o out .` |
-| `undefined: i` / `undefined: v` at a range loop | `for (i, v = range xs)` without declaring `i`/`v` | Declare both before the loop |
+| `for (key, value = range xs) is not Gecko syntax` | Pair range clause | Use the pair form `for (key, value of xs)` |
+| `for () is not an infinite loop` | Empty `for` header | Use `for (true) { ... }` |
 | `fallthrough statement out of place` | `fallthrough` inside a required braced case block | Remove it; restructure the cases |
 | `p.Greet undefined (... has no field or method Greet, but does have unexported method greet)` | Class/struct method exists but was not exported | Add `export Greet` (or export the method's actual name) |
 | `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but its owner was not exported | Add `export User` for an interface or `export Name` for a class field |

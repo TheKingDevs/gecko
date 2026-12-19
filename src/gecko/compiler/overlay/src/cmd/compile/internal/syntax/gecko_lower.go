@@ -1497,7 +1497,7 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 			geckoInferOperandParam(v, n.Lhs, geckoExprType(n.Rhs, v.env, v.ctx))
 		}
 	case *RangeClause:
-		// for (_, part = range parts): when the value variable has a
+		// for (part of parts): when the value variable has a
 		// known type, an untyped ranged parameter is a slice of it.
 		if id, ok := n.X.(*Name); ok {
 			if list, ok := n.Lhs.(*ListExpr); ok && len(list.ElemList) == 2 {
@@ -1529,7 +1529,7 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 				/**
 				 * More arguments than parameters: the last untyped
 				 * parameter is variadic (join("g", "e", ...) for
-				 * func join(parts) { for (_, part = range parts) }).
+				 * func join(parts) { for (part of parts) }).
 				 */
 				name := callee.order[len(callee.order)-1]
 				if typ := geckoExprType(arg, v.env, v.ctx); geckoKnownType(typ) {
@@ -1785,7 +1785,7 @@ func geckoTopDeclNames(decl Decl) []string {
  * geckoWhileStmt parses the while loop, which is its own form and not
  * an alias of for: parentheses are required, the header is a single
  * boolean condition, and init/post clauses belong to for. An empty
- * header is an error; the infinite loop is spelled for ().
+ * header is an error; the infinite loop is spelled for (true).
  */
 func (p *parser) geckoWhileStmt() Stmt {
 	s := new(ForStmt)
@@ -1797,7 +1797,7 @@ func (p *parser) geckoWhileStmt() Stmt {
 		return s
 	}
 	if p.tok == _Rparen {
-		p.syntaxErrorAt(s.Pos(), "while requires a condition: use while (cond) { ... }, or for () { ... } for an infinite loop")
+		p.syntaxErrorAt(s.Pos(), "while requires a condition: use while (cond) { ... }, or for (true) { ... } for an infinite loop")
 		p.next()
 		s.Body = p.blockStmt("while clause")
 		return s
@@ -1821,47 +1821,62 @@ func (p *parser) geckoWhileStmt() Stmt {
 	if name, ok := s.Cond.(*Name); ok && name.Value == "nil" {
 		p.syntaxErrorAt(name.Pos(), "while condition must be boolean: use while (value != null) { ... }")
 	}
+	if name, ok := s.Cond.(*Name); ok && name.Value == "true" {
+		// while (true) is the same infinite loop as for (true).
+		s.Cond = nil
+	}
 	s.Body = p.blockStmt("while clause")
 	return s
 }
 
 /**
- * geckoInOfClause finishes a for header of the form 'for (target in xs)'
- * or 'for (target of xs)'. The two prepositions never lie:
+ * geckoInOfClause finishes a for header of the form 'for (target in xs)',
+ * 'for (target of xs)' or the pair form 'for (key, value of xs)'. The
+ * two prepositions never lie:
  *
  *	in binds the key: the index of a slice, array or string (the byte
  *	offset of each rune), or the key of a map.
  *	of binds the value: the element of a slice or array, the rune of a
- *	string, or the value of a map.
+ *	string, or the value of a map. With two targets it binds the
+ *	key/value pair of each entry, in that order.
  *
- * Both lower to the range clause they abbreviate, so iteration order
- * and per-iteration binding match 'for (key, value = range xs)'.
+ * All three lower to the range clause they abbreviate, so iteration
+ * order and per-iteration binding are the range clause's own.
  * A channel has no key and its single range variable is the value, so
  * in/of over a channel is rejected by the type checker instead of
- * silently binding the wrong thing; receive with the range form.
+ * silently binding the wrong thing; receive with 'for (v = range ch)'.
  */
 func (p *parser) geckoInOfClause(lhs Expr) SimpleStmt {
 	keyword := p.lit
 	pos := p.pos()
 	p.next() // in / of
-	if _, ok := lhs.(*ListExpr); ok {
-		p.syntaxErrorAt(lhs.Pos(), "for (... "+keyword+" ...) binds one variable: use 'for (key, value = range xs)' to bind both")
+	targets := []Expr{lhs}
+	if list, ok := lhs.(*ListExpr); ok {
+		targets = list.ElemList
 	}
-	target := lhs
-	if list, ok := lhs.(*ListExpr); ok && len(list.ElemList) > 0 {
-		target = list.ElemList[0]
+	if len(targets) > 2 {
+		p.syntaxErrorAt(lhs.Pos(), "for (... "+keyword+" ...) binds at most two variables: use 'for (key, value of xs)' to bind both")
+		targets = targets[:2]
 	}
-	switch target.(type) {
-	case *Name, *SelectorExpr, *IndexExpr:
-	default:
-		p.syntaxErrorAt(target.Pos(), "for loop variable must be a name: use 'for (i "+keyword+" xs)' with a variable name, not a literal or expression")
+	if len(targets) == 2 && keyword == "in" {
+		p.syntaxErrorAt(lhs.Pos(), "for (key, value in xs) is not Gecko syntax: 'in' binds only the key, use 'for (key, value of xs)' to bind both or 'for (key in xs)' for keys")
+	}
+	for _, target := range targets {
+		switch target.(type) {
+		case *Name, *SelectorExpr, *IndexExpr:
+		default:
+			p.syntaxErrorAt(target.Pos(), "for loop variable must be a name: use 'for (i "+keyword+" xs)' with a variable name, not a literal or expression")
+		}
 	}
 	r := new(RangeClause)
 	r.pos = pos
-	if keyword == "in" {
-		r.Lhs = &ListExpr{ElemList: []Expr{target, NewName(pos, "_")}}
-	} else {
-		r.Lhs = &ListExpr{ElemList: []Expr{NewName(pos, "_"), target}}
+	switch {
+	case len(targets) == 2:
+		r.Lhs = &ListExpr{ElemList: []Expr{targets[0], targets[1]}}
+	case keyword == "in":
+		r.Lhs = &ListExpr{ElemList: []Expr{targets[0], NewName(pos, "_")}}
+	default:
+		r.Lhs = &ListExpr{ElemList: []Expr{NewName(pos, "_"), targets[0]}}
 	}
 	r.X = p.expr()
 	return r
@@ -1873,7 +1888,7 @@ func (p *parser) geckoInOfClause(lhs Expr) SimpleStmt {
  *	for (var i = 0; i < 10; i++)   loop-scoped i, shadowing any outer i
  *	for (var v of xs)               loop-scoped value variable
  *	for (var k in xs)               loop-scoped key variable
- *	for (var i, v = range xs)      loop-scoped range variables
+ *	for (var k, v of xs)            loop-scoped key/value pair
  *
  * The variable never leaks past the statement and never reuses an outer
  * variable of the same name; that is what the bare-name form is for.
@@ -1895,8 +1910,18 @@ func (p *parser) geckoHeaderVarInit(keyword token) SimpleStmt {
 		}
 		names = append(names, p.name())
 	}
-	if len(names) == 1 && p.tok == _Name && (p.lit == "in" || p.lit == "of") {
-		clause := p.geckoInOfClause(names[0])
+	if p.tok == _Name && (p.lit == "in" || p.lit == "of") {
+		var lhs Expr
+		if len(names) == 1 {
+			lhs = names[0]
+		} else {
+			elems := make([]Expr, len(names))
+			for i, name := range names {
+				elems[i] = name
+			}
+			lhs = &ListExpr{ElemList: elems}
+		}
+		clause := p.geckoInOfClause(lhs)
 		if r, ok := clause.(*RangeClause); ok {
 			r.Def = true
 		}
@@ -1913,6 +1938,9 @@ func (p *parser) geckoHeaderVarInit(keyword token) SimpleStmt {
 		return stmt
 	}
 	if p.tok == _Range {
+		if len(names) > 1 {
+			p.syntaxErrorAt(pos, "for (var key, value = range xs) is not Gecko syntax: use 'for (var key, value of xs)' to bind both, 'for (var value of xs)' for values or 'for (var key in xs)' for keys")
+		}
 		r := new(RangeClause)
 		r.pos = p.pos()
 		p.next() // range

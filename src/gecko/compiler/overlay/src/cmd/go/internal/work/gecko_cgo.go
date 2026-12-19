@@ -1689,7 +1689,7 @@ func (tr *gkTranslator) translateHeader(i, end int) int {
 		tr.tok(i).replace("for")
 	}
 	parts := tr.splitTop(j+1, close, ";")
-	// Empty header: for () { } is an infinite loop.
+	// Empty header (a tagless switch): nothing to translate.
 	if len(parts) == 1 && parts[0][0] >= parts[0][1] {
 		return close + 1
 	}
@@ -1815,7 +1815,7 @@ func (tr *gkTranslator) assignmentTargets(start, eq int) (names []string, fresh 
 // translateForClause handles the single-part for forms: range, of, in
 // and the plain condition form. It returns declared loop names.
 func (tr *gkTranslator) translateForClause(start, end int) []string {
-	// for (var v of xs), for (var k, v = range xs)
+	// for (var v of xs), for (var k, v of xs), for (var v = range ch)
 	hasVar := false
 	if tr.text(start) == "var" {
 		hasVar = true
@@ -1837,10 +1837,31 @@ func (tr *gkTranslator) translateForClause(start, end int) []string {
 		}
 		return nil
 	}
-	// of/in forms: target of collection, target in collection
+	// of/in forms: target of collection, target in collection, and
+	// the pair form key, value of collection.
 	for i := start; i < end; i++ {
 		if (tr.text(i) == "of" || tr.text(i) == "in") && tr.tok(i).kind == gkIdent &&
 			i > start && tr.prevText(i) != "." {
+			if len(tr.splitTop(start, i, ",")) == 2 {
+				if tr.text(i) == "in" {
+					tr.unsupported(i, "for (key, value in xs); use 'for (key, value of xs)' to bind both")
+					return nil
+				}
+				names, fresh, _ := tr.assignmentTargets(start, i)
+				op := " = range"
+				if hasVar || fresh {
+					op = " := range"
+					for _, name := range names {
+						tr.declare(name, "")
+					}
+				}
+				tr.tok(i).replace(op)
+				tr.walk(i+1, end)
+				if hasVar || fresh {
+					return names
+				}
+				return nil
+			}
 			target := start
 			name := tr.text(target)
 			fresh := hasVar || (tr.tok(target).kind == gkIdent && name != "_" && !tr.declared(name))

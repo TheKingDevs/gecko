@@ -25,7 +25,7 @@ and unbuildable files.
 | `if x > 0 {` | `if (x > 0) {` |
 | `else if x < 0 {` | `else if (x < 0) {` |
 | `for i := 0; i < n; i++ {` | `for (i = 0; i < n; i++) {` (bare `i` created for the loop; `for (var i = 0; ...)` shadows an outer `i`) |
-| `for i, v := range xs {` | `for (i, v = range xs) {` |
+| `for i, v := range xs {` | `for (i, v of xs) {` |
 | `for _, v := range xs {` | `for (v of xs) {` (`of` = value, `in` = key/index) |
 | `for x > 0 {` | `while (x > 0) {` or `for (x > 0) {` |
 | `switch x {` | `switch (x) {` |
@@ -199,7 +199,7 @@ infer the type. The same applies to one-line `const ( A: int = iota; B )`.
 ### Loop variables: bare, var, never const
 
 ```gecko
-for (i, v = range xs) {
+for (i, v of xs) {
 	println(i, v)
 }
 for (v of xs) { println(v) }
@@ -452,8 +452,9 @@ once any imports are written as ES-style `from` imports:
   imports are rejected; use ES-style `from` imports.
 - **Lowercase type declaration names.** Interface/class declarations and
   `extends` parents must be PascalCase.
-- **Forgotten loop declarations.** `for (i, v = range xs)` needs `var i` and
-  `var v` first.
+- **Forgotten loop declarations.** A bare `for (i, v of xs)` creates both
+  names for the loop or reuses both; mixing one existing name with one new
+  name is an error — declare the new one first or use `for (var i, v of xs)`.
 - **Mechanical interface translation.** A Go method-set interface is not a
   Gecko `interface`.
 - **Constructing classes without `new`.** Bare `Person(...)` parses but is not

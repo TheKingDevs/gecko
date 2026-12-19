@@ -32,7 +32,8 @@ for (index in xs) {
 	println(index, xs[index])
 }
 
-for () { // infinite loop
+for (true) { // infinite loop
+	break
 }
 
 while (x > 0) {
@@ -79,13 +80,15 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 ## Rules
 
 - `if`, `else if`, `for`, `while` and `switch` require `(...)`. An empty
-  header is written `()` and means an infinite loop (`for ()`) or a switch
-  with no tag (`switch ()`).
+  header is written `()` only for a switch with no tag (`switch ()`); an
+  infinite loop is `for (true)`, and `for ()` is a compile error teaching
+  that spelling.
 - `while (cond)` is its own loop with one bool condition, not a
   `for` alias; `for (cond)` remains valid and means the same loop.
   See Loops below for `in`/`of`, `range(...)` and loop-variable scope.
 - `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
-  `=`. This also applies to range headers: write `for (i, v = range xs)`.
+  `=`. Iteration headers follow the same rule: write
+  `for (i, v of xs)`, never `for (i, v := range xs)`.
 - One declaration may bind several names to several values:
   `var i, j = 0, n` pairs each name with its value, and a single call may
   feed every name (`var q, r = split(7)`). The names share one type,
@@ -200,49 +203,56 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 
 ## Loops
 
-`for` has four header forms, and `while` is its own loop:
+`for` has these header forms, and `while` is its own loop:
 
 ```gecko
 for (i = 0; i < 10; i++) { ... }        // three parts
-for (index, value = range xs) { ... }   // key and value
+for (index, value of xs) { ... }        // key and value pair
 for (value of xs) { ... }               // values only
 for (index in xs) { ... }               // keys/indexes only
+for (received = range ch) { ... }       // channel, integer, iterator
 for (true) { ... }                      // infinite
 while (x > 0) { x-- }                   // one bool condition
 ```
 
-The canonical spellings are `for (true)` for an infinite loop and
-`in`/`of` for iteration. Two older spellings remain accepted as
-recorded compatibility, not as the taught form: `for ()` also loops
-forever, and `for (index, value = range xs)` binds both halves at
-once.
+There is one spelling per meaning. `for ()` and `for (;;)` are
+compile errors teaching `for (true)`, and the pair range clause
+`for (index, value = range xs)` is a compile error teaching the
+pair form `for (index, value of xs)`.
 
 `in` binds the key or index and `of` binds the value — the two halves
-of the range clause, with the same iteration order and the same
-per-iteration binding. The meanings follow JavaScript and TypeScript,
-whose spelling Gecko already follows for `export`, `class`, arrows
-and `const`, but without the JavaScript traps: keys are typed (an
-`int` index for a slice, the map's key type for a map, never a string
-in disguise), and only the collection's own entries are visited.
-Kotlin, Python and Rust spell value iteration `for x in xs`; Gecko
-keeps `in` for keys so that `in` and `of` never lie about which half
-they bind, and the range clause remains the form that binds both.
+of an entry, with the same iteration order and the same
+per-iteration binding. With two targets, `of` binds both halves at
+once, key first: `for (key, value of xs)`. The meanings follow
+JavaScript and TypeScript, whose spelling Gecko already follows for
+`export`, `class`, arrows and `const`, but without the JavaScript
+traps: keys are typed (an `int` index for a slice, the map's key
+type for a map, never a string in disguise), and only the
+collection's own entries are visited. Kotlin, Python and Rust spell
+value iteration `for x in xs`; Gecko keeps `in` for keys so that
+`in` and `of` never lie about which half they bind, and the pair
+form is the one that binds both. Binding the pair with `in` is
+rejected: `for (key, value in xs)` teaches `for (key, value of xs)`.
 
-| collection | `for (k in xs)` | `for (v of xs)` |
-| --- | --- | --- |
-| slice/array | index `int` | element |
-| map | key | value |
-| string | byte offset of each rune | rune |
-| `range(...)` result | index | the number itself |
+| collection | `for (k in xs)` | `for (v of xs)` | `for (k, v of xs)` |
+| --- | --- | --- | --- |
+| slice/array | index `int` | element | index and element |
+| map | key | value | key and value |
+| string | byte offset of each rune | rune | offset and rune |
+| `range(...)` result | index | the number itself | index and number |
+| iterator `func(yield func(K, V) bool)` | key | value | key and value |
 
 A channel has no keys, so `in`/`of` over a channel is a compile
-error; receive from it with the range clause or `<-`. An integer is
-not a collection either: `for (i in 5)` is rejected, write
-`for (i of range(5))`. The loop target must be a name (or a selector
-or index, as in the range clause): `for (0 in range(100))` is an
-error, because `0` is not a variable. `for (_ of xs)` discards the
-value. Binding both halves with `in`/`of` is rejected with the range
-clause spelling: `for (key, value = range xs)`.
+error; receive from it with the single-variable range clause,
+`for (v = range ch)`, or with `<-`. That clause is also the form
+for the other single-value iterations: an integer count,
+`for (i = range n)`, and a one-value iterator,
+`for (v = range seq)`. An integer is not a collection for `in`/`of`:
+`for (i in 5)` is rejected, write `for (i of range(5))`. The loop
+target must be a name (or a selector or index): `for (0 in range(100))`
+is an error, because `0` is not a variable. `for (_ of xs)` discards
+the value and `for (k, _ of xs)` discards it while keeping the key,
+though `for (k in xs)` says that directly.
 
 `range(...)` is a builtin that builds the `[]int` it returns, with
 Python's argument shapes:
@@ -279,7 +289,8 @@ Loop variables follow one rule in every header form:
 
 - `var` always creates a loop-scoped variable, shadowing an outer
   one: `for (var i = 0; i < 3; i++) { ... }`,
-  `for (var user of users) { ... }`.
+  `for (var user of users) { ... }`,
+  `for (var index, user of users) { ... }`.
 - `const` is rejected in every header form, because the loop
   reassigns its variable: `for (const i = 0; i < 3; i++)` is a
   compile error teaching the `var` and bare spellings.
@@ -1561,7 +1572,8 @@ function-literal call with deferred `recover`/`finally`, so
 `return`/`break`/`continue` inside `try` do not propagate in the AST.
 `print`/`println`/`input`/`quote` stay plain calls to those names.
 The export prefix, `default { ... }`, `while`, `in`/`of` iteration
-and `range(...)` parse to the same nodes as the forms they abbreviate
+(including the `for (key, value of xs)` pair form) and `range(...)`
+parse to the same nodes as the forms they abbreviate
 (a range clause with the unused half bound to `_`, a condition-only
 `ForStmt`, a plain `range` call), and a bare for-loop name that is
 not declared in the file becomes a `DEFINE` in the AST, while one

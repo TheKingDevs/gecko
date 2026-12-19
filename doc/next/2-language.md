@@ -184,7 +184,7 @@ every `case`/`default` clause. Sources that use `if cond {`, `for cond {`,
 `switch x {`, or an unbraced case are rejected at compile time by Gecko's own
 lexer and parser. The same frontend powers `gecko fmt`, which preserves the
 Gecko spelling. See [Gecko control syntax](../gecko-syntax.md) for the full set
-of forms, including `while (cond)` and `for ()`.
+of forms, including `while (cond)` and `for (true)`.
 
 Variables shared by several switch clauses are now declared before the first
 `case`, directly inside the switch. They use the ordinary `var` rules (`common`
@@ -357,14 +357,20 @@ A `const` with a runtime initializer is an immutable binding
 initialized once; a `const` with a compile-time initializer stays a
 constant. Reassigning either is a compile error.
 
-Loops gained `in`/`of` iteration and the `range(...)` builtin, `while`
-is its own loop with one bool condition, and `default` takes no
+Loops gained `in`/`of` iteration — `in` binds the key, `of` binds
+the value, and the pair form `for (key, value of xs)` binds both —
+and the `range(...)` builtin. The older spellings `for ()` and
+`for (key, value = range xs)` are compile errors teaching
+`for (true)` and the pair form; the single-variable range clause
+remains for channels, integer counts and one-value iterators.
+`while` is its own loop with one bool condition, and `default` takes no
 colon: `default { ... }` is the only spelling in `switch` and `select`,
 and `default: { ... }` is a compile error teaching the colon-free form:
 
 ```gk
 for (user of users) { println(user) }
 for (index in users) { println(index, users[index]) }
+for (index, user of users) { println(index, user) }
 for (n of range(3)) { println(n) }
 println(range(2, 5), range(5, 0, -2))
 

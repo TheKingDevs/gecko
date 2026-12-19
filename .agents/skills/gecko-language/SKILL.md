@@ -206,7 +206,7 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `if p == nil { panic(...) }` | `return p!` | postfix `!` force-unwraps and panics on null |
 | `interface X { Value: int }` used as `X{Value: 1}` | add `export X` or use lowercase fields | exporting the interface exports its fields |
 | `for i := 0; i < n; i++ {` | `for (i = 0; i < n; i++) {` | bare `i` is created for the loop, or reuses an outer `i`; `for (var i = 0; ...)` always creates a loop-scoped `i` |
-| `for _, v := range xs {` | `for (v of xs) {` | `of` binds the value, `in` binds the key/index; `for (k, v = range xs)` binds both |
+| `for _, v := range xs {` | `for (v of xs) {` | `of` binds the value, `in` binds the key/index; `for (k, v of xs)` binds both |
 | `switch x {` / `switch {` | `switch (x) {` / `switch () {` | no-tag switch uses `()` |
 | `case 1: do()` | `case 1: { do() }` | every `case`/`default` needs braces |
 | Shared case variable from Go's `case 1: x = v` | `var x = v` before the first `case` | switch-shared scope; typed mode requires `var x: T = v` |
@@ -262,7 +262,7 @@ for (n of range(3)) {
 	println(n)
 }
 
-for () {
+for (true) {
 	break
 }
 
@@ -347,9 +347,9 @@ ANSI colors. `gecko fmt` is mode-independent.
 `:=` is rejected with:
 `':=' is not Gecko syntax: use 'var name = value'`.
 
-Declare loop and range variables **before** the loop. A `var` inside a `for`
-header passes Gecko's parser but fails in the backing compiler with
-`var declaration not allowed in for initializer`.
+A bare name in a `for` header reuses an existing variable or is created
+for the loop only; `var` in the header always creates a loop-scoped
+variable. The pair form binds key and value together.
 
 ```gecko
 var i = 0
@@ -359,7 +359,7 @@ for (i = 0; i < len(xs); i++) {
 
 var index = 0
 var value = 0
-for (index, value = range xs) {
+for (index, value of xs) {
 	println(index, value)
 }
 ```
@@ -845,7 +845,7 @@ no init/post clauses, no `in`/`of`, non-boolean conditions are errors.
 `for (cond)` remains valid. `default { ... }` takes no colon: it is the
 only spelling in `switch` and `select`, and `default: { ... }` is a
 compile error; `case` keeps its colon.
-`for ()` is an infinite loop and `switch ()` is a tagless switch.
+`for (true)` is the infinite loop (`for ()` is a compile error) and `switch ()` is a tagless switch.
 
 ### 19. Errors
 

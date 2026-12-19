@@ -66,6 +66,7 @@ type parser struct {
 	geckoTerminatingTry   map[*BlockStmt]bool
 	geckoGeneratedReturns map[*ReturnStmt]bool // try action returns, already assigned
 	gecko                 bool                 // source file uses the Gecko grammar
+	geckoParenForHeader   bool                 // parsing the initializer of a parenthesized for header
 }
 
 func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh PragmaHandler, mode Mode) {
@@ -3023,6 +3024,11 @@ func (p *parser) simpleStmt(lhs Expr, keyword token) SimpleStmt {
 
 		if keyword == _For && p.tok == _Range {
 			// expr_list op= _Range expr
+			if p.gecko && p.geckoParenForHeader {
+				if _, ok := lhs.(*ListExpr); ok {
+					p.syntaxErrorAt(lhs.Pos(), "for (key, value = range xs) is not Gecko syntax: use 'for (key, value of xs)' to bind both, 'for (value of xs)' for values or 'for (key in xs)' for keys")
+				}
+			}
 			return p.newRangeClause(lhs, op == Def)
 		}
 
@@ -3183,6 +3189,9 @@ func (p *parser) header(keyword token) (init SimpleStmt, cond Expr, post SimpleS
 			p.syntaxError("missing condition in if statement")
 			cond = p.badExpr()
 		}
+		if keyword == _For && p.gecko && end == _Rparen {
+			p.syntaxError("for () is not an infinite loop: use 'for (true) { ... }'")
+		}
 		return
 	}
 	// p.tok != end
@@ -3191,6 +3200,9 @@ func (p *parser) header(keyword token) (init SimpleStmt, cond Expr, post SimpleS
 	p.xnest = -1
 
 	if p.tok != _Semi {
+		outerParenForHeader := p.geckoParenForHeader
+		p.geckoParenForHeader = keyword == _For && end == _Rparen
+		defer func() { p.geckoParenForHeader = outerParenForHeader }()
 		if p.gecko && end == _Rparen && p.tok == _Var &&
 			(keyword == _For || keyword == _If || keyword == _Switch) {
 			// for (var i = 0; ...) declares a loop-scoped variable;
@@ -3270,6 +3282,10 @@ done:
 	if end == _Rparen {
 		p.want(_Rparen)
 	}
+	if keyword == _For && p.gecko && end == _Rparen && init == nil &&
+		condStmt == nil && post == nil && semi.pos.IsKnown() {
+		p.syntaxErrorAt(semi.pos, "for (;;) is not an infinite loop: use 'for (true) { ... }'")
+	}
 	// unpack condStmt
 	switch s := condStmt.(type) {
 	case nil:
@@ -3302,6 +3318,14 @@ done:
 		p.syntaxErrorAt(s.Pos(), fmt.Sprintf("cannot use %s as value", str))
 	}
 
+	if keyword == _For && p.gecko && end == _Rparen && init == nil && post == nil {
+		// for (true) is the infinite loop: it lowers to the
+		// condition-free ForStmt, so it is a terminating
+		// statement like the loop it replaces.
+		if name, ok := cond.(*Name); ok && name.Value == "true" {
+			cond = nil
+		}
+	}
 	p.xnest = outer
 	return
 }

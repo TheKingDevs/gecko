@@ -218,7 +218,7 @@ func classify(n: int): (label: string, ok: bool) {
 func join(parts: ...string): string {
 	var out: string = ""
 	var part: string = ""
-	for (_, part = range parts) {
+	for (part of parts) {
 		out += part
 	}
 	return out
@@ -305,7 +305,7 @@ func main() {
 	for (var j: int = 0; j < 3; j++) {
 		total += j
 	}
-	for () {
+	for (true) {
 		break
 	}
 	switch (var x = classify(1); x) {
@@ -361,11 +361,11 @@ func main() {
 	for (var value of scores) {
 		total += value
 	}
-	for (var i, value = range xs) {
+	for (var i, value of xs) {
 		total += i + value
 	}
 	var i: int = 0
-	for (i, v = range xs) {
+	for (i, v of xs) {
 		total += i + v
 	}
 }
@@ -1078,12 +1078,12 @@ func main() {
 	for (value of scores) {
 		total += value
 	}
-	for (index, item = range []int{5, 6}) {
+	for (index, item of []int{5, 6}) {
 		total += index + item
 	}
 	var index: int = 0
 	var item: int = 0
-	for (index, item = range []int{7, 8}) {
+	for (index, item of []int{7, 8}) {
 		total += index + item
 	}
 	total += index + item
@@ -1172,7 +1172,7 @@ package main
 
 func main() {
 	var i: int = 0
-	for (i, v = range []int{1, 2}) {
+	for (i, v of []int{1, 2}) {
 		println(i, v)
 	}
 }
@@ -1243,6 +1243,54 @@ func main() {
 	for (k, v of xs) {
 		_ = k
 		_ = v
+	}
+}
+EOF
+cat > "$fixtures/for-empty.gk" <<'EOF'
+package main
+
+func main() {
+	for () {
+		break
+	}
+}
+EOF
+cat > "$fixtures/for-semisemi.gk" <<'EOF'
+package main
+
+func main() {
+	for (;;) {
+		break
+	}
+}
+EOF
+cat > "$fixtures/for-range-pair.gk" <<'EOF'
+package main
+
+func main() {
+	var xs: []int = []int{1, 2}
+	for (k, v = range xs) {
+		println(k, v)
+	}
+}
+EOF
+cat > "$fixtures/for-range-pair-var.gk" <<'EOF'
+package main
+
+func main() {
+	var xs: []int = []int{1, 2}
+	for (var k, v = range xs) {
+		println(k, v)
+	}
+}
+EOF
+cat > "$fixtures/inof-pair-in.gk" <<'EOF'
+package main
+
+func main() {
+	var xs: []int = []int{1, 2}
+	for (k, v in xs) {
+		println(k, v)
 	}
 }
 EOF
@@ -2238,7 +2286,12 @@ expect_invalid import-grouped.gk 'grouped imports are not supported'
 expect_invalid import-bare.gk 'invalid import syntax: use import name from "module"'
 expect_invalid header-const.gk 'const cannot be a for loop variable'
 expect_invalid if-empty.gk 'missing condition in if statement'
-expect_invalid inof-list.gk 'binds one variable'
+expect_parity inof-list.gk
+expect_invalid for-empty.gk 'for () is not an infinite loop'
+expect_invalid for-semisemi.gk 'for (;;) is not an infinite loop'
+expect_invalid for-range-pair.gk 'for (key, value = range xs) is not Gecko syntax'
+expect_invalid for-range-pair-var.gk 'for (var key, value = range xs) is not Gecko syntax'
+expect_invalid inof-pair-in.gk 'for (key, value in xs) is not Gecko syntax'
 expect_invalid typed-var-missing-type.gk 'expected type'
 expect_invalid ternary-missing-colon.gk 'expected : in ternary expression'
 expect_invalid optchain-bad.gk 'expected name, [ or ( after ?.'

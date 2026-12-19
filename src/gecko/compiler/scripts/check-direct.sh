@@ -96,6 +96,18 @@ check_invalid_direct "$invalid_dir/const-for.gk" \
 	'const cannot be a for loop variable'
 check_invalid_direct "$invalid_dir/for-literal-in.gk" \
 	'for loop variable must be a name'
+# The compatibility spellings are gone: an empty header and the pair
+# range clause are rejected teaching for (true) and the pair form.
+check_invalid_direct "$invalid_dir/for-empty.gk" \
+	"for () is not an infinite loop: use 'for (true) { ... }'"
+check_invalid_direct "$invalid_dir/for-semisemi.gk" \
+	"for (;;) is not an infinite loop: use 'for (true) { ... }'"
+check_invalid_direct "$invalid_dir/for-range-pair.gk" \
+	"for (key, value = range xs) is not Gecko syntax: use 'for (key, value of xs)'"
+check_invalid_direct "$invalid_dir/for-range-pair-var.gk" \
+	"for (var key, value = range xs) is not Gecko syntax: use 'for (var key, value of xs)'"
+check_invalid_direct "$invalid_dir/inof-pair-in.gk" \
+	"for (key, value in xs) is not Gecko syntax" 
 check_invalid_direct "$invalid_dir/while-no-parens.gk" \
 	'while requires parentheses: use while (cond) { ... }'
 check_invalid_direct "$invalid_dir/while-non-bool.gk" \

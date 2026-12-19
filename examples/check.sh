@@ -1098,6 +1098,8 @@ check_invalid export-duplicate 'main.gk:7:8 duplicate export "x": "x" is already
 check_invalid export-duplicate-prefix 'main.gk:6:10 duplicate export "f": "f" is already exported in this file' 'invalid_export_duplicate_prefix.gk'
 check_invalid const-for 'main.gk:4:7 const cannot be a for loop variable' 'invalid_const_for.gk'
 check_invalid for-literal 'main.gk:4:7 for loop variable must be a name' 'invalid_for_literal.gk'
+check_invalid for-empty "main.gk:4:2 for () is not an infinite loop: use 'for (true) { ... }'" 'invalid_for_empty.gk'
+check_invalid for-range-pair "main.gk:5:12 for (key, value = range xs) is not Gecko syntax: use 'for (key, value of xs)'" 'invalid_for_range_pair.gk'
 check_invalid while-nonbool 'main.gk:5:9 while condition must be bool' 'invalid_while_nonbool.gk'
 check_invalid range-arity 'main.gk:4:10 range(...) takes 1 to 3 arguments' 'invalid_range_arity.gk'
 check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'

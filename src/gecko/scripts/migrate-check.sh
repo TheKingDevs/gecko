@@ -315,11 +315,11 @@ func main() {
 	println(idx, found)
 	var i: int
 	var v: string
-	for (i, v = range slices.All([]string{"x", "y"})) {
+	for (i, v of slices.All([]string{"x", "y"})) {
 		print(i, v, " ")
 	}
 	println()
-	for (i, v = range slices.Backward([]string{"x", "y", "z"})) {
+	for (i, v of slices.Backward([]string{"x", "y", "z"})) {
 		print(i, v, " ")
 	}
 	println()
@@ -1958,7 +1958,7 @@ func main() {
 	var s: scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("x.go", -1, len(src)), []byte(src), null, scanner.ScanComments)
 	var out = ""
-	for () {
+	for (true) {
 		var _, tok, lit = s.Scan()
 		out += tok.String() + " "
 		if (lit != "") {
@@ -2295,7 +2295,7 @@ func main() {
 	println(string(out), err == null)
 	var levels = []int{gzip.NoCompression, gzip.BestSpeed, 5, gzip.BestCompression, gzip.HuffmanOnly, gzip.DefaultCompression}
 	var level: int
-	for (_, level = range levels) {
+	for (level of levels) {
 		var lb: bytes.Buffer
 		var lw: *gzip.Writer
 		lw, err = gzip.NewWriterLevel(&lb, level)
@@ -2383,7 +2383,7 @@ func main() {
 	var data = []byte(strings.Repeat("ola gecko, compressao deflate! abcabcabc 0123456789 ", 400))
 	var levels = []int{flate.NoCompression, flate.HuffmanOnly, flate.BestSpeed, 6, flate.BestCompression, flate.DefaultCompression}
 	var level: int
-	for (_, level = range levels) {
+	for (level of levels) {
 		var buf: bytes.Buffer
 		var w, err = flate.NewWriter(&buf, level)
 		w.Write(data)
@@ -2440,7 +2440,7 @@ func main() {
 	var data = []byte(strings.Repeat("ola gecko, compressao zlib! abcabcabc 0123456789 ", 400))
 	var levels = []int{zlib.NoCompression, zlib.HuffmanOnly, zlib.BestSpeed, 6, zlib.BestCompression, zlib.DefaultCompression}
 	var level: int
-	for (_, level = range levels) {
+	for (level of levels) {
 		var buf: bytes.Buffer
 		var w, err = zlib.NewWriterLevel(&buf, level)
 		w.Write(data)
@@ -2497,7 +2497,7 @@ func main() {
 	var data = []byte(strings.Repeat("ola gecko, compressao zlib! abcabcabc 0123456789 ", 400))
 	var orders = []lzw.Order{lzw.LSB, lzw.MSB}
 	var order: lzw.Order
-	for (_, order = range orders) {
+	for (order of orders) {
 		var buf: bytes.Buffer
 		var w = lzw.NewWriter(&buf, order, 8)
 		w.Write(data)
@@ -3306,7 +3306,7 @@ func main() {
 	var err = slogtest.TestHandler(handler, func(): []map[string]any {
 		var out: []map[string]any
 		var line: string
-		for (_, line = range strings.Split(strings.TrimSpace(buf.String()), "\n")) {
+		for (line of strings.Split(strings.TrimSpace(buf.String()), "\n")) {
 			var m: map[string]any
 			var uerr = json.Unmarshal([]byte(line), &m)
 			if (uerr != null) {

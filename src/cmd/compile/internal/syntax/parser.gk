@@ -79,6 +79,7 @@ interface Parser {
 	geckoReceiver: string // current class method receiver
 	geckoParent: string // current class parent type
 	geckoInCtor: bool // parsing a constructor body
+	geckoParenForHeader: bool // parsing the initializer of a parenthesized for header
 	top: bool   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
@@ -470,7 +471,7 @@ func (p: *Parser) advance(followlist: ...token) {
 		}
 		{
 			var tok: token
-			for (_, tok = range followlist) {
+			for (tok of followlist) {
 				followset |= 1 << tok
 			}
 		}
@@ -596,13 +597,13 @@ func (p: *Parser) fileOrNil(): *File {
 			} else if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "enum") {
 				var decls = p.geckoEnumDecl()
 				var decl: Decl
-				for (_, decl = range decls) {
+				for (decl of decls) {
 					f.DeclList = append(f.DeclList, decl)
 				}
 			} else if (p.gecko && p.scanner.tok == _Name && p.scanner.lit == "class") {
 				var decls = p.geckoClassDecl()
 				var decl: Decl
-				for (_, decl = range decls) {
+				for (decl of decls) {
 					f.DeclList = append(f.DeclList, decl)
 				}
 			} else {
@@ -904,7 +905,7 @@ func (p: *Parser) geckoImportDecls(list: []Decl): []Decl {
 				}
 				var name: string
 				var backing: string
-				for (name, backing = range p.geckoNamedImports) {
+				for (name, backing of p.geckoNamedImports) {
 					if (strings.HasPrefix(backing, alias+".")) {
 						p.geckoNamedImportPaths[name] = canonical
 					}
@@ -1123,7 +1124,7 @@ func (p: *Parser) geckoExportDecl(list: []Decl): []Decl {
 			}
 		}
 		var decl: Decl
-		for (_, decl = range decls) {
+		for (decl of decls) {
 			list = append(list, decl)
 		}
 		return list
@@ -1140,7 +1141,7 @@ func (p: *Parser) geckoExportDecl(list: []Decl): []Decl {
 			}
 		}
 		var decl: Decl
-		for (_, decl = range decls) {
+		for (decl of decls) {
 			list = append(list, decl)
 		}
 		return list
@@ -1851,7 +1852,7 @@ func (p: *Parser) operand(keep_parens: bool): Expr {
 		var parts: []Expr
 		var fields: []*Field
 		if (p.scanner.tok != _Rparen) {
-			for {
+			for (true) {
 				var part = p.expr()
 				parts = append(parts, part)
 				/**
@@ -1863,7 +1864,7 @@ func (p: *Parser) operand(keep_parens: bool): Expr {
 				var name, isName = part.(*Name)
 				if (isName && p.scanner.tok == _Colon && fields == null && len(parts) == 1) {
 					fields = []*Field{}
-					for {
+					for (true) {
 						p.want(_Colon)
 						var typ: Expr
 						if (p.scanner.tok == _DotDotDot) {
@@ -1918,7 +1919,7 @@ func (p: *Parser) operand(keep_parens: bool): Expr {
 		if (!arrowParams) {
 			arrowParams = true
 			var part: Expr
-			for (_, part = range parts) {
+			for (part of parts) {
 				var _, isName = part.(*Name)
 				if (!isName) {
 					arrowParams = false
@@ -2033,7 +2034,7 @@ func (p: *Parser) operand(keep_parens: bool): Expr {
 				// annotated void result (a non-null empty list)
 				// stays void.
 				var typ: string
-				for (_, typ = range geckoInferResults(f.Body, ftyp, p.geckoClassTypes())) {
+				for (typ of geckoInferResults(f.Body, ftyp, p.geckoClassTypes())) {
 					ftyp.ResultList = append(ftyp.ResultList, geckoFieldNode(pos, "", typ))
 				}
 			}
@@ -2177,7 +2178,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: bool): Expr {
 	// Migration note: the loop label has no native
 	// spelling; flags end or restart the loop instead.
 	var breakLoop = false
-	for () {
+	for (true) {
 		var pos = p.pos()
 		switch (p.scanner.tok) {
 		case _Operator: {
@@ -2869,7 +2870,7 @@ func (p: *Parser) fieldDecl(styp: *StructType) {
 			{
 				{
 					var name: *Name
-					for (_, name = range names) {
+					for (name of names) {
 						p.addField(styp, name.Pos(), name, typ, tag)
 					}
 				}
@@ -3344,7 +3345,7 @@ func (p: *Parser) paramList(name: *Name, typ: Expr, close: token, requireNames: 
 		{
 			{
 				var par: *Field
-				for (_, par = range list) {
+				for (par of list) {
 					{
 						var typ = par.Name
 						if (typ != null) {
@@ -3420,7 +3421,7 @@ func (p: *Parser) paramList(name: *Name, typ: Expr, close: token, requireNames: 
 		{
 			var i: int
 			var f: *Field
-			for (i, f = range list) {
+			for (i, f of list) {
 				{
 					var t, _ = f.Type.(*DotsType)
 					if (t != null && (!dddok || i+1 < len(list))) {
@@ -3518,6 +3519,12 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 			p.next()
 			if (keyword == _For && p.scanner.tok == _Range) {
 				// expr_list op= _Range expr
+				if (p.gecko && p.geckoParenForHeader) {
+					var _, isList = lhs.(*ListExpr)
+					if (isList) {
+						p.syntaxErrorAt(lhs.Pos(), "for (key, value = range xs) is not Gecko syntax: use 'for (key, value of xs)' to bind both, 'for (value of xs)' for values or 'for (key in xs)' for keys")
+					}
+				}
 				return p.newRangeClause(lhs, op == Def)
 			}
 			// expr_list op= expr_list
@@ -3560,58 +3567,63 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 }
 
 /**
- * geckoInOfClause finishes a for header of the form 'for (target in xs)'
- * or 'for (target of xs)'. The two prepositions never lie:
+ * geckoInOfClause finishes a for header of the form 'for (target in xs)',
+ * 'for (target of xs)' or the pair form 'for (key, value of xs)'. The
+ * two prepositions never lie:
  *
  *	in binds the key: the index of a slice, array or string (the byte
  *	offset of each rune), or the key of a map.
  *	of binds the value: the element of a slice or array, the rune of a
- *	string, or the value of a map.
+ *	string, or the value of a map. With two targets it binds the
+ *	key/value pair of each entry, in that order.
  *
- * Both lower to the range clause they abbreviate, so iteration order
- * and per-iteration binding match 'for (key, value = range xs)'.
+ * All three lower to the range clause they abbreviate, so iteration
+ * order and per-iteration binding are the range clause's own.
  * A channel has no key and its single range variable is the value, so
  * in/of over a channel is rejected by the type checker instead of
- * silently binding the wrong thing; receive with the range form.
+ * silently binding the wrong thing; receive with 'for (v = range ch)'.
  */
 func (p: *Parser) geckoInOfClause(lhs: Expr): SimpleStmt {
 	var keyword = p.scanner.lit
 	var pos = p.pos()
 	p.next() // in / of
-	{
-		var _, ok = lhs.(*ListExpr)
-		if (ok) {
-			p.syntaxErrorAt(lhs.Pos(), "for (... "+keyword+" ...) binds one variable: use 'for (key, value = range xs)' to bind both")
-		}
-	}
-	var target = lhs
+	var targets = []Expr{lhs}
 	{
 		var list, ok = lhs.(*ListExpr)
-		if (ok && len(list.ElemList) > 0) {
-			target = list.ElemList[0]
+		if (ok) {
+			targets = list.ElemList
 		}
 	}
+	if (len(targets) > 2) {
+		p.syntaxErrorAt(lhs.Pos(), "for (... "+keyword+" ...) binds at most two variables: use 'for (key, value of xs)' to bind both")
+		targets = targets[:2]
+	}
+	if (len(targets) == 2 && keyword == "in") {
+		p.syntaxErrorAt(lhs.Pos(), "for (key, value in xs) is not Gecko syntax: 'in' binds only the key, use 'for (key, value of xs)' to bind both or 'for (key in xs)' for keys")
+	}
 	{
-		var _, isName = target.(*Name)
-		var _, isSelector = target.(*SelectorExpr)
-		var _, isIndex = target.(*IndexExpr)
-		if (!isName && !isSelector && !isIndex) {
-			p.syntaxErrorAt(target.Pos(), "for loop variable must be a name: use 'for (i "+keyword+" xs)' with a variable name, not a literal or expression")
+		var target: Expr
+		for (target of targets) {
+			var _, isName = target.(*Name)
+			var _, isSelector = target.(*SelectorExpr)
+			var _, isIndex = target.(*IndexExpr)
+			if (!isName && !isSelector && !isIndex) {
+				p.syntaxErrorAt(target.Pos(), "for loop variable must be a name: use 'for (i "+keyword+" xs)' with a variable name, not a literal or expression")
+			}
 		}
 	}
 	var r = new(RangeClause)
 	r.simpleStmt.stmt.node.pos = pos
-	if (keyword == "in") {
-		var list = new(ListExpr)
-		list.expr.node.pos = pos
-		list.ElemList = []Expr{target, NewName(pos, "_")}
-		r.Lhs = list
+	var list = new(ListExpr)
+	list.expr.node.pos = pos
+	if (len(targets) == 2) {
+		list.ElemList = []Expr{targets[0], targets[1]}
+	} else if (keyword == "in") {
+		list.ElemList = []Expr{targets[0], NewName(pos, "_")}
 	} else {
-		var list = new(ListExpr)
-		list.expr.node.pos = pos
-		list.ElemList = []Expr{NewName(pos, "_"), target}
-		r.Lhs = list
+		list.ElemList = []Expr{NewName(pos, "_"), targets[0]}
 	}
+	r.Lhs = list
 	r.X = p.expr()
 	return r
 }
@@ -3622,7 +3634,7 @@ func (p: *Parser) geckoInOfClause(lhs: Expr): SimpleStmt {
  *	for (var i = 0; i < 10; i++)   loop-scoped i, shadowing any outer i
  *	for (var v of xs)               loop-scoped value variable
  *	for (var k in xs)               loop-scoped key variable
- *	for (var i, v = range xs)      loop-scoped range variables
+ *	for (var k, v of xs)            loop-scoped key/value pair
  *
  * The variable never leaks past the statement and never reuses an outer
  * variable of the same name; that is what the bare-name form is for.
@@ -3644,8 +3656,24 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 		}
 		names = append(names, p.name())
 	}
-	if (len(names) == 1 && p.scanner.tok == _Name && (p.scanner.lit == "in" || p.scanner.lit == "of")) {
-		var clause = p.geckoInOfClause(names[0])
+	if (p.scanner.tok == _Name && (p.scanner.lit == "in" || p.scanner.lit == "of")) {
+		var lhs: Expr
+		if (len(names) == 1) {
+			lhs = names[0]
+		} else {
+			var elems: []Expr
+			{
+				var name: *Name
+				for (name of names) {
+					elems = append(elems, name)
+				}
+			}
+			var list = new(ListExpr)
+			list.expr.node.pos = pos
+			list.ElemList = elems
+			lhs = list
+		}
+		var clause = p.geckoInOfClause(lhs)
 		{
 			var r, ok = clause.(*RangeClause)
 			if (ok) {
@@ -3668,6 +3696,9 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 		return stmt
 	}
 	if (p.scanner.tok == _Range) {
+		if (len(names) > 1) {
+			p.syntaxErrorAt(pos, "for (var key, value = range xs) is not Gecko syntax: use 'for (var key, value of xs)' to bind both, 'for (var value of xs)' for values or 'for (var key in xs)' for keys")
+		}
 		var r = new(RangeClause)
 		r.simpleStmt.stmt.node.pos = p.pos()
 		p.next() // range
@@ -3678,7 +3709,7 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 			var elems: []Expr
 			{
 				var name: *Name
-				for (_, name = range names) {
+				for (name of names) {
 					elems = append(elems, name)
 				}
 			}
@@ -3714,7 +3745,7 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 		var elems: []Expr
 		{
 			var name: *Name
-			for (_, name = range names) {
+			for (name of names) {
 				elems = append(elems, name)
 			}
 		}
@@ -3841,7 +3872,7 @@ func (p: *Parser) geckoWhileStmt(): Stmt {
 		return s
 	}
 	if (p.scanner.tok == _Rparen) {
-		p.syntaxErrorAt(s.Pos(), "while requires a condition: use while (cond) { ... }, or for () { ... } for an infinite loop")
+		p.syntaxErrorAt(s.Pos(), "while requires a condition: use while (cond) { ... }, or for (true) { ... } for an infinite loop")
 		p.next()
 		s.Body = p.blockStmt("while clause")
 		return s
@@ -3870,6 +3901,10 @@ func (p: *Parser) geckoWhileStmt(): Stmt {
 		if (ok && name.Value == "nil") {
 			p.syntaxErrorAt(name.Pos(), "while condition must be boolean: use while (value != null) { ... }")
 		}
+		if (ok && name.Value == "true") {
+			// while (true) is the same infinite loop as for (true).
+			s.Cond = null
+		}
 	}
 	s.Body = p.blockStmt("while clause")
 	return s
@@ -3890,12 +3925,18 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 			p.syntaxError("missing condition in if statement")
 			cond = p.badExpr()
 		}
+		if (keyword == _For && p.gecko && end == _Rparen) {
+			p.syntaxError("for () is not an infinite loop: use 'for (true) { ... }'")
+		}
 		return
 	}
 	// p.tok != end
 	var outer = p.xnest
 	p.xnest = -1
 	if (p.scanner.tok != _Semi) {
+		var outerParenForHeader = p.geckoParenForHeader
+		p.geckoParenForHeader = keyword == _For && end == _Rparen
+		defer func() { p.geckoParenForHeader = outerParenForHeader }()
 		if (p.gecko && end == _Rparen && p.scanner.tok == _Var && (keyword == _For || keyword == _If || keyword == _Switch)) {
 			/**
 			 * for (var i = 0; ...) declares a loop-scoped variable;
@@ -3985,6 +4026,10 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 	if (end == _Rparen) {
 		p.want(_Rparen)
 	}
+	if (keyword == _For && p.gecko && end == _Rparen && init == null &&
+		condStmt == null && post == null && semi.pos.IsKnown()) {
+		p.syntaxErrorAt(semi.pos, "for (;;) is not an infinite loop: use 'for (true) { ... }'")
+	}
 	/**
 	 * unpack condStmt
 	 * Migration note: the type switch over condStmt is spelled with
@@ -4030,6 +4075,15 @@ func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: S
 		}
 		p.syntaxErrorAt(s.Pos(), fmt.Sprintf("cannot use %s as value", str))
 	}
+	}
+	if (keyword == _For && p.gecko && end == _Rparen && init == null && post == null) {
+		// for (true) is the infinite loop: it lowers to the
+		// condition-free ForStmt, so it is a terminating
+		// statement like the loop it replaces.
+		var name, ok = cond.(*Name)
+		if (ok && name.Value == "true") {
+			cond = null
+		}
 	}
 	p.xnest = outer
 	return
@@ -4274,13 +4328,13 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	var rewrites = make(map[string]string)
 	{
 		var helper: string
-		for (_, helper = range []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin", "_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue", "_geckoRange"}) {
+		for (helper of []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin", "_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue", "_geckoRange"}) {
 			rewrites[helper] = helper + suffix
 		}
 	}
 	{
 		var decl: Decl
-		for (_, decl = range f.DeclList) {
+		for (decl of f.DeclList) {
 			var fd, ok = decl.(*FuncDecl)
 			if (ok && fd.Name != null && fd.Name.Value == rewrites["_geckoIsNil"]) {
 				return
@@ -4590,7 +4644,7 @@ func _geckoRange(args ...int) []int {
 	// Pin the helper import to the standard library path it names.
 	{
 		var decl: Decl
-		for (_, decl = range hf.DeclList) {
+		for (decl of hf.DeclList) {
 			var imp, ok = decl.(*ImportDecl)
 			if (ok && imp.LocalPkgName != null && imp.Path != null) {
 				switch (imp.LocalPkgName.Value) {
@@ -4641,7 +4695,7 @@ func geckoStringLit(s: string, pos: Pos): *BasicLit {
 func geckoEnsureFmt(f: *File) {
 	{
 		var decl: Decl
-		for (_, decl = range f.DeclList) {
+		for (decl of f.DeclList) {
 			var imp, ok = decl.(*ImportDecl)
 			if (ok && imp.LocalPkgName != null && imp.LocalPkgName.Value == "_geckoFmt") {
 				return
@@ -5038,7 +5092,7 @@ func (p: *Parser) geckoTemplateLit(lit: *BasicLit): Expr {
 			args = []Expr{format}
 			{
 				var field: string
-				for (_, field = range fields[1:]) {
+				for (field of fields[1:]) {
 					args = append(args, p.geckoTemplateExpr(field, specPos))
 				}
 			}
@@ -5061,7 +5115,7 @@ func (p: *Parser) geckoTemplateLit(lit: *BasicLit): Expr {
 	var result = parts[0]
 	{
 		var part: Expr
-		for (_, part = range parts[1:]) {
+		for (part of parts[1:]) {
 			var op = new(Operation)
 			op.expr.node.pos = lit.Pos()
 			op.Op = Add
@@ -5142,7 +5196,7 @@ func (v: *GeckoPrintVisitor) declare(name: string, typ: string, pos: Pos, scope:
 func (v: *GeckoPrintVisitor) declareFields(fields: []*Field, scope: Node) {
 	{
 		var field: *Field
-		for (_, field = range fields) {
+		for (field of fields) {
 			if (field != null && field.Name != null) {
 				v.declare(field.Name.Value, geckoTypeString(field.Type), field.Name.Pos(), scope)
 			}
@@ -5154,7 +5208,7 @@ func geckoFieldTypes(fields: []*Field): []string {
 	var types: []string
 	{
 		var field: *Field
-		for (_, field = range fields) {
+		for (field of fields) {
 			if (field != null) {
 				types = append(types, geckoTypeString(field.Type))
 			}
@@ -5273,7 +5327,7 @@ func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
 				typ = geckoLiteralType(node.Values)
 			}
 			var name: *Name
-			for (_, name = range node.NameList) {
+			for (name of node.NameList) {
 				if (name != null) {
 					v.declare(name.Value, typ, name.Pos(), v.scope())
 				}
@@ -5288,7 +5342,7 @@ func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
 				typ = geckoLiteralType(node.Values)
 			}
 			var name: *Name
-			for (_, name = range node.NameList) {
+			for (name of node.NameList) {
 				if (name != null) {
 					v.declare(name.Value, typ, name.Pos(), v.scope())
 				}
@@ -5299,7 +5353,7 @@ func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
 		var node, ok = n.(*StructType)
 		if (ok) {
 			var field: *Field
-			for (_, field = range node.FieldList) {
+			for (field of node.FieldList) {
 				if (field != null && field.Name != null) {
 					v.declareFieldType(field)
 				}
@@ -5310,7 +5364,7 @@ func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
 		var node, ok = n.(*InterfaceType)
 		if (ok) {
 			var field: *Field
-			for (_, field = range node.MethodList) {
+			for (field of node.MethodList) {
 				if (field != null && field.Name != null) {
 					v.declareFieldType(field)
 				}
@@ -5338,7 +5392,7 @@ func geckoFuncScopes(parents: []Node): map[Node]bool {
 	var scopes = make(map[Node]bool)
 	{
 		var parent: Node
-		for (_, parent = range parents) {
+		for (parent of parents) {
 			var _, isFuncDecl = parent.(*FuncDecl)
 			var _, isFuncLit = parent.(*FuncLit)
 			if (isFuncDecl || isFuncLit) {
@@ -5368,7 +5422,7 @@ func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos)
 	var bestCol = -1
 	{
 		var decl: GeckoDeclType
-		for (_, decl = range v.decls) {
+		for (decl of v.decls) {
 			if (decl.name != name) {
 				continue
 			}
@@ -5407,7 +5461,7 @@ func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos)
 func (v: *GeckoPrintVisitor) declared(name: string, pos: Pos): bool {
 	{
 		var decl: GeckoDeclType
-		for (_, decl = range v.decls) {
+		for (decl of v.decls) {
 			if (decl.name == name && decl.pos.Line() <= pos.Line()) {
 				return true
 			}
@@ -5429,7 +5483,7 @@ func (v: *GeckoPrintVisitor) shadowed(name: string, parents: []Node, pos: Pos): 
 	var scopes = geckoFuncScopes(parents)
 	{
 		var decl: GeckoDeclType
-		for (_, decl = range v.decls) {
+		for (decl of v.decls) {
 			if (decl.name != name) {
 				continue
 			}
@@ -5538,7 +5592,7 @@ func geckoTypeString(x: Expr): string {
 		if (ok) {
 			var parts: []string
 			var field: *Field
-			for (_, field = range fn.ParamList) {
+			for (field of fn.ParamList) {
 				if (field == null) {
 					continue
 				}
@@ -5557,7 +5611,7 @@ func geckoTypeString(x: Expr): string {
 			}
 			if (len(fn.ResultList) > 1) {
 				var results: []string
-				for (_, field = range fn.ResultList) {
+				for (field of fn.ResultList) {
 					var typ = geckoTypeString(field.Type)
 					if (typ == "") {
 						typ = "any"
@@ -5591,7 +5645,7 @@ func geckoElemType(typ: string): string {
 	typ = strings.TrimSpace(typ)
 	{
 		var prefix: string
-		for (_, prefix = range []string{"[]", "chan ", "chan<- ", "<-chan "}) {
+		for (prefix of []string{"[]", "chan ", "chan<- ", "<-chan "}) {
 			if (strings.HasPrefix(typ, prefix)) {
 				return strings.TrimSpace(strings.TrimPrefix(typ, prefix))
 			}
@@ -5782,7 +5836,7 @@ func geckoTopDeclNames(decl: Decl): []string {
 		if (ok) {
 			var names: []string
 			var name: *Name
-			for (_, name = range d.NameList) {
+			for (name of d.NameList) {
 				names = append(names, name.Value)
 			}
 			return names
@@ -5793,7 +5847,7 @@ func geckoTopDeclNames(decl: Decl): []string {
 		if (ok) {
 			var names: []string
 			var name: *Name
-			for (_, name = range d.NameList) {
+			for (name of d.NameList) {
 				names = append(names, name.Value)
 			}
 			return names
@@ -5820,7 +5874,7 @@ func geckoParseExportedFields(raw: string): map[string]bool {
 	}
 	var fields = make(map[string]bool)
 	var name: string
-	for (_, name = range strings.Split(raw, ",")) {
+	for (name of strings.Split(raw, ",")) {
 		name = strings.TrimSpace(name)
 		if (name != "") {
 			fields[name] = true
@@ -5912,7 +5966,7 @@ func (p: *Parser) geckoCtorLike(x: Expr): bool {
 	}
 	if (p != null) {
 		var info: *GeckoClassInfo
-		for (_, info = range p.geckoClassInfo) {
+		for (info of p.geckoClassInfo) {
 			if (info != null && info.ctorName == name.Value) {
 				return true
 			}
@@ -5966,7 +6020,7 @@ func (p: *Parser) geckoInferTypeExpr(x: Expr, pos: Pos): Expr {
 			return geckoUnaryNode(pos, Mul, NewName(pos, geckoLowerFirst(strings.TrimPrefix(name.Value, "_geckoNew"))))
 		}
 		var info: *GeckoClassInfo
-		for (_, info = range p.geckoClassInfo) {
+		for (info of p.geckoClassInfo) {
 			if (info != null && info.ctorName == name.Value) {
 				return geckoUnaryNode(pos, Mul, NewName(pos, info.typeName))
 			}
@@ -6117,7 +6171,7 @@ func (p: *Parser) geckoArrayLiteral(pos: Pos, first: Expr): Expr {
 		var elem: Expr
 		var ctorElem = false
 		var e: Expr
-		for (_, e = range elems) {
+		for (e of elems) {
 			if (p.geckoCtorLike(e)) {
 				ctorElem = true
 			}
@@ -6284,7 +6338,7 @@ func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
 			}
 			if (valueExpected == null) {
 				var e: Expr
-				for (_, e = range elems) {
+				for (e of elems) {
 					if (var kv, ok = e.(*KeyValueExpr); ok && p.geckoCtorLike(kv.Value)) {
 						valueType = NewName(pos, geckoInferredElem)
 					}
@@ -6335,10 +6389,10 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 		globalVars[globalName] = true
 	}
 	var decl: Decl
-	for (_, decl = range f.DeclList) {
+	for (decl of f.DeclList) {
 		if (var varDecl, ok = decl.(*VarDecl); ok) {
 			var name: *Name
-			for (_, name = range varDecl.NameList) {
+			for (name of varDecl.NameList) {
 				globalVars[name.Value] = true
 			}
 		}
@@ -6350,7 +6404,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	// with an unrelated local elsewhere in the file.
 	var declVars = make(map[*ConstDecl]map[string]bool)
 	var decls: []*ConstDecl = []*ConstDecl{}
-	for (_, decl = range f.DeclList) {
+	for (decl of f.DeclList) {
 		if (var constDecl, ok = decl.(*ConstDecl); ok) {
 			decls = append(decls, constDecl)
 			declVars[constDecl] = globalVars
@@ -6361,7 +6415,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	// meaning in a variable group.
 	var groupIota = make(map[*Group]bool)
 	var constDecl: *ConstDecl
-	for (_, constDecl = range decls) {
+	for (constDecl of decls) {
 		if (constDecl.Group != null && constDecl.Values != null && geckoExprMentionsName(constDecl.Values, "iota")) {
 			groupIota[constDecl.Group] = true
 		}
@@ -6378,7 +6432,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 func (p: *Parser) geckoReplaceConstDecls(list: []Decl, declVars: map[*ConstDecl]map[string]bool, groupIota: map[*Group]bool): []Decl {
 	var i: int
 	var decl: Decl
-	for (i, decl = range list) {
+	for (i, decl of list) {
 		var constDecl, ok = decl.(*ConstDecl)
 		if (!ok) {
 			continue
@@ -6431,7 +6485,7 @@ func (v: *GeckoFuncConstCollector) Visit(n: Node): Visitor {
 	}
 	if (typ != null) {
 		var field: *Field
-		for (_, field = range typ.ParamList) {
+		for (field of typ.ParamList) {
 			if (field != null && field.Name != null) {
 				varNames[field.Name.Value] = true
 			}
@@ -6440,7 +6494,7 @@ func (v: *GeckoFuncConstCollector) Visit(n: Node): Visitor {
 	var local: []*ConstDecl = []*ConstDecl{}
 	Walk(body, &GeckoLocalNameCollector{decls: &local, varNames: varNames})
 	var decl: *ConstDecl
-	for (_, decl = range local) {
+	for (decl of local) {
 		if (var _, seen = v.declVars[decl]; !seen) {
 			(*v.decls) = append(*v.decls, decl)
 			v.declVars[decl] = varNames
@@ -6460,25 +6514,25 @@ func (v: *GeckoLocalNameCollector) Visit(n: Node): Visitor {
 	}
 	if (var d, ok = n.(*VarDecl); ok) {
 		var name: *Name
-		for (_, name = range d.NameList) {
+		for (name of d.NameList) {
 			v.varNames[name.Value] = true
 		}
 	}
 	if (var d, ok = n.(*AssignStmt); ok && d.Op == Def) {
 		var name: *Name
-		for (_, name = range geckoLhsNames(d.Lhs)) {
+		for (name of geckoLhsNames(d.Lhs)) {
 			v.varNames[name.Value] = true
 		}
 	}
 	if (var d, ok = n.(*RangeClause); ok && d.Def) {
 		var name: *Name
-		for (_, name = range geckoLhsNames(d.Lhs)) {
+		for (name of geckoLhsNames(d.Lhs)) {
 			v.varNames[name.Value] = true
 		}
 	}
 	if (var d, ok = n.(*FuncLit); ok && d.Type != null) {
 		var field: *Field
-		for (_, field = range d.Type.ParamList) {
+		for (field of d.Type.ParamList) {
 			if (field != null && field.Name != null) {
 				v.varNames[field.Name.Value] = true
 			}
@@ -6609,7 +6663,7 @@ func geckoConstExpr(x: Expr, varNames: map[string]bool): bool {
 		}
 		}
 		var arg: Expr
-		for (_, arg = range call.ArgList) {
+		for (arg of call.ArgList) {
 			if (!geckoConstExpr(arg, varNames)) {
 				return false
 			}
@@ -6618,7 +6672,7 @@ func geckoConstExpr(x: Expr, varNames: map[string]bool): bool {
 	}
 	if (var list, ok = x.(*ListExpr); ok) {
 		var elem: Expr
-		for (_, elem = range list.ElemList) {
+		for (elem of list.ElemList) {
 			if (!geckoConstExpr(elem, varNames)) {
 				return false
 			}
@@ -6643,7 +6697,7 @@ func geckoEnvNamesForFile(raw: string, filename: string): map[string]bool {
 	}
 	var dir = geckoStagedDir(filename)
 	var entry: string
-	for (_, entry = range strings.Split(raw, ";")) {
+	for (entry of strings.Split(raw, ";")) {
 		entry = strings.TrimSpace(entry)
 		if (entry == "") {
 			continue
@@ -6672,10 +6726,10 @@ func (p: *Parser) geckoResolveLoopScopes(f: *File) {
 		fileScope.declare(globalName)
 	}
 	var decl: Decl
-	for (_, decl = range f.DeclList) {
+	for (decl of f.DeclList) {
 		var isConst = p.geckoConstDecls[decl]
 		var name: string
-		for (_, name = range geckoTopDeclNames(decl)) {
+		for (name of geckoTopDeclNames(decl)) {
 			if (isConst) {
 				fileScope.declareConst(name)
 			} else {
@@ -6686,12 +6740,12 @@ func (p: *Parser) geckoResolveLoopScopes(f: *File) {
 	// Class source names are top-level declarations too; the lowered
 	// type name is private and never written in a for header.
 	var info: *GeckoClassInfo
-	for (_, info = range p.geckoClassInfo) {
+	for (info of p.geckoClassInfo) {
 		if (info != null) {
 			fileScope.declare(info.sourceName)
 		}
 	}
-	for (_, decl = range f.DeclList) {
+	for (decl of f.DeclList) {
 		p.geckoResolveDecl(decl, fileScope)
 	}
 }
@@ -6705,7 +6759,7 @@ func (p: *Parser) geckoResolveDecl(decl: Decl, scope: *GeckoScope) {
 				fnScope.declare(d.Recv.Name.Value)
 			}
 			var field: *Field
-			for (_, field = range d.TParamList) {
+			for (field of d.TParamList) {
 				if (field != null && field.Name != null) {
 					fnScope.declare(field.Name.Value)
 				}
@@ -6744,7 +6798,7 @@ func (p: *Parser) geckoResolveDecl(decl: Decl, scope: *GeckoScope) {
 
 func geckoDeclareFields(scope: *GeckoScope, fields: []*Field) {
 	var field: *Field
-	for (_, field = range fields) {
+	for (field of fields) {
 		if (field != null && field.Name != null) {
 			scope.declare(field.Name.Value)
 		}
@@ -6792,7 +6846,7 @@ func (p: *Parser) geckoResolveBlock(block: *BlockStmt, scope: *GeckoScope) {
 	}
 	var child = scope.child()
 	var stmt: Stmt
-	for (_, stmt = range block.List) {
+	for (stmt of block.List) {
 		p.geckoResolveStmt(stmt, child)
 	}
 }
@@ -6819,11 +6873,11 @@ func (p: *Parser) geckoResolveStmt(stmt: Stmt, scope: *GeckoScope) {
 	}
 	case isDeclStmt: {
 		var decl: Decl
-		for (_, decl = range declStmt.DeclList) {
+		for (decl of declStmt.DeclList) {
 			p.geckoResolveDecl(decl, scope)
 			var isConst = p.geckoConstDecls[decl]
 			var name: string
-			for (_, name = range geckoTopDeclNames(decl)) {
+			for (name of geckoTopDeclNames(decl)) {
 				if (isConst) {
 					scope.declareConst(name)
 				} else {
@@ -6840,7 +6894,7 @@ func (p: *Parser) geckoResolveStmt(stmt: Stmt, scope: *GeckoScope) {
 		}
 		if (assign.Op == Def) {
 			var name: *Name
-			for (_, name = range geckoLhsNames(assign.Lhs)) {
+			for (name of geckoLhsNames(assign.Lhs)) {
 				scope.declare(name.Value)
 			}
 		}
@@ -6882,24 +6936,24 @@ func (p: *Parser) geckoResolveStmt(stmt: Stmt, scope: *GeckoScope) {
 			p.geckoResolveExpr(switchStmt.Tag, switchScope)
 		}
 		var clause: *CaseClause
-		for (_, clause = range switchStmt.Body) {
+		for (clause of switchStmt.Body) {
 			var clauseScope = switchScope.child()
 			p.geckoResolveExpr(clause.Cases, switchScope)
 			var inner: Stmt
-			for (_, inner = range clause.Body) {
+			for (inner of clause.Body) {
 				p.geckoResolveStmt(inner, clauseScope)
 			}
 		}
 	}
 	case isSelect: {
 		var clause: *CommClause
-		for (_, clause = range selectStmt.Body) {
+		for (clause of selectStmt.Body) {
 			var clauseScope = scope.child()
 			if (clause.Comm != null) {
 				p.geckoResolveStmt(clause.Comm, clauseScope)
 			}
 			var inner: Stmt
-			for (_, inner = range clause.Body) {
+			for (inner of clause.Body) {
 				p.geckoResolveStmt(inner, clauseScope)
 			}
 		}
@@ -6939,7 +6993,7 @@ func geckoLhsNames(lhs: Expr): []*Name {
 		if (ok) {
 			var names: []*Name
 			var elem: Expr
-			for (_, elem = range list.ElemList) {
+			for (elem of list.ElemList) {
 				var name, isName = elem.(*Name)
 				if (isName) {
 					names = append(names, name)
@@ -6957,7 +7011,7 @@ func geckoLhsNames(lhs: Expr): []*Name {
  */
 func (p: *Parser) geckoCheckConstAssign(lhs: Expr, scope: *GeckoScope) {
 	var name: *Name
-	for (_, name = range geckoLhsNames(lhs)) {
+	for (name of geckoLhsNames(lhs)) {
 		var isConst, found = scope.lookup(name.Value)
 		if (found && isConst) {
 			p.syntaxErrorAt(name.Pos(), "cannot assign to const \""+name.Value+"\": const bindings are immutable, use 'var "+name.Value+" = ...' for a variable")
@@ -6982,7 +7036,7 @@ func (p: *Parser) geckoResolveForInit(init: SimpleStmt, scope: *GeckoScope, loop
 			var names = geckoLhsNames(s.Lhs)
 			if (s.Def) {
 				var name: *Name
-				for (_, name = range names) {
+				for (name of names) {
 					loopScope.declare(name.Value)
 				}
 				return
@@ -7003,7 +7057,7 @@ func (p: *Parser) geckoResolveForInit(init: SimpleStmt, scope: *GeckoScope, loop
 			var names = geckoLhsNames(s.Lhs)
 			if (s.Op == Def) {
 				var name: *Name
-				for (_, name = range names) {
+				for (name of names) {
 					loopScope.declare(name.Value)
 				}
 				return
@@ -7027,7 +7081,7 @@ func (p: *Parser) geckoResolveForInit(init: SimpleStmt, scope: *GeckoScope, loop
 func (p: *Parser) geckoDecideLoopNames(names: []*Name, targets: int, scope: *GeckoScope, loopScope: *GeckoScope): bool {
 	var plain: []*Name
 	var name: *Name
-	for (_, name = range names) {
+	for (name of names) {
 		if (name.Value != "_") {
 			plain = append(plain, name)
 		}
@@ -7036,7 +7090,7 @@ func (p: *Parser) geckoDecideLoopNames(names: []*Name, targets: int, scope: *Gec
 		return false
 	}
 	var visible = 0
-	for (_, name = range plain) {
+	for (name of plain) {
 		if (scope.visible(name.Value)) {
 			visible++
 		}
@@ -7045,14 +7099,14 @@ func (p: *Parser) geckoDecideLoopNames(names: []*Name, targets: int, scope: *Gec
 		return false
 	}
 	if (visible > 0 || targets > len(plain)) {
-		for (_, name = range plain) {
+		for (name of plain) {
 			if (!scope.visible(name.Value)) {
 				p.syntaxErrorAt(name.Pos(), "for loop variable \""+name.Value+"\" is not declared, while the other loop targets are: declare it before the loop with 'var "+name.Value+" = ...', or use 'var' in the header to declare every loop variable")
 			}
 		}
 		return false
 	}
-	for (_, name = range plain) {
+	for (name of plain) {
 		loopScope.declare(name.Value)
 	}
 	return true
@@ -7080,7 +7134,7 @@ func geckoLhsTargets(lhs: Expr): int {
 		if (ok) {
 			var count = 0
 			var elem: Expr
-			for (_, elem = range list.ElemList) {
+			for (elem of list.ElemList) {
 				count += geckoLhsTargets(elem)
 			}
 			return count
@@ -7256,7 +7310,7 @@ func geckoTypeExpr(pos: Pos, name: string): Expr {
 		}
 	}
 	var prefix: string
-	for (_, prefix = range []string{"chan<- ", "<-chan ", "chan "}) {
+	for (prefix of []string{"chan<- ", "<-chan ", "chan "}) {
 		if (strings.HasPrefix(name, prefix)) {
 			var t = new(ChanType)
 			t.expr.node.pos = pos
@@ -7278,13 +7332,13 @@ func geckoTypeExpr(pos: Pos, name: string): Expr {
 			var ft = new(FuncType)
 			ft.expr.node.pos = pos
 			var part: string
-			for (_, part = range geckoSplitTypeList(name[5:4+end])) {
+			for (part of geckoSplitTypeList(name[5:4+end])) {
 				ft.ParamList = append(ft.ParamList, geckoFieldExpr(pos, "", geckoTypeExpr(pos, part)))
 			}
 			var result = strings.TrimSpace(name[4+end+1:])
 			if (result != "") {
 				if (strings.HasPrefix(result, "(") && strings.HasSuffix(result, ")")) {
-					for (_, part = range geckoSplitTypeList(result[1:len(result)-1])) {
+					for (part of geckoSplitTypeList(result[1:len(result)-1])) {
 						ft.ResultList = append(ft.ResultList, geckoFieldExpr(pos, "", geckoTypeExpr(pos, part)))
 					}
 				} else {
@@ -7318,7 +7372,7 @@ func geckoTypeExpr(pos: Pos, name: string): Expr {
 			var list = new(ListExpr)
 			list.expr.node.pos = pos
 			var arg: string
-			for (_, arg = range args) {
+			for (arg of args) {
 				list.ElemList = append(list.ElemList, geckoTypeExpr(pos, arg))
 			}
 			index = list
@@ -7646,7 +7700,7 @@ func (v: *GeckoReturnCollector) Visit(n: Node): Visitor {
 		if (isList) {
 			var types: []string
 			var elem: Expr
-			for (_, elem = range list.ElemList) {
+			for (elem of list.ElemList) {
 				types = append(types, geckoResultTypeName(geckoExprType(elem, v.env, v.ctx)))
 			}
 			v.multi = append(v.multi, types)
@@ -7683,7 +7737,7 @@ func geckoInferResults(body: *BlockStmt, ft: *FuncType, classes: *GeckoClassType
 	}
 	var env = make(map[string]string)
 	var field: *Field
-	for (_, field = range ft.ParamList) {
+	for (field of ft.ParamList) {
 		if (field != null && field.Name != null) {
 			env[field.Name.Value] = geckoTypeString(field.Type)
 		}
@@ -7698,11 +7752,11 @@ func geckoInferResults(body: *BlockStmt, ft: *FuncType, classes: *GeckoClassType
 	}
 	var out: []string
 	var typ: string
-	for (_, typ = range v.multi[0]) {
+	for (typ of v.multi[0]) {
 		out = append(out, typ)
 	}
 	var types: []string
-	for (_, types = range v.multi[1:]) {
+	for (types of v.multi[1:]) {
 		if (len(types) != len(out)) {
 			continue
 		}
@@ -7829,7 +7883,7 @@ func (v: *GeckoInferVisitor) Visit(n: Node): Visitor {
 	}
 	case isRange: {
 		/**
-		 * for (_, part = range parts): when the value variable has a
+		 * for (part of parts): when the value variable has a
 		 * known type, an untyped ranged parameter is a slice of it.
 		 */
 		var id, ok = rangeClause.X.(*Name)
@@ -7861,7 +7915,7 @@ func (v: *GeckoInferVisitor) Visit(n: Node): Visitor {
 			if (isCallee && callee != v.info && len(callee.order) > 0) {
 				var i: int
 				var arg: Expr
-				for (i, arg = range call.ArgList) {
+				for (i, arg of call.ArgList) {
 					if (i >= len(callee.order)) {
 						/**
 						 * More arguments than parameters: the last
@@ -7934,7 +7988,7 @@ func (v: *GeckoInferVisitor) Visit(n: Node): Visitor {
 			if (isList) {
 				var parts: []string
 				var elem: Expr
-				for (_, elem = range list.ElemList) {
+				for (elem of list.ElemList) {
 					parts = append(parts, geckoExprType(elem, v.env, v.ctx))
 				}
 				v.returns = append(v.returns, strings.Join(parts, "\x00"))
@@ -7954,7 +8008,7 @@ func geckoFuncTypeString(info: *GeckoCommonFunc): string {
 	var parts: []string
 	var i: int
 	var name: string
-	for (i, name = range info.order) {
+	for (i, name of info.order) {
 		var typ = info.params[name]
 		if (!geckoKnownType(typ)) {
 			typ = geckoUntypedParam
@@ -7980,7 +8034,7 @@ func geckoFuncTypeString(info: *GeckoCommonFunc): string {
 
 func geckoRebuildFuncTypes(ctx: *GeckoCommonCtx) {
 	var info: *GeckoCommonFunc
-	for (_, info = range ctx.infos) {
+	for (info of ctx.infos) {
 		ctx.funcs[info.name] = geckoFuncTypeString(info)
 	}
 }
@@ -8000,7 +8054,7 @@ func geckoCommonInfo(fn: *FuncDecl): (info: *GeckoCommonFunc, hasUntyped: bool) 
 	info.name = fn.Name.Value
 	info.params = make(map[string]string)
 	var field: *Field
-	for (_, field = range fn.Type.ParamList) {
+	for (field of fn.Type.ParamList) {
 		if (field == null || field.Name == null) {
 			continue
 		}
@@ -8016,7 +8070,7 @@ func geckoCommonInfo(fn: *FuncDecl): (info: *GeckoCommonFunc, hasUntyped: bool) 
 	if (fn.Type.ResultList == null) {
 		hasUntyped = true
 	} else if (len(fn.Type.ResultList) > 0) {
-		for (_, field = range fn.Type.ResultList) {
+		for (field of fn.Type.ResultList) {
 			if (field != null) {
 				info.results = append(info.results, geckoTypeString(field.Type))
 			}
@@ -8044,7 +8098,7 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 	var hasUntyped = false
 	var declIndex: int
 	var decl: Decl
-	for (declIndex, decl = range f.DeclList) {
+	for (declIndex, decl of f.DeclList) {
 		var varDecl, isVar = decl.(*VarDecl)
 		var constDecl, isConst = decl.(*ConstDecl)
 		var nameList: []*Name
@@ -8153,17 +8207,17 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 		var before = make([]string, len(ctx.infos))
 		var i: int
 		var info: *GeckoCommonFunc
-		for (i, info = range ctx.infos) {
+		for (i, info of ctx.infos) {
 			before[i] = geckoFuncTypeString(info)
 		}
-		for (_, info = range ctx.infos) {
+		for (info of ctx.infos) {
 			var env = make(map[string]string)
 			var name: string
 			var typ: string
-			for (name, typ = range ctx.globals) {
+			for (name, typ of ctx.globals) {
 				env[name] = typ
 			}
-			for (name, typ = range info.params) {
+			for (name, typ of info.params) {
 				if (geckoKnownType(typ)) {
 					env[name] = typ
 				}
@@ -8181,7 +8235,7 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 				 */
 				var resolved: []string
 				var returned: string
-				for (_, returned = range v.returns) {
+				for (returned of v.returns) {
 					var parts = strings.Split(returned, "\x00")
 					if (resolved == null) {
 						resolved = make([]string, len(parts))
@@ -8191,7 +8245,7 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 					}
 					var at: int
 					var part: string
-					for (at, part = range parts) {
+					for (at, part of parts) {
 						if (part != "null" && !geckoKnownType(part)) {
 							continue
 						}
@@ -8223,13 +8277,13 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 				}
 				var at: int
 				var typ2: string
-				for (at, typ2 = range resolved) {
+				for (at, typ2 of resolved) {
 					if (typ2 == "null") {
 						resolved[at] = "any"
 					}
 				}
 				var complete = len(resolved) > 0
-				for (_, typ2 = range resolved) {
+				for (typ2 of resolved) {
 					if (typ2 == "") {
 						complete = false
 					}
@@ -8242,7 +8296,7 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 		}
 		geckoRebuildFuncTypes(ctx)
 		var unchanged = true
-		for (i, info = range ctx.infos) {
+		for (i, info of ctx.infos) {
 			if (geckoFuncTypeString(info) != before[i]) {
 				unchanged = false
 				break
@@ -8254,11 +8308,11 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 	}
 
 	var info: *GeckoCommonFunc
-	for (_, info = range ctx.infos) {
+	for (info of ctx.infos) {
 		var fields = info.decl.Type.ParamList
 		var i: int
 		var field: *Field
-		for (i, field = range fields) {
+		for (i, field of fields) {
 			if (field == null || field.Name == null) {
 				continue
 			}
@@ -8280,7 +8334,7 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 		}
 		if (info.decl.Type.ResultList == null && len(info.results) > 0) {
 			var typ: string
-			for (_, typ = range info.results) {
+			for (typ of info.results) {
 				info.decl.Type.ResultList = append(info.decl.Type.ResultList, geckoFieldNode(info.decl.Pos(), "", typ))
 			}
 		}
@@ -8314,7 +8368,7 @@ func (v: *GeckoRangeShadowCheck) Visit(n: Node): Visitor {
 	}
 	if (var d, ok = n.(*VarDecl); ok) {
 		var name: *Name
-		for (_, name = range d.NameList) {
+		for (name of d.NameList) {
 			if (name.Value == "range") {
 				(*v.shadowed) = true
 			}
@@ -8322,7 +8376,7 @@ func (v: *GeckoRangeShadowCheck) Visit(n: Node): Visitor {
 	}
 	if (var d, ok = n.(*ConstDecl); ok) {
 		var name: *Name
-		for (_, name = range d.NameList) {
+		for (name of d.NameList) {
 			if (name.Value == "range") {
 				(*v.shadowed) = true
 			}
@@ -8330,7 +8384,7 @@ func (v: *GeckoRangeShadowCheck) Visit(n: Node): Visitor {
 	}
 	if (var d, ok = n.(*AssignStmt); ok && d.Op == Def) {
 		var name: *Name
-		for (_, name = range geckoLhsNames(d.Lhs)) {
+		for (name of geckoLhsNames(d.Lhs)) {
 			if (name.Value == "range") {
 				(*v.shadowed) = true
 			}
@@ -8383,12 +8437,12 @@ func (v: *GeckoUntypedResolver) Visit(n: Node): Visitor {
 	var ft, ok = n.(*FuncType)
 	if (ok) {
 		var field: *Field
-		for (_, field = range ft.ParamList) {
+		for (field of ft.ParamList) {
 			if (field != null && geckoTypeString(field.Type) == geckoUntypedParam) {
 				field.Type = NewName(field.Pos(), "any")
 			}
 		}
-		for (_, field = range ft.ResultList) {
+		for (field of ft.ResultList) {
 			if (field != null && strings.Contains(geckoTypeString(field.Type), geckoUntypedParam)) {
 				field.Type = NewName(field.Pos(), "any")
 			}
@@ -8665,7 +8719,7 @@ func geckoWrapEvalArgs(call: *CallExpr) {
 	{
 		var i: int
 		var arg: Expr
-		for (i, arg = range call.ArgList) {
+		for (i, arg of call.ArgList) {
 			call.ArgList[i] = geckoCallNode(arg.Pos(), NewName(arg.Pos(), "_geckoEvalArg"), []Expr{arg})
 		}
 	}
@@ -8702,7 +8756,7 @@ func geckoListIndex(list: *ListExpr, call: *CallExpr): int {
 	{
 		var i: int
 		var elem: Expr
-		for (i, elem = range list.ElemList) {
+		for (i, elem of list.ElemList) {
 			if (geckoSameCall(elem, call)) {
 				return i
 			}
@@ -9029,7 +9083,7 @@ func (v: *GeckoPrintVisitor) geckoPrintRoleOf(pc: *GeckoPrintCall): int {
 				if (hasParams && params != null && len(params) > 0) {
 					var i: int
 					var arg: Expr
-					for (i, arg = range p.ArgList) {
+					for (i, arg of p.ArgList) {
 						if (geckoSameCall(arg, call)) {
 							var j = i
 							if (j >= len(params)) {
@@ -9068,7 +9122,7 @@ func (v: *GeckoPrintVisitor) geckoPrintRoleOf(pc: *GeckoPrintCall): int {
 				if (hasParams && params != null) {
 					var i: int
 					var arg: Expr
-					for (i, arg = range p.ArgList) {
+					for (i, arg of p.ArgList) {
 						if (geckoSameCall(arg, call) && i < len(params)) {
 							var role, roleOk = roleFor(params[i])
 							if (roleOk) {
@@ -9310,7 +9364,7 @@ func geckoErrorTemplateCall(pos: Pos, rw: *GeckoTemplateRewrite, message: Expr, 
 	var restNames: []Expr
 	{
 		var arg: Expr
-		for (_, arg = range rest) {
+		for (arg of rest) {
 			var name = "_geckoInterp" + strconv.Itoa(rw.next)
 			rw.next++
 			// Same any-typed binding as bind: a null cause must compile
@@ -9358,7 +9412,7 @@ func (v: *GeckoPrintVisitor) geckoLowerErrorCall(p: *Parser, pc: *GeckoPrintCall
 	 */
 	{
 		var cause: Expr
-		for (_, cause = range call.ArgList[1:]) {
+		for (cause of call.ArgList[1:]) {
 			var typ = v.geckoStaticType(cause, pc.parents, cause.Pos())
 			if (typ != "") {
 				switch (geckoPrimitiveCategory(typ)) {
@@ -9460,7 +9514,7 @@ func (v: *GeckoPrintVisitor) geckoLowerThrowCall(pc: *GeckoPrintCall) {
 func (v: *GeckoPrintVisitor) geckoValidateSprintfCalls(p: *Parser) {
 	{
 		var pc: *GeckoPrintCall
-		for (_, pc = range v.sprintfCalls) {
+		for (pc of v.sprintfCalls) {
 			var call = pc.call
 			if (len(call.ArgList) < 2) {
 				continue
@@ -9479,7 +9533,7 @@ func (v: *GeckoPrintVisitor) geckoValidateSprintfCalls(p: *Parser) {
 				continue // already reported when the template was parsed
 			}
 			var arg: Expr
-			for (_, arg = range call.ArgList[1 : len(call.ArgList)-1]) {
+			for (arg of call.ArgList[1 : len(call.ArgList)-1]) {
 				var typ = v.geckoStaticType(arg, pc.parents, arg.Pos())
 				if (typ != "" && geckoPrimitiveCategory(typ) != "int" && geckoPrimitiveCategory(typ) != "any" && geckoPrimitiveCategory(typ) != "named") {
 					p.errorAt(arg.Pos(), "invalid template format spec "+strconv.Quote(spec)+": dynamic width/precision must be an integer, not "+typ)
@@ -9513,7 +9567,7 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 	}
 	{
 		var pc: *GeckoPrintCall
-		for (_, pc = range v.calls) {
+		for (pc of v.calls) {
 			var id, ok = pc.call.Fun.(*Name)
 			if (ok && (id.Value == "print" || id.Value == "println")) {
 				pc.role = v.geckoPrintRoleOf(pc)
@@ -9533,7 +9587,7 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 	var runtimeImpl = f.PkgName != null && f.PkgName.Value == "runtime" && strings.Contains(p.file.Filename(), "/src/runtime/")
 	{
 		var pc: *GeckoPrintCall
-		for (_, pc = range v.throwCalls) {
+		for (pc of v.throwCalls) {
 			if (runtimeImpl) {
 				pc.call.Fun = NewName(pc.call.Pos(), "panic")
 				continue
@@ -9544,7 +9598,7 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 	}
 	{
 		var pc: *GeckoPrintCall
-		for (_, pc = range v.errorCalls) {
+		for (pc of v.errorCalls) {
 			if (v.geckoLowerErrorCall(p, pc)) {
 				lowered = true
 			}
@@ -9553,7 +9607,7 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 	var name = NewName(f.PkgName.Pos(), "_geckoFmt")
 	{
 		var pc: *GeckoPrintCall
-		for (_, pc = range v.calls) {
+		for (pc of v.calls) {
 			var call = pc.call
 			var id, ok = call.Fun.(*Name)
 			if (!ok) {
@@ -9703,13 +9757,13 @@ func (p: *Parser) geckoPushTryFrame(ft: *FuncType, ctor: bool): *GeckoTryFrame {
 	if (ft != null) {
 		frame.known = ft.ResultList != null
 		frame.named = frame.known
-		for (var _, field = range ft.ResultList) {
+		for (var field of ft.ResultList) {
 			if (field == null || field.Name == null || field.Name.Value == "_") {
 				frame.named = false
 			}
 		}
 		frame.paramTypes = make(map[string]string)
-		for (var _, field = range ft.ParamList) {
+		for (var field of ft.ParamList) {
 			if (field != null && field.Name != null) {
 				frame.paramTypes[field.Name.Value] = geckoTypeString(field.Type)
 			}
@@ -9777,7 +9831,7 @@ func (f: *GeckoTryFrame) geckoEnsureResults(p: *Parser, exprs: []Expr, pos: Pos)
 		}
 	}
 	var names = make([]string, len(f.ft.ResultList))
-	for (var i, field = range f.ft.ResultList) {
+	for (var i, field of f.ft.ResultList) {
 		if (field.Name == null || field.Name.Value == "_") {
 			var name = "_geckoRet" + strconv.Itoa(f.id) + "_" + strconv.Itoa(i)
 			field.Name = NewName(pos, name)
@@ -9824,7 +9878,7 @@ func (p: *Parser) geckoFinishTryFrame(frame: *GeckoTryFrame, body: *BlockStmt, i
 	}
 	if (p.geckoStmtListTerminates(body.List) &&
 		p.geckoStmtListNeedsTryReturn(body.List)) {
-		for (var i, field = range frame.ft.ResultList) {
+		for (var i, field of frame.ft.ResultList) {
 			if (field.Name == null || field.Name.Value == "_") {
 				var name = "_geckoRet" + strconv.Itoa(frame.id) + "_" + strconv.Itoa(i)
 				field.Name = NewName(body.Rbrace, name)
@@ -9839,7 +9893,7 @@ func (p: *Parser) geckoFinishTryFrame(frame: *GeckoTryFrame, body: *BlockStmt, i
 // itself produces or plainly sees are counted.
 func (p: *Parser) geckoStmtListTerminates(list: []Stmt): bool {
 	var stmt: Stmt
-	for (_, stmt = range list) {
+	for (stmt of list) {
 		if (p.geckoStmtTerminates(stmt)) {
 			return true
 		}
@@ -9896,7 +9950,7 @@ func (p: *Parser) geckoStmtTerminates(stmt: Stmt): bool {
 		if (ok) {
 			var hasDefault = false
 			var clause: *CaseClause
-			for (_, clause = range s.Body) {
+			for (clause of s.Body) {
 				if (clause.Cases == null) {
 					hasDefault = true
 				}
@@ -9917,7 +9971,7 @@ func (p: *Parser) geckoStmtTerminates(stmt: Stmt): bool {
  */
 func (p: *Parser) geckoStmtListNeedsTryReturn(list: []Stmt): bool {
 	var stmt: Stmt
-	for (_, stmt = range list) {
+	for (stmt of list) {
 		if (p.geckoStmtTerminates(stmt) && p.geckoStmtNeedsTryReturn(stmt)) {
 			return true
 		}
@@ -9951,7 +10005,7 @@ func (p: *Parser) geckoStmtNeedsTryReturn(stmt: Stmt): bool {
 		var s, ok = stmt.(*SwitchStmt)
 		if (ok) {
 			var clause: *CaseClause
-			for (_, clause = range s.Body) {
+			for (clause of s.Body) {
 				if (p.geckoStmtListNeedsTryReturn(clause.Body)) {
 					return true
 				}
@@ -10053,7 +10107,7 @@ func (t: *GeckoTryTransform) transformReturn(s: *ReturnStmt): Stmt {
 		var lhs = new(ListExpr)
 		lhs.expr.node.pos = pos
 		var name: string
-		for (_, name = range names) {
+		for (name of names) {
 			lhs.ElemList = append(lhs.ElemList, NewName(pos, name))
 		}
 		pre = append(pre, geckoAssignNode(pos, lhs, exprs[0]))
@@ -10070,7 +10124,7 @@ func (t: *GeckoTryTransform) transformReturn(s: *ReturnStmt): Stmt {
 // label, of the given kind when kind is not empty.
 func geckoTryFindLabel(scopes: []GeckoTryScope, label: string, kind: string): bool {
 	var scope: GeckoTryScope
-	for (_, scope = range scopes) {
+	for (scope of scopes) {
 		if (scope.label == label && (kind == "" || scope.kind == kind)) {
 			return true
 		}
@@ -10080,9 +10134,9 @@ func geckoTryFindLabel(scopes: []GeckoTryScope, label: string, kind: string): bo
 
 func geckoTryHasKind(scopes: []GeckoTryScope, kinds: ...string): bool {
 	var scope: GeckoTryScope
-	for (_, scope = range scopes) {
+	for (scope of scopes) {
 		var kind: string
-		for (_, kind = range kinds) {
+		for (kind of kinds) {
 			if (scope.kind == kind) {
 				return true
 			}
@@ -10211,7 +10265,7 @@ func (t: *GeckoTryTransform) transformStmt(stmt: Stmt, scopes: []GeckoTryScope, 
 		if (ok) {
 			var inner = geckoTryInnerScopes(scopes, "switch", label)
 			var clause: *CaseClause
-			for (_, clause = range s.Body) {
+			for (clause of s.Body) {
 				clause.Body = t.transformList(clause.Body, inner)
 			}
 			return s
@@ -10222,7 +10276,7 @@ func (t: *GeckoTryTransform) transformStmt(stmt: Stmt, scopes: []GeckoTryScope, 
 		if (ok) {
 			var inner = geckoTryInnerScopes(scopes, "select", label)
 			var clause: *CommClause
-			for (_, clause = range s.Body) {
+			for (clause of s.Body) {
 				clause.Body = t.transformList(clause.Body, inner)
 			}
 			return s
@@ -10247,7 +10301,7 @@ func (t: *GeckoTryTransform) transformStmt(stmt: Stmt, scopes: []GeckoTryScope, 
  */
 func geckoCollectLabels(list: []Stmt, labels: map[string]bool) {
 	var stmt: Stmt
-	for (_, stmt = range list) {
+	for (stmt of list) {
 		{
 			var s, ok = stmt.(*LabeledStmt)
 			if (ok) {
@@ -10284,7 +10338,7 @@ func geckoCollectLabels(list: []Stmt, labels: map[string]bool) {
 			var s, ok = stmt.(*SwitchStmt)
 			if (ok) {
 				var clause: *CaseClause
-				for (_, clause = range s.Body) {
+				for (clause of s.Body) {
 					geckoCollectLabels(clause.Body, labels)
 				}
 				continue
@@ -10294,7 +10348,7 @@ func geckoCollectLabels(list: []Stmt, labels: map[string]bool) {
 			var s, ok = stmt.(*SelectStmt)
 			if (ok) {
 				var clause: *CommClause
-				for (_, clause = range s.Body) {
+				for (clause of s.Body) {
 					geckoCollectLabels(clause.Body, labels)
 				}
 			}
@@ -10312,7 +10366,7 @@ func (t: *GeckoTryTransform) geckoTransformPart(list: []Stmt, labels: map[string
 	geckoCollectLabels(list, part)
 	var other = make(map[string]bool)
 	var label: string
-	for (label, _ = range labels) {
+	for (label in labels) {
 		if (!part[label]) {
 			other[label] = true
 		}
@@ -10456,7 +10510,7 @@ func (p: *Parser) geckoTryStmt(): Stmt {
 	}
 	{
 		var action: *GeckoTryAction
-		for (_, action = range transform.actions) {
+		for (action of transform.actions) {
 			var ret, ok = action.stmt.(*ReturnStmt)
 			if (ok) {
 				// An enclosing try must not assign these
@@ -10636,7 +10690,7 @@ func geckoLoadPackageGraphs(filename: string): (*GeckoPackageGraph, map[string]*
 	}
 	var byPath = make(map[string]*GeckoPackageGraph)
 	var parsed = make(map[string]*GeckoPackageGraph)
-	for (var key, text = range byDir) {
+	for (var key, text of byDir) {
 		var graph: GeckoPackageGraph
 		if (var err = json.Unmarshal([]byte(text), &graph); err != null || graph.Version != 1) {
 			continue
@@ -10702,7 +10756,7 @@ func (p: *Parser) geckoMemberSpelling(name: string, exported: bool): string {
  */
 func (p: *Parser) geckoQualifierForPath(path: string): string {
 	var best = ""
-	for (var binding, candidate = range p.geckoImportPaths) {
+	for (var binding, candidate of p.geckoImportPaths) {
 		if (candidate != path) {
 			continue
 		}
@@ -10722,7 +10776,7 @@ func (g: *GeckoPackageGraph) importPathForBinding(binding: string): string {
 	if (g == null) {
 		return ""
 	}
-	for (var _, imp = range g.Imports) {
+	for (var imp of g.Imports) {
 		if (imp.Name == binding) {
 			return imp.Path
 		}
@@ -10737,7 +10791,7 @@ func (g: *GeckoPackageGraph) originalForName(name: string): string {
 	if (g == null) {
 		return name
 	}
-	for (var _, imp = range g.Imports) {
+	for (var imp of g.Imports) {
 		if (var original, ok = imp.Aliases[name]; ok && original != "") {
 			return original
 		}
@@ -10750,8 +10804,8 @@ func (g: *GeckoPackageGraph) importPathForName(name: string): string {
 	if (g == null) {
 		return ""
 	}
-	for (var _, imp = range g.Imports) {
-		for (var _, named = range imp.Names) {
+	for (var imp of g.Imports) {
+		for (var named of imp.Names) {
 			if (named == name) {
 				return imp.Path
 			}
@@ -10852,7 +10906,7 @@ func (p: *Parser) geckoGraphTypeIn(graph: *GeckoPackageGraph, text: string): str
 		}
 		}
 	}
-	for (var _, prefix = range []string{"...", "*"}) {
+	for (var prefix of []string{"...", "*"}) {
 		if (strings.HasPrefix(text, prefix)) {
 			return prefix + p.geckoGraphTypeIn(graph, text[len(prefix):])
 		}
@@ -10873,7 +10927,7 @@ func (p: *Parser) geckoGraphTypeIn(graph: *GeckoPackageGraph, text: string): str
 		}
 		return "any"
 	}
-	for (var _, prefix = range []string{"chan<- ", "<-chan ", "chan "}) {
+	for (var prefix of []string{"chan<- ", "<-chan ", "chan "}) {
 		if (strings.HasPrefix(text, prefix)) {
 			return prefix + p.geckoGraphTypeIn(graph, text[len(prefix):])
 		}
@@ -10887,7 +10941,7 @@ func (p: *Parser) geckoGraphTypeIn(graph: *GeckoPackageGraph, text: string): str
 	// A generic instantiation Name[args] or pkg.Name[args].
 	if (var at = strings.Index(text, "["); at > 0 && strings.HasSuffix(text, "]")) {
 		var args = geckoSplitTypeList(text[at+1 : len(text)-1])
-		for (var i, arg = range args) {
+		for (var i, arg of args) {
 			args[i] = p.geckoGraphTypeIn(graph, arg)
 		}
 		return p.geckoGraphTypeIn(graph, text[:at]) + "[" + strings.Join(args, ", ") + "]"
@@ -11001,7 +11055,7 @@ func (p: *Parser) geckoGraphFuncTypeIn(graph: *GeckoPackageGraph, text: string):
 		return "any"
 	}
 	var params: []string
-	for (var _, part = range geckoSplitTypeList(rest[1:end])) {
+	for (var part of geckoSplitTypeList(rest[1:end])) {
 		params = append(params, p.geckoGraphTypeIn(graph, geckoGraphParamType(part)))
 	}
 	var out = "func(" + strings.Join(params, ", ") + ")"
@@ -11012,7 +11066,7 @@ func (p: *Parser) geckoGraphFuncTypeIn(graph: *GeckoPackageGraph, text: string):
 	}
 	if (strings.HasPrefix(result, "(") && strings.HasSuffix(result, ")")) {
 		var results: []string
-		for (var _, part = range geckoSplitTypeList(result[1 : len(result)-1])) {
+		for (var part of geckoSplitTypeList(result[1 : len(result)-1])) {
 			results = append(results, p.geckoGraphTypeIn(graph, geckoGraphParamType(part)))
 		}
 		return out + " (" + strings.Join(results, ", ") + ")"
@@ -11042,11 +11096,11 @@ func (p: *Parser) geckoGraphFuncDecl(pos: Pos, name: string, method: GeckoGraphM
 func (p: *Parser) geckoGraphFuncDeclIn(graph: *GeckoPackageGraph, pos: Pos, name: string, method: GeckoGraphMethod): (*FuncDecl, bool) {
 	var ft = new(FuncType)
 	ft.expr.node.pos = pos
-	for (var _, param = range method.Params) {
+	for (var param of method.Params) {
 		ft.ParamList = append(ft.ParamList,
 			geckoFieldExpr(pos, "", geckoTypeExpr(pos, p.geckoGraphTypeIn(graph, param))))
 	}
-	for (var _, result = range method.Results) {
+	for (var result of method.Results) {
 		ft.ResultList = append(ft.ResultList,
 			geckoFieldExpr(pos, "", geckoTypeExpr(pos, p.geckoGraphTypeIn(graph, result))))
 	}
@@ -11107,7 +11161,7 @@ func (p: *Parser) geckoGraphClassInfoIn(graph: *GeckoPackageGraph, pos: Pos, cla
 			info.parentEmbed = info.parent
 		}
 	}
-	for (var _, field = range class.Fields) {
+	for (var field of class.Fields) {
 		var name = p.geckoMemberSpelling(field.Name, field.Exported)
 		info.graphFields = append(info.graphFields, GeckoFieldInfo{
 			name:     name,
@@ -11117,7 +11171,7 @@ func (p: *Parser) geckoGraphClassInfoIn(graph: *GeckoPackageGraph, pos: Pos, cla
 		})
 		info.fieldSources[name] = field.Name
 	}
-	for (var _, method = range class.Methods) {
+	for (var method of class.Methods) {
 		var name = p.geckoMemberSpelling(method.Name, method.Exported)
 		var decl, unknown = p.geckoGraphFuncDeclIn(graph, pos, name, method)
 		info.methods = append(info.methods, decl)
@@ -11129,7 +11183,7 @@ func (p: *Parser) geckoGraphClassInfoIn(graph: *GeckoPackageGraph, pos: Pos, cla
 			info.resultsUnknown[name] = true
 		}
 	}
-	for (var _, param = range class.Ctor) {
+	for (var param of class.Ctor) {
 		info.ctorParamTypes = append(info.ctorParamTypes, p.geckoGraphTypeIn(graph, param))
 	}
 	return info
@@ -11177,7 +11231,7 @@ func (p: *Parser) geckoSeedGraphNames() {
 			p.geckoNameMap[graphEnum.Name] = geckoLowerFirst(graphEnum.Name)
 		}
 	}
-	for (var _, info = range p.geckoClassInfo) {
+	for (var info of p.geckoClassInfo) {
 		if (info == null || info.parentSource == "" || info.parentQual != "") {
 			continue
 		}
@@ -11221,7 +11275,7 @@ func (g: *GeckoPackageGraph) sortedClasses(): []*GeckoGraphClass {
 		names = append(names, g.Classes[i].Name)
 	}
 	sort.Strings(names)
-	for (var _, name = range names) {
+	for (var name of names) {
 		visit(g.byClass[name])
 	}
 	return out
@@ -11250,13 +11304,13 @@ func (v: *GeckoPrintVisitor) geckoSeedGraphFieldTypes() {
 		}
 	}
 	for (var i = range graph.Classes) {
-		for (var _, field = range graph.Classes[i].Fields) {
+		for (var field of graph.Classes[i].Fields) {
 			add(v.p.geckoMemberSpelling(field.Name, field.Exported),
 				v.p.geckoGraphType(field.Type))
 		}
 	}
 	for (var i = range graph.Shapes) {
-		for (var _, field = range graph.Shapes[i].Fields) {
+		for (var field of graph.Shapes[i].Fields) {
 			if (!field.Embedded) {
 				add(v.p.geckoMemberSpelling(field.Name, field.Exported),
 					v.p.geckoGraphType(field.Type))
@@ -11290,7 +11344,7 @@ func (p: *Parser) geckoGraphResult(name: string): string {
 		}
 	}
 	for (var i = range graph.Classes) {
-		for (var _, method = range graph.Classes[i].Methods) {
+		for (var method of graph.Classes[i].Methods) {
 			if (p.geckoMemberSpelling(method.Name, method.Exported) == name) {
 				consider(method.Results)
 			}
@@ -11329,7 +11383,7 @@ func (p: *Parser) geckoApplyClassExports() {
 	if (p.geckoNameMap == null) {
 		p.geckoNameMap = make(map[string]string)
 	}
-	for (var _, info = range p.geckoClassInfo) {
+	for (var info of p.geckoClassInfo) {
 		if (info == null) {
 			continue
 		}
@@ -11363,10 +11417,10 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
 	}
 	var contract = func(graph: *GeckoPackageGraph, params: []string, results: []string): string {
 		var ps, rs: []string
-		for (var _, param = range params) {
+		for (var param of params) {
 			ps = append(ps, p.geckoGraphTypeIn(graph, param))
 		}
-		for (var _, result = range results) {
+		for (var result of results) {
 			rs = append(rs, p.geckoGraphTypeIn(graph, result))
 		}
 		var typ = "func(" + strings.Join(ps, ", ") + ")"
@@ -11426,7 +11480,7 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
 			if (qualifier != "" && !class.Exported) {
 				continue
 			}
-			for (var _, method = range class.Methods) {
+			for (var method of class.Methods) {
 				if (len(method.Results) != 1) {
 					continue
 				}
@@ -11435,7 +11489,7 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
 				if (!geckoKnownType(typ)) {
 					continue
 				}
-				for (var _, key = range []string{name, method.Name}) {
+				for (var key of []string{name, method.Name}) {
 					if (var prev, dup = ctx.methods[key]; dup && prev != typ) {
 						ctx.methods[key] = "any"
 					} else if (!dup) {
@@ -11447,7 +11501,7 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
 	}
 	collect(p.geckoGraph, "")
 	var seenPath = make(map[string]bool)
-	for (var _, path = range p.geckoImportPaths) {
+	for (var path of p.geckoImportPaths) {
 		if (seenPath[path]) {
 			continue
 		}
@@ -11464,7 +11518,7 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
 	}
 	// Named imports bind the contract under the local name,
 	// renamed or not.
-	for (var local, backing = range p.geckoNamedImports) {
+	for (var local, backing of p.geckoNamedImports) {
 		if (var typ, ok = ctx.pkgFuncs[backing]; ok) {
 			ctx.funcs[local] = typ
 		}
@@ -11498,7 +11552,7 @@ func (p: *Parser) geckoArrowLit(pos: Pos, parts: []Expr, fields: []*Field, resul
 	if (params == null) {
 		params = []*Field{}
 		var part: Expr
-		for (_, part = range parts) {
+		for (part of parts) {
 			var name, ok = part.(*Name)
 			if (!ok) {
 				p.syntaxError("arrow parameter must be an identifier")
@@ -11510,7 +11564,7 @@ func (p: *Parser) geckoArrowLit(pos: Pos, parts: []Expr, fields: []*Field, resul
 	ft.ParamList = params
 	var paramTypes = make(map[string]string)
 	var field: *Field
-	for (_, field = range params) {
+	for (field of params) {
 		if (field != null && field.Name != null) {
 			paramTypes[field.Name.Value] = geckoTypeString(field.Type)
 		}
@@ -11525,7 +11579,7 @@ func (p: *Parser) geckoArrowLit(pos: Pos, parts: []Expr, fields: []*Field, resul
 		p.geckoFinishTryFrame(frame, body, inferred)
 		if (results == null && ft.ResultList == null) {
 			var typ: string
-			for (_, typ = range geckoInferResults(body, ft, p.geckoClassTypes())) {
+			for (typ of geckoInferResults(body, ft, p.geckoClassTypes())) {
 				ft.ResultList = append(ft.ResultList, geckoFieldNode(pos, "", typ))
 			}
 		}
@@ -11699,7 +11753,7 @@ func geckoEnumStructType(pos: Pos): *StructType {
 func geckoEnumHolderType(pos: Pos, info: *GeckoEnumInfo): *StructType {
 	var styp = new(StructType)
 	styp.expr.node.pos = pos
-	for (var _, variant = range info.variants) {
+	for (var variant of info.variants) {
 		styp.FieldList = append(styp.FieldList, geckoFieldNode(pos, variant, info.typeName))
 	}
 	return styp
@@ -11716,7 +11770,7 @@ func geckoEnumDecls(pos: Pos, info: *GeckoEnumInfo): []Decl {
 	holderValue.expr.node.pos = pos
 	holderValue.Type = geckoEnumHolderType(pos, info)
 	holderValue.Rbrace = pos
-	for (var i, variant = range info.variants) {
+	for (var i, variant of info.variants) {
 		var value = geckoCompositeNode(pos, info.typeName, []Expr{
 			geckoEnumKeyValue(pos, NewName(pos, "_geckoVariant"), geckoIntLit(pos, i)),
 		})
@@ -11758,7 +11812,7 @@ func geckoEnumVariantSwitch(pos: Pos, info: *GeckoEnumInfo, makeBody: func(i: in
 	var sw = new(SwitchStmt)
 	sw.stmt.node.pos = pos
 	sw.Tag = geckoSelectNode(pos, NewName(pos, "_geckoThis"), "_geckoVariant")
-	for (var i, variant = range info.variants) {
+	for (var i, variant of info.variants) {
 		var clause = new(CaseClause)
 		clause.node.pos = pos
 		clause.Cases = geckoIntLit(pos, i)
@@ -11811,7 +11865,7 @@ func geckoEnumUnmarshalDecl(pos: Pos, info: *GeckoEnumInfo): *FuncDecl {
 		Fun:     NewName(pos, "string"),
 		ArgList: []Expr{NewName(pos, "_geckoData")},
 	}
-	for (var i, variant = range info.variants) {
+	for (var i, variant of info.variants) {
 		var clause = new(CaseClause)
 		clause.node.pos = pos
 		clause.Cases = geckoStringLit(variant, pos)
@@ -11846,7 +11900,7 @@ func (p: *Parser) geckoApplyEnumExports() {
 	if (p.geckoNameMap == null) {
 		p.geckoNameMap = make(map[string]string)
 	}
-	for (var _, info = range p.geckoEnums) {
+	for (var info of p.geckoEnums) {
 		if (info == null || !info.local) {
 			continue
 		}
@@ -11893,7 +11947,7 @@ func (p: *Parser) geckoEnumRegistry(): map[string]*GeckoEnumInfo {
 			registry[graphEnum.Name] = info
 		}
 	}
-	for (var name, info = range p.geckoEnums) {
+	for (var name, info of p.geckoEnums) {
 		registry[name] = info
 	}
 	return registry
@@ -11957,7 +12011,7 @@ func (p: *Parser) geckoEnumVariantOf(x: Expr, registry: map[string]*GeckoEnumInf
 
 // geckoEnumHasVariant reports whether variant belongs to info.
 func geckoEnumHasVariant(info: *GeckoEnumInfo, variant: string): bool {
-	for (var _, candidate = range info.variants) {
+	for (var candidate of info.variants) {
 		if (candidate == variant) {
 			return true
 		}
@@ -11999,7 +12053,7 @@ func (p: *Parser) geckoLowerEnums(f: *File) {
 // runs instead of a duplicate declaration error.
 func (p: *Parser) geckoDropUserEnumMethods(f: *File, registry: map[string]*GeckoEnumInfo) {
 	var user = make(map[string]bool)
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		var fn, ok = decl.(*FuncDecl)
 		if (!ok || fn.Recv == null || fn.Name == null) {
 			continue
@@ -12028,7 +12082,7 @@ func (p: *Parser) geckoDropUserEnumMethods(f: *File, registry: map[string]*Gecko
 		return
 	}
 	var kept = f.DeclList[:0]
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		if (var fn, ok = decl.(*FuncDecl); ok && fn.Recv != null && fn.Name != null &&
 			fn.Recv.Name != null && fn.Recv.Name.Value == "_geckoThis") {
 			var recv = strings.TrimPrefix(geckoTypeString(fn.Recv.Type), "*")
@@ -12069,15 +12123,15 @@ func (p: *Parser) geckoDeclaredTypes(f: *File): map[string]string {
 		types[name] = typ
 	}
 	var addFields = func(fields []*Field) {
-		for (var _, field = range fields) {
+		for (var field of fields) {
 			if (field != null && field.Name != null) {
 				add(field.Name.Value, geckoTypeString(field.Type))
 			}
 		}
 	}
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		if (var d, ok = decl.(*VarDecl); ok && d.Type != null) {
-			for (var _, name = range d.NameList) {
+			for (var name of d.NameList) {
 				add(name.Value, geckoTypeString(d.Type))
 			}
 		}
@@ -12115,17 +12169,17 @@ func (p: *Parser) geckoDeclaredTypes(f: *File): map[string]string {
 		}
 		for (var i = range p.geckoGraph.Classes) {
 			var class = &p.geckoGraph.Classes[i]
-			for (var _, field = range class.Fields) {
+			for (var field of class.Fields) {
 				add(field.Name, field.Type)
 			}
-			for (var _, method = range class.Methods) {
+			for (var method of class.Methods) {
 				if (len(method.Results) == 1) {
 					add("\x00result:"+method.Name, method.Results[0])
 				}
 			}
 		}
 		for (var i = range p.geckoGraph.Shapes) {
-			for (var _, field = range p.geckoGraph.Shapes[i].Fields) {
+			for (var field of p.geckoGraph.Shapes[i].Fields) {
 				add(field.Name, field.Type)
 			}
 		}
@@ -12229,7 +12283,7 @@ func (v: *GeckoEnumVisitor) checkComposite(lit: *CompositeLit) {
 // checkAssignTarget refuses Color.Red = ... and Color.Red++.
 func (v: *GeckoEnumVisitor) checkAssignTarget(lhs: Expr) {
 	if (var list, ok = lhs.(*ListExpr); ok) {
-		for (var _, elem = range list.ElemList) {
+		for (var elem of list.ElemList) {
 			v.checkAssignTarget(elem)
 		}
 		return
@@ -12341,7 +12395,7 @@ func (v: *GeckoEnumVisitor) checkSwitch(sw: *SwitchStmt) {
 	var info = v.enumOfTag(sw.Tag)
 	var covered = make(map[string]bool)
 	var hasDefault = false
-	for (var _, clause = range sw.Body) {
+	for (var clause of sw.Body) {
 		if (clause.Cases == null) {
 			hasDefault = true
 			continue
@@ -12350,7 +12404,7 @@ func (v: *GeckoEnumVisitor) checkSwitch(sw: *SwitchStmt) {
 		if (var list, ok = clause.Cases.(*ListExpr); ok) {
 			cases = list.ElemList
 		}
-		for (var _, expr = range cases) {
+		for (var expr of cases) {
 			var caseInfo, variant, isVariant = v.p.geckoEnumVariantOf(expr, v.registry)
 			if (!isVariant) {
 				continue
@@ -12372,7 +12426,7 @@ func (v: *GeckoEnumVisitor) checkSwitch(sw: *SwitchStmt) {
 		return
 	}
 	var missing []string
-	for (var _, variant = range info.variants) {
+	for (var variant of info.variants) {
 		if (!covered[variant]) {
 			missing = append(missing, geckoEnumDisplay(info)+"."+variant)
 		}
@@ -12402,13 +12456,13 @@ func (v: *GeckoEnumVisitor) checkSwitch(sw: *SwitchStmt) {
  */
 func (p: *Parser) geckoEnumVariantTypes(): map[string]string {
 	var types = make(map[string]string)
-	for (var _, info = range p.geckoEnumRegistry()) {
-		for (var _, variant = range info.variants) {
+	for (var info of p.geckoEnumRegistry()) {
+		for (var variant of info.variants) {
 			types[info.sourceName+"."+variant] = info.typeName
 			types[info.typeName+"."+variant] = info.typeName
 		}
 	}
-	for (var qualifier, path = range p.geckoImportPaths) {
+	for (var qualifier, path of p.geckoImportPaths) {
 		if (p.geckoGraphs == null) {
 			continue
 		}
@@ -12421,7 +12475,7 @@ func (p: *Parser) geckoEnumVariantTypes(): map[string]string {
 			if (!graphEnum.Exported) {
 				continue
 			}
-			for (var _, variant = range graphEnum.Variants) {
+			for (var variant of graphEnum.Variants) {
 				types[qualifier+"."+graphEnum.Name+"."+variant] = qualifier + "." + graphEnum.Name
 			}
 		}
@@ -12493,7 +12547,7 @@ func (p: *Parser) geckoClassTypes(): *GeckoClassTypes {
 		parents: make(map[string]string),
 		enums:   p.geckoEnumVariantTypes(),
 	}
-	for (var _, info = range p.geckoClassInfo) {
+	for (var info of p.geckoClassInfo) {
 		if (info == null) {
 			continue
 		}
@@ -12706,7 +12760,7 @@ func geckoRewriteSuper(body: *BlockStmt, receiver: string, embed: string, qualif
 		return false
 	}
 	var found = false
-	for (var i, stmt = range body.List) {
+	for (var i, stmt of body.List) {
 		var exprStmt, ok = stmt.(*ExprStmt)
 		if (!ok) {
 			continue
@@ -12745,7 +12799,7 @@ func (v: *GeckoClassReturnCollector) Visit(n: Node): Visitor {
 		v.types = append(v.types, geckoExprResultType(ret.Results, v.params, v.fields, v.results, v.classes))
 		if (var list, ok = ret.Results.(*ListExpr); ok) {
 			var types = make([]string, 0, len(list.ElemList))
-			for (var _, elem = range list.ElemList) {
+			for (var elem of list.ElemList) {
 				types = append(types, geckoExprResultType(elem, v.params, v.fields, v.results, v.classes))
 			}
 			v.multi = append(v.multi, types)
@@ -12858,7 +12912,7 @@ func geckoInferResult(body: *BlockStmt, params: map[string]string, fields: map[s
 		return ""
 	}
 	var result = v.types[0]
-	for (var _, typ = range v.types[1:]) {
+	for (var typ of v.types[1:]) {
 		if (typ == result) {
 			continue
 		}
@@ -12873,7 +12927,7 @@ func geckoInferResult(body: *BlockStmt, params: map[string]string, fields: map[s
 
 func geckoFieldNames(list: []*Field): map[string]string {
 	var out = make(map[string]string)
-	for (var _, f = range list) {
+	for (var f of list) {
 		if (f != null && f.Name != null) {
 			out[f.Name.Value] = geckoExprTypeName(f.Type)
 		}
@@ -12882,7 +12936,7 @@ func geckoFieldNames(list: []*Field): map[string]string {
 }
 
 func geckoHasField(list: []*Field, name: string): bool {
-	for (var _, f = range list) {
+	for (var f of list) {
 		if (f != null && f.Name != null && f.Name.Value == name) {
 			return true
 		}
@@ -13132,7 +13186,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			p.geckoNameMap[member.Value] = methodName
 		}
 		var paramTypes = geckoFieldNames(ft.ParamList)
-		for (var field, typ = range paramTypes) {
+		for (var field, typ of paramTypes) {
 			fieldTypes[field] = typ
 		}
 		p.geckoReceiver = "_geckoThis"
@@ -13180,7 +13234,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 		assignments = collector.out
 	}
 	var assignedParams = make(map[string]bool)
-	for (var _, assignment = range assignments) {
+	for (var assignment of assignments) {
 		var lower = geckoMemberName(assignment.field)
 		if (lower != assignment.field) {
 			p.geckoNameMap[assignment.field] = lower
@@ -13202,7 +13256,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			fieldTypes[assignment.field] = typ
 		}
 	}
-	for (var _, param = range promoted) {
+	for (var param of promoted) {
 		if (assignedParams[param] || param == "_") {
 			continue
 		}
@@ -13249,7 +13303,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			ctorBodyList = append(ctorBodyList, geckoAssignNode(pos, lhs, rhs))
 		}
 	}
-	for (var _, param = range promoted) {
+	for (var param of promoted) {
 		if (assignedParams[param] || param == "_") {
 			continue
 		}
@@ -13267,7 +13321,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 	info.ctorDecl = ctorDecl
 	info.methods = methods
 	var decls = []Decl{typeDecl, ctorDecl}
-	for (var _, method = range methods) {
+	for (var method of methods) {
 		decls = append(decls, method)
 	}
 	return decls
@@ -13410,13 +13464,13 @@ func (p: *Parser) geckoLowerInheritance(f: *File) {
 		Walk(f, &GeckoNewRewriter{})
 		return
 	}
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (var parent = h.classes[info.parent]; parent != null) {
 			parent.children = append(parent.children, info)
 		}
 	}
 	h.breakCycles()
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		info.root = h.rootOf(info)
 		info.open = info.exported || len(info.children) > 0
 		info.hierarchy = info.parent != "" || info.open
@@ -13425,10 +13479,10 @@ func (p: *Parser) geckoLowerInheritance(f: *File) {
 	h.validate()
 	h.normalizeParents()
 	h.scopes = []map[string]string{h.globals(f)}
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		h.transformDecl(decl)
 	}
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (!info.synthetic && info.hierarchy) {
 			h.bindConstructor(info)
 		}
@@ -13459,7 +13513,7 @@ func (h: *GeckoInherit) buildInfos(f: *File) {
 	var p = h.p
 	var local = make(map[string]bool)
 	var seen = make(map[*GeckoClassInfo]bool)
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		var td, ok = decl.(*TypeDecl)
 		if (!ok || td.Name == null) {
 			continue
@@ -13471,7 +13525,7 @@ func (h: *GeckoInherit) buildInfos(f: *File) {
 		}
 	}
 	if (p.geckoGraph != null) {
-		for (var _, class = range p.geckoGraph.sortedClasses()) {
+		for (var class of p.geckoGraph.sortedClasses()) {
 			if (local[class.Name]) {
 				continue
 			}
@@ -13483,14 +13537,14 @@ func (h: *GeckoInherit) buildInfos(f: *File) {
 	// chain through an unexported root still reads whole.
 	var paths = make([]string, 0, len(p.geckoImportPaths))
 	var seenPath = make(map[string]bool)
-	for (var _, path = range p.geckoImportPaths) {
+	for (var path of p.geckoImportPaths) {
 		if (!seenPath[path]) {
 			seenPath[path] = true
 			paths = append(paths, path)
 		}
 	}
 	sort.Strings(paths)
-	for (var _, path = range paths) {
+	for (var path of paths) {
 		var graph = p.geckoGraphs[path]
 		if (graph == null || graph == p.geckoGraph) {
 			continue
@@ -13503,14 +13557,14 @@ func (h: *GeckoInherit) buildInfos(f: *File) {
 	}
 	// Resolve the parent identity of every local class now that
 	// imported classes are known.
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (!info.synthetic) {
 			h.resolveLocalParent(info)
 		}
 	}
 	// A local parent may be an imported class whose package this
 	// file binds only through the extends qualifier; add its chain.
-	for (var _, info = range append([]*GeckoClassInfo{}, h.order...)) {
+	for (var info of append([]*GeckoClassInfo{}, h.order...)) {
 		if (info.synthetic || info.parent == "" || h.classes[info.parent] != null) {
 			continue
 		}
@@ -13614,7 +13668,7 @@ func (h: *GeckoInherit) resolveLocalParent(info: *GeckoClassInfo) {
 // names. A cycle can only close inside one package: an imported
 // parent chain cannot lead back into this package.
 func (h: *GeckoInherit) breakCycles() {
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		var seen = map[string]*GeckoClassInfo{}
 		for (var cur = info; cur != null; cur = h.classes[cur.parent]) {
 			if (var prev, ok = seen[cur.id]; ok) {
@@ -13635,10 +13689,10 @@ func (h: *GeckoInherit) breakCycles() {
 			seen[cur.id] = cur
 		}
 	}
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		info.children = null
 	}
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (var parent = h.classes[info.parent]; parent != null) {
 			parent.children = append(parent.children, info)
 		}
@@ -13691,13 +13745,13 @@ func (h: *GeckoInherit) isSubclass(sub: *GeckoClassInfo, base: string): bool {
 // descend from, including themselves, or "" when they share none.
 func (h: *GeckoInherit) commonAncestor(a: *GeckoClassInfo, b: *GeckoClassInfo): string {
 	var ancestors = make(map[string]bool)
-	for (var _, cur = range h.chain(a)) {
+	for (var cur of h.chain(a)) {
 		ancestors[cur.id] = true
 		if (cur.parent != "" && h.classes[cur.parent] == null) {
 			ancestors[cur.parent] = true
 		}
 	}
-	for (var _, cur = range h.chain(b)) {
+	for (var cur of h.chain(b)) {
 		if (ancestors[cur.id]) {
 			return cur.id
 		}
@@ -13726,7 +13780,7 @@ func (h: *GeckoInherit) ownMethod(info: *GeckoClassInfo, source: string): *FuncD
 	if (info == null) {
 		return null
 	}
-	for (var _, method = range info.methods) {
+	for (var method of info.methods) {
 		if (methodSource(info, method) == source) {
 			return method
 		}
@@ -13746,7 +13800,7 @@ func (h: *GeckoInherit) visibleMethods(info: *GeckoClassInfo): []GeckoVisibleMet
 	var index = make(map[string]int)
 	for (var i = len(chain) - 1; i >= 0; i--) {
 		var cur = chain[i]
-		for (var _, method = range cur.methods) {
+		for (var method of cur.methods) {
 			var source = methodSource(cur, method)
 			var lowered = ""
 			if (method.Name != null) {
@@ -13775,7 +13829,7 @@ func (h: *GeckoInherit) visibleMethods(info: *GeckoClassInfo): []GeckoVisibleMet
 // for itself is plain, because nothing can override it.
 func (h: *GeckoInherit) virtualMethods(info: *GeckoClassInfo): []GeckoVisibleMethod {
 	var out: []GeckoVisibleMethod
-	for (var _, method = range h.visibleMethods(info)) {
+	for (var method of h.visibleMethods(info)) {
 		if (method.defining.open) {
 			out = append(out, method)
 		}
@@ -13785,7 +13839,7 @@ func (h: *GeckoInherit) virtualMethods(info: *GeckoClassInfo): []GeckoVisibleMet
 
 // visibleMethod finds a visible method by lowered or source name.
 func (h: *GeckoInherit) visibleMethod(info: *GeckoClassInfo, name: string): (GeckoVisibleMethod, bool) {
-	for (var _, method = range h.visibleMethods(info)) {
+	for (var method of h.visibleMethods(info)) {
 		if (method.lowered == name || method.source == name) {
 			return method, true
 		}
@@ -13794,8 +13848,8 @@ func (h: *GeckoInherit) visibleMethod(info: *GeckoClassInfo, name: string): (Gec
 }
 
 func (h: *GeckoInherit) visibleField(info: *GeckoClassInfo, name: string): (GeckoFieldInfo, *GeckoClassInfo, bool) {
-	for (var _, cur = range h.chain(info)) {
-		for (var _, field = range h.structField[cur.id]) {
+	for (var cur of h.chain(info)) {
+		for (var field of h.structField[cur.id]) {
 			if (field.name == name || field.source == name) {
 				return field, cur, true
 			}
@@ -13807,11 +13861,11 @@ func (h: *GeckoInherit) visibleField(info: *GeckoClassInfo, name: string): (Geck
 // descendantMethod finds a subclass of info defining name, for the
 // diagnostic when the method is used through the base reference.
 func (h: *GeckoInherit) descendantMethod(info: *GeckoClassInfo, name: string): *GeckoClassInfo {
-	for (var _, other = range h.order) {
+	for (var other of h.order) {
 		if (!h.isSubclass(other, info.id)) {
 			continue
 		}
-		for (var _, method = range other.methods) {
+		for (var method of other.methods) {
 			if (methodSource(other, method) == name ||
 				(method.Name != null && method.Name.Value == name)) {
 				return other
@@ -13827,7 +13881,7 @@ func (h: *GeckoInherit) descendantMethod(info: *GeckoClassInfo, name: string): *
  * the rest of the package and imported packages.
  */
 func (h: *GeckoInherit) collect(f: *File) {
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		{
 			var _geckoAssert3_0, _geckoIs3_0 = decl.(*FuncDecl)
 			var _geckoAssert3_1, _geckoIs3_1 = decl.(*TypeDecl)
@@ -13856,7 +13910,7 @@ func (h: *GeckoInherit) collect(f: *File) {
 				}
 				var info = h.bySpelling[decl.Name.Value]
 				var fields: []GeckoFieldInfo
-				for (var _, field = range st.FieldList) {
+				for (var field of st.FieldList) {
 					if (field == null) {
 						continue
 					}
@@ -13891,14 +13945,14 @@ func (h: *GeckoInherit) collect(f: *File) {
 				}
 			} else if (_geckoIs3_2) {
 				var decl = _geckoAssert3_2
-				for (var _, name = range decl.NameList) {
+				for (var name of decl.NameList) {
 					if (name != null) {
 						h.declared[name.Value] = true
 					}
 				}
 			} else if (_geckoIs3_3) {
 				var decl = _geckoAssert3_3
-				for (var _, name = range decl.NameList) {
+				for (var name of decl.NameList) {
 					if (name != null) {
 						h.declared[name.Value] = true
 					}
@@ -13934,11 +13988,11 @@ func (h: *GeckoInherit) noteFieldType(name: string, typ: string) {
  */
 func (h: *GeckoInherit) collectGraph(pos: Pos) {
 	var p = h.p
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		h.declared[info.typeName] = true
 		if (info.synthetic) {
 			h.structField[info.id] = info.graphFields
-			for (var _, field = range info.graphFields) {
+			for (var field of info.graphFields) {
 				h.noteFieldType(field.name, field.typ)
 			}
 		}
@@ -13954,14 +14008,14 @@ func (h: *GeckoInherit) collectGraph(pos: Pos) {
 	}
 	var paths = make([]string, 0, len(p.geckoImportPaths))
 	var seenPath = make(map[string]bool)
-	for (var _, path = range p.geckoImportPaths) {
+	for (var path of p.geckoImportPaths) {
 		if (!seenPath[path]) {
 			seenPath[path] = true
 			paths = append(paths, path)
 		}
 	}
 	sort.Strings(paths)
-	for (var _, path = range paths) {
+	for (var path of paths) {
 		var graph = p.geckoGraphs[path]
 		if (graph == null || graph == p.geckoGraph) {
 			continue
@@ -14043,7 +14097,7 @@ func (h: *GeckoInherit) collectShape(graph: *GeckoPackageGraph, shape: *GeckoGra
 		return
 	}
 	var fields: []GeckoFieldInfo
-	for (var _, field = range shape.Fields) {
+	for (var field of shape.Fields) {
 		if (field.Embedded) {
 			continue
 		}
@@ -14093,10 +14147,10 @@ func (h: *GeckoInherit) globals(f: *File): map[string]string {
 			var name = h.p.geckoMemberSpelling(global.Name, global.Exported)
 			if (len(global.Params) > 0 || len(global.Results) > 0) {
 				var params, results: []string
-				for (var _, param = range global.Params) {
+				for (var param of global.Params) {
 					params = append(params, h.p.geckoGraphType(param))
 				}
-				for (var _, result = range global.Results) {
+				for (var result of global.Results) {
 					results = append(results, h.p.geckoGraphType(result))
 				}
 				var typ = "func(" + strings.Join(params, ", ") + ")"
@@ -14111,7 +14165,7 @@ func (h: *GeckoInherit) globals(f: *File): map[string]string {
 			}
 		}
 	}
-	for (var _, decl = range f.DeclList) {
+	for (var decl of f.DeclList) {
 		{
 			var _geckoAssert5_0, _geckoIs5_0 = decl.(*ImportDecl)
 			var _geckoAssert5_1, _geckoIs5_1 = decl.(*VarDecl)
@@ -14137,7 +14191,7 @@ func (h: *GeckoInherit) globals(f: *File): map[string]string {
 func (h: *GeckoInherit) declareValues(scope: map[string]string, names: []*Name, typ: Expr, values: Expr) {
 	if (typ != null) {
 		var typStr = geckoTypeString(typ)
-		for (var _, name = range names) {
+		for (var name of names) {
 			if (name != null) {
 				scope[name.Value] = typStr
 			}
@@ -14148,7 +14202,7 @@ func (h: *GeckoInherit) declareValues(scope: map[string]string, names: []*Name, 
 		return
 	}
 	if (var list, ok = values.(*ListExpr); ok) {
-		for (var i, name = range names) {
+		for (var i, name of names) {
 			if (name != null && i < len(list.ElemList)) {
 				scope[name.Value] = h.exprType(list.ElemList[i])
 			}
@@ -14173,7 +14227,7 @@ func (h: *GeckoInherit) declareValues(scope: map[string]string, names: []*Name, 
  * synthetic class is validated where it is declared.
  */
 func (h: *GeckoInherit) validate() {
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (info.synthetic) {
 			continue
 		}
@@ -14181,7 +14235,7 @@ func (h: *GeckoInherit) validate() {
 		if (info.parentSource == "") {
 			// override without a parent overrides nothing: the
 			// marker is a checked claim, not decoration.
-			for (var _, method = range info.methods) {
+			for (var method of info.methods) {
 				var source = methodSource(info, method)
 				if (info.overrideMethods[source]) {
 					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
@@ -14203,7 +14257,7 @@ func (h: *GeckoInherit) validate() {
 			h.cutEmbedding(info)
 			continue
 		}
-		for (var _, field = range h.structField[info.id]) {
+		for (var field of h.structField[info.id]) {
 			if (field.name == info.parentEmbed) {
 				continue // the embedded parent itself
 			}
@@ -14215,7 +14269,7 @@ func (h: *GeckoInherit) validate() {
 					field.source+" inherited from "+defining.sourceName)
 			}
 		}
-		for (var _, method = range info.methods) {
+		for (var method of info.methods) {
 			var source = methodSource(info, method)
 			var base, ok = h.visibleMethod(parent, source)
 			if (!ok) {
@@ -14271,7 +14325,7 @@ func (h: *GeckoInherit) nearMissMethod(parent: *GeckoClassInfo, source: string):
 	}
 	var best = ""
 	var bestDist = 3
-	for (var _, method = range h.visibleMethods(parent)) {
+	for (var method of h.visibleMethods(parent)) {
 		var name = method.source
 		if (len(name) < 4 || name[0] != source[0]) {
 			continue
@@ -14356,13 +14410,13 @@ func (h: *GeckoInherit) validateUnknownParent(info: *GeckoClassInfo) {
 // validateReserved rejects user names that collide with the
 // generated slot, implementation and helper names of an open class.
 func (h: *GeckoInherit) validateReserved(info: *GeckoClassInfo) {
-	for (var _, field = range h.structField[info.id]) {
+	for (var field of h.structField[info.id]) {
 		if (strings.HasPrefix(field.name, "_geckoSlot")) {
 			h.p.errorAt(info.pos, "field name "+field.source+
 				" is reserved in class "+info.sourceName+": rename the field")
 		}
 	}
-	for (var _, method = range info.methods) {
+	for (var method of info.methods) {
 		var source = methodSource(info, method)
 		if (strings.HasPrefix(source, "_geckoImpl") || strings.HasPrefix(source, "_geckoSlot")) {
 			h.p.errorAt(method.Pos(), "method name "+source+
@@ -14372,7 +14426,7 @@ func (h: *GeckoInherit) validateReserved(info: *GeckoClassInfo) {
 	if (!info.open) {
 		return
 	}
-	for (var _, helper = range h.helperNames(info)) {
+	for (var helper of h.helperNames(info)) {
 		if (h.declared[helper]) {
 			h.p.errorAt(info.pos, "name "+helper+" is reserved for the generated "+
 				"inheritance helpers of class "+info.sourceName+": rename the declaration")
@@ -14387,14 +14441,14 @@ func (h: *GeckoInherit) helperNames(info: *GeckoClassInfo): []string {
 	if (len(h.virtualMethods(info)) > 0) {
 		names = append(names, bindName(info))
 	}
-	for (var _, method = range h.virtualMethods(info)) {
+	for (var method of h.virtualMethods(info)) {
 		if (info.exported) {
 			names = append(names, superName(info, method.source, method.exported), bindSuperName(info, method.source, method.exported))
 		} else {
 			names = append(names, bindSuperName(info, method.source, method.exported))
 		}
 	}
-	for (var _, ancestor = range h.chain(info)[1:]) {
+	for (var ancestor of h.chain(info)[1:]) {
 		names = append(names, upcastName(info, ancestor))
 		if (info.exported) {
 			names = append(names, h.exportedUpcastName(info, ancestor))
@@ -14403,7 +14457,7 @@ func (h: *GeckoInherit) helperNames(info: *GeckoClassInfo): []string {
 	if (info.hierarchy) {
 		names = append(names, initName(info))
 	}
-	for (var _, method = range info.methods) {
+	for (var method of info.methods) {
 		names = append(names, methodBindName(info, methodSource(info, method), method.Name != null && geckoTitle(method.Name.Value) == method.Name.Value))
 	}
 	return names
@@ -14449,7 +14503,7 @@ func (h: *GeckoInherit) hasSuperCall(info: *GeckoClassInfo): bool {
 	if (info.ctorDecl == null || info.ctorDecl.Body == null) {
 		return false
 	}
-	for (var _, stmt = range info.ctorDecl.Body.List) {
+	for (var stmt of info.ctorDecl.Body.List) {
 		if (h.isSuperAssign(info, stmt)) {
 			return true
 		}
@@ -14484,7 +14538,7 @@ func (h: *GeckoInherit) isSuperAssign(info: *GeckoClassInfo, stmt: Stmt): bool {
  * exported in another file after this class was parsed.
  */
 func (h: *GeckoInherit) normalizeParents() {
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (info.synthetic || info.parent == "") {
 			continue
 		}
@@ -14511,7 +14565,7 @@ func (h: *GeckoInherit) normalizeParents() {
 			}
 		}
 		if (info.ctorDecl != null && info.ctorDecl.Body != null) {
-			for (var _, stmt = range info.ctorDecl.Body.List) {
+			for (var stmt of info.ctorDecl.Body.List) {
 				if (!h.isSuperAssign(info, stmt)) {
 					continue
 				}
@@ -14545,7 +14599,7 @@ func signatureString(decl: *FuncDecl): string {
  */
 func (h: *GeckoInherit) canonType(typ: string): string {
 	var variants: []GeckoCanonVariant
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		variants = append(variants, GeckoCanonVariant{info.typeName, info.id})
 		if (info.qualifier != "") {
 			variants = append(variants, GeckoCanonVariant{info.qualifier + "." + info.sourceName, info.id})
@@ -14556,13 +14610,13 @@ func (h: *GeckoInherit) canonType(typ: string): string {
 	sort.Slice(variants, func(i: int, j: int): bool {
 		return len(variants[i].spelling) > len(variants[j].spelling)
 	})
-	for (var _, v = range variants) {
+	for (var v of variants) {
 		if (v.spelling == "" || v.spelling == v.identity) {
 			continue
 		}
 		var out: strings.Builder
 		var rest = typ
-		for () {
+		for (true) {
 			var at = strings.Index(rest, v.spelling)
 			if (at < 0) {
 				out.WriteString(rest)
@@ -14722,7 +14776,7 @@ func cloneType(x: Expr): Expr {
 			var x = _geckoAssert6_11
 			var t = new(StructType)
 			t.expr.node.pos = x.Pos()
-			for (var _, field = range x.FieldList) {
+			for (var field of x.FieldList) {
 				t.FieldList = append(t.FieldList, cloneField(field))
 			}
 			t.TagList = x.TagList
@@ -14731,7 +14785,7 @@ func cloneType(x: Expr): Expr {
 			var x = _geckoAssert6_12
 			var t = new(InterfaceType)
 			t.expr.node.pos = x.Pos()
-			for (var _, field = range x.MethodList) {
+			for (var field of x.MethodList) {
 				t.MethodList = append(t.MethodList, cloneField(field))
 			}
 			return t
@@ -14746,7 +14800,7 @@ func cloneType(x: Expr): Expr {
 			var x = _geckoAssert6_14
 			var t = new(ListExpr)
 			t.expr.node.pos = x.Pos()
-			for (var _, elem = range x.ElemList) {
+			for (var elem of x.ElemList) {
 				t.ElemList = append(t.ElemList, cloneType(elem))
 			}
 			return t
@@ -14773,10 +14827,10 @@ func cloneFuncType(ft: *FuncType): *FuncType {
 	}
 	var out = new(FuncType)
 	out.expr.node.pos = ft.Pos()
-	for (var _, field = range ft.ParamList) {
+	for (var field of ft.ParamList) {
 		out.ParamList = append(out.ParamList, cloneField(field))
 	}
-	for (var _, field = range ft.ResultList) {
+	for (var field of ft.ResultList) {
 		out.ResultList = append(out.ResultList, cloneField(field))
 	}
 	return out
@@ -14792,7 +14846,7 @@ func generatedParams(pos: Pos, decl: *FuncDecl): ([]*Field, []Expr, bool) {
 	if (decl == null || decl.Type == null) {
 		return fields, args, false
 	}
-	for (var i, field = range decl.Type.ParamList) {
+	for (var i, field of decl.Type.ParamList) {
 		var name = "_geckoA" + strconv.Itoa(i)
 		var typ = cloneType(field.Type)
 		if (var _, ok = typ.(*DotsType); ok) {
@@ -14809,7 +14863,7 @@ func resultTypes(decl: *FuncDecl): []string {
 		return null
 	}
 	var out: []string
-	for (var _, field = range decl.Type.ResultList) {
+	for (var field of decl.Type.ResultList) {
 		out = append(out, geckoTypeString(field.Type))
 	}
 	return out
@@ -14820,7 +14874,7 @@ func paramTypes(decl: *FuncDecl): []string {
 		return null
 	}
 	var out: []string
-	for (var _, field = range decl.Type.ParamList) {
+	for (var field of decl.Type.ParamList) {
 		out = append(out, geckoTypeString(field.Type))
 	}
 	return out
@@ -14908,7 +14962,7 @@ func (h: *GeckoInherit) ctorClass(name: string): *GeckoClassInfo {
 		}
 		return null
 	}
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (info.qualifier == "" && info.ctorName == name) {
 			return info
 		}
@@ -15101,7 +15155,7 @@ func (h: *GeckoInherit) exprType(x: Expr): string {
 				return ""
 			}
 			if (var fields = h.structField[strings.TrimPrefix(recvType, "*")]; fields != null) {
-				for (var _, field = range fields) {
+				for (var field of fields) {
 					if (field.name == x.Sel.Value) {
 						return field.typ
 					}
@@ -15241,14 +15295,14 @@ func (h: *GeckoInherit) transformDecl(decl: Decl) {
 
 // classOfDecl returns the class a method or constructor belongs to.
 func (h: *GeckoInherit) classOfDecl(decl: *FuncDecl): *GeckoClassInfo {
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (info.synthetic) {
 			continue
 		}
 		if (info.ctorDecl == decl) {
 			return info
 		}
-		for (var _, method = range info.methods) {
+		for (var method of info.methods) {
 			if (method == decl) {
 				return info
 			}
@@ -15266,12 +15320,12 @@ func (h: *GeckoInherit) transformFuncDecl(decl: *FuncDecl) {
 	if (decl.Recv != null && decl.Recv.Name != null) {
 		h.declare(decl.Recv.Name.Value, geckoTypeString(decl.Recv.Type))
 	}
-	for (var _, field = range decl.Type.ParamList) {
+	for (var field of decl.Type.ParamList) {
 		if (field != null && field.Name != null) {
 			h.declare(field.Name.Value, geckoTypeString(field.Type))
 		}
 	}
-	for (var _, field = range decl.Type.ResultList) {
+	for (var field of decl.Type.ResultList) {
 		if (field != null && field.Name != null) {
 			h.declare(field.Name.Value, geckoTypeString(field.Type))
 		}
@@ -15290,7 +15344,7 @@ func (h: *GeckoInherit) transformVarDecl(decl: *VarDecl, declare: bool) {
 	}
 	if (decl.Values != null) {
 		if (var list, ok = decl.Values.(*ListExpr); ok) {
-			for (var i, elem = range list.ElemList) {
+			for (var i, elem of list.ElemList) {
 				list.ElemList[i], _ = h.transformExpr(elem, expected)
 			}
 		} else if (len(decl.NameList) > 1) {
@@ -15309,14 +15363,14 @@ func (h: *GeckoInherit) transformBlock(block: *BlockStmt) {
 		return
 	}
 	h.pushScope()
-	for (var i, stmt = range block.List) {
+	for (var i, stmt of block.List) {
 		block.List[i] = h.transformStmt(stmt)
 	}
 	h.popScope()
 }
 
 func (h: *GeckoInherit) transformStmtList(list: []Stmt) {
-	for (var i, stmt = range list) {
+	for (var i, stmt of list) {
 		list[i] = h.transformStmt(stmt)
 	}
 }
@@ -15344,7 +15398,7 @@ func (h: *GeckoInherit) transformStmt(stmt: Stmt): Stmt {
 			stmt.X, _ = h.transformExpr(stmt.X, "")
 		} else if (_geckoIs10_2) {
 			var stmt = _geckoAssert10_2
-			for (var _, decl = range stmt.DeclList) {
+			for (var decl of stmt.DeclList) {
 				{
 					var _geckoAssert11_0, _geckoIs11_0 = decl.(*VarDecl)
 					var _geckoAssert11_1, _geckoIs11_1 = decl.(*ConstDecl)
@@ -15416,11 +15470,11 @@ func (h: *GeckoInherit) transformStmt(stmt: Stmt): Stmt {
 					stmt.Tag, tagType = h.transformExpr(stmt.Tag, "")
 				}
 			}
-			for (var _, clause = range stmt.Body) {
+			for (var clause of stmt.Body) {
 				h.pushScope()
 				if (clause.Cases != null) {
 					if (var list, ok = clause.Cases.(*ListExpr); ok) {
-						for (var i, elem = range list.ElemList) {
+						for (var i, elem of list.ElemList) {
 							list.ElemList[i], _ = h.transformExpr(elem, tagType)
 						}
 					} else {
@@ -15433,7 +15487,7 @@ func (h: *GeckoInherit) transformStmt(stmt: Stmt): Stmt {
 			h.popScope()
 		} else if (_geckoIs10_9) {
 			var stmt = _geckoAssert10_9
-			for (var _, clause = range stmt.Body) {
+			for (var clause of stmt.Body) {
 				h.pushScope()
 				if (clause.Comm != null) {
 					clause.Comm = h.transformStmt(clause.Comm).(SimpleStmt)
@@ -15479,7 +15533,7 @@ func (h: *GeckoInherit) transformRangeLhs(stmt: *RangeClause) {
 		}
 	}
 	if (var list, ok = stmt.Lhs.(*ListExpr); ok) {
-		for (var i, elemExpr = range list.ElemList) {
+		for (var i, elemExpr of list.ElemList) {
 			if (i == 0) {
 				declare(elemExpr, "int")
 			} else {
@@ -15500,7 +15554,7 @@ func (h: *GeckoInherit) transformReturn(stmt: *ReturnStmt) {
 	}
 	var expected = h.results[len(h.results)-1]
 	if (var list, ok = stmt.Results.(*ListExpr); ok) {
-		for (var i, elem = range list.ElemList) {
+		for (var i, elem of list.ElemList) {
 			var want = ""
 			if (i < len(expected)) {
 				want = expected[i]
@@ -15526,7 +15580,7 @@ func (h: *GeckoInherit) transformAssign(stmt: *AssignStmt) {
 	if (stmt.Op == Def) {
 		var types: []string
 		if (var list, ok = stmt.Rhs.(*ListExpr); ok) {
-			for (var i, elem = range list.ElemList) {
+			for (var i, elem of list.ElemList) {
 				var typ: string
 				list.ElemList[i], typ = h.transformExpr(elem, "")
 				types = append(types, typ)
@@ -15544,7 +15598,7 @@ func (h: *GeckoInherit) transformAssign(stmt: *AssignStmt) {
 			types = []string{typ}
 		}
 		var names = UnpackListExpr(stmt.Lhs)
-		for (var i, nameExpr = range names) {
+		for (var i, nameExpr of names) {
 			if (var name, ok = nameExpr.(*Name); ok && i < len(types)) {
 				h.declare(name.Value, types[i])
 			}
@@ -15560,10 +15614,10 @@ func (h: *GeckoInherit) transformAssign(stmt: *AssignStmt) {
 	}
 	var lhsList = UnpackListExpr(stmt.Lhs)
 	var lhsTypes = make([]string, len(lhsList))
-	for (var i, lhs = range lhsList) {
+	for (var i, lhs of lhsList) {
 		lhsTypes[i] = h.exprType(lhs)
 	}
-	for (var i, lhs = range lhsList) {
+	for (var i, lhs of lhsList) {
 		h.lhsDepth++
 		var transformed, _ = h.transformExpr(lhs, "")
 		h.lhsDepth--
@@ -15574,7 +15628,7 @@ func (h: *GeckoInherit) transformAssign(stmt: *AssignStmt) {
 		}
 	}
 	if (var list, ok = stmt.Rhs.(*ListExpr); ok) {
-		for (var i, elem = range list.ElemList) {
+		for (var i, elem of list.ElemList) {
 			var want = ""
 			if (i < len(lhsTypes)) {
 				want = lhsTypes[i]
@@ -15664,7 +15718,7 @@ func (h: *GeckoInherit) transformExprInner(x: Expr, expected: string): (Expr, st
 			var x = _geckoAssert12_6
 			x.X, _ = h.transformExpr(x.X, "")
 			if (var list, ok = x.Index.(*ListExpr); ok) {
-				for (var i, elem = range list.ElemList) {
+				for (var i, elem of list.ElemList) {
 					list.ElemList[i], _ = h.transformExpr(elem, "")
 				}
 			} else if (x.Index != null) {
@@ -15704,7 +15758,7 @@ func (h: *GeckoInherit) transformExprInner(x: Expr, expected: string): (Expr, st
 			return h.transformOperation(x)
 		} else if (_geckoIs12_14) {
 			var x = _geckoAssert12_14
-			for (var i, elem = range x.ElemList) {
+			for (var i, elem of x.ElemList) {
 				x.ElemList[i], _ = h.transformExpr(elem, "")
 			}
 			return x, ""
@@ -15720,12 +15774,12 @@ func (h: *GeckoInherit) transformFuncLit(lit: *FuncLit) {
 	}
 	h.pushScope()
 	defer h.popScope()
-	for (var _, field = range lit.Type.ParamList) {
+	for (var field of lit.Type.ParamList) {
 		if (field != null && field.Name != null) {
 			h.declare(field.Name.Value, geckoTypeString(field.Type))
 		}
 	}
-	for (var _, field = range lit.Type.ResultList) {
+	for (var field of lit.Type.ResultList) {
 		if (field != null && field.Name != null) {
 			h.declare(field.Name.Value, geckoTypeString(field.Type))
 		}
@@ -15784,7 +15838,7 @@ func (h: *GeckoInherit) transformOperation(x: *Operation): (Expr, string) {
 // transformArgs rewrites call arguments against parameter type
 // spellings; a trailing ...T parameter accepts T per extra argument.
 func (h: *GeckoInherit) transformArgs(call: *CallExpr, params: []string) {
-	for (var i, arg = range call.ArgList) {
+	for (var i, arg of call.ArgList) {
 		var want = ""
 		if (len(params) > 0) {
 			switch () {
@@ -16159,7 +16213,7 @@ func (h: *GeckoInherit) transformComposite(lit: *CompositeLit, expected: string)
 		fields = h.structField[strings.TrimPrefix(typ, "*")]
 		if (fields == null) {
 			if (var info = h.classBySpelling(strings.TrimPrefix(typ, "*")); info != null) {
-				for (var _, field = range h.visibleFields(info)) {
+				for (var field of h.visibleFields(info)) {
 					fields = append(fields, field.info)
 				}
 			}
@@ -16168,12 +16222,12 @@ func (h: *GeckoInherit) transformComposite(lit: *CompositeLit, expected: string)
 	}
 
 	var entryTypes: []string
-	for (var i, elem = range lit.ElemList) {
+	for (var i, elem of lit.ElemList) {
 		if (var kv, ok = elem.(*KeyValueExpr); ok) {
 			var want = valueType
 			if (fields != null) {
 				if (var key, ok = kv.Key.(*Name); ok) {
-					for (var _, field = range fields) {
+					for (var field of fields) {
 						if (field.source == key.Value || field.name == key.Value) {
 							want = field.typ
 							kv.Key = NewName(key.Pos(), field.name)
@@ -16206,7 +16260,7 @@ func (h: *GeckoInherit) transformComposite(lit: *CompositeLit, expected: string)
 		}
 		h.setInferredElemType(lit, joined)
 		if (joined != "any") {
-			for (var i, elem = range lit.ElemList) {
+			for (var i, elem of lit.ElemList) {
 				if (var kv, ok = elem.(*KeyValueExpr); ok) {
 					kv.Value, _ = h.transformExpr(kv.Value, joined)
 				} else {
@@ -16226,7 +16280,7 @@ func (h: *GeckoInherit) transformComposite(lit: *CompositeLit, expected: string)
 // base pointer type, ignoring null entries.
 func (h: *GeckoInherit) joinEntryTypes(types: []string): string {
 	var joined = ""
-	for (var _, typ = range types) {
+	for (var typ of types) {
 		if (typ == "" || typ == "null") {
 			continue
 		}
@@ -16274,8 +16328,8 @@ func (h: *GeckoInherit) setInferredElemType(lit: *CompositeLit, joined: string) 
 func (h: *GeckoInherit) visibleFields(info: *GeckoClassInfo): []GeckoVisibleField {
 	var out: []GeckoVisibleField
 	var seen = make(map[string]bool)
-	for (var _, cur = range h.chain(info)) {
-		for (var _, field = range h.structField[cur.id]) {
+	for (var cur of h.chain(info)) {
+		for (var field of h.structField[cur.id]) {
 			if (field.name == cur.parentEmbed && cur.parent != "") {
 				continue
 			}
@@ -16374,7 +16428,7 @@ func (h: *GeckoInherit) exportedUpcastName(sub: *GeckoClassInfo, ancestor: *Geck
 		path = h.ownPath
 	}
 	var b: strings.Builder
-	for (var _, r = range path) {
+	for (var r of path) {
 		if (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
 			b.WriteRune(r)
 		} else {
@@ -16416,7 +16470,7 @@ func (h: *GeckoInherit) embedPath(info: *GeckoClassInfo, ancestor: *GeckoClassIn
 
 func (h: *GeckoInherit) subobject(pos: Pos, self: Expr, info: *GeckoClassInfo, ancestor: *GeckoClassInfo): Expr {
 	var out = self
-	for (var _, embed = range h.embedPath(info, ancestor)) {
+	for (var embed of h.embedPath(info, ancestor)) {
 		out = geckoSelectNode(pos, out, embed)
 	}
 	return out
@@ -16482,7 +16536,7 @@ func (h: *GeckoInherit) methodBindTarget(pos: Pos, defining: *GeckoClassInfo, so
 // nearestOpen is info itself when open, else its nearest open
 // ancestor: the class whose bind helper binds info's slots.
 func (h: *GeckoInherit) nearestOpen(info: *GeckoClassInfo): *GeckoClassInfo {
-	for (var _, cur = range h.chain(info)) {
+	for (var cur of h.chain(info)) {
 		if (cur.open) {
 			return cur
 		}
@@ -16515,7 +16569,7 @@ func (h: *GeckoInherit) bindCall(pos: Pos, info: *GeckoClassInfo, self: Expr): E
 			args[0] = up
 		}
 	}
-	for (var _, method = range virtual) {
+	for (var method of virtual) {
 		args = append(args, h.overrideClosure(pos, info, method))
 	}
 	var target: Expr
@@ -16552,7 +16606,7 @@ func (h: *GeckoInherit) overrideClosure(pos: Pos, info: *GeckoClassInfo, method:
 	inner.expr.node.pos = pos
 	inner.ParamList = params
 	if (method.decl.Type != null) {
-		for (var _, field = range method.decl.Type.ResultList) {
+		for (var field of method.decl.Type.ResultList) {
 			inner.ResultList = append(inner.ResultList,
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
@@ -16622,13 +16676,13 @@ func (h: *GeckoInherit) bindConstructor(info: *GeckoClassInfo) {
 		return exprStmt(pos, call)
 	}
 	var hasSuper = false
-	for (var _, stmt = range ctor.Body.List) {
+	for (var stmt of ctor.Body.List) {
 		if (h.isSuperAssign(info, stmt)) {
 			hasSuper = true
 		}
 	}
 	var out: []Stmt
-	for (var i, stmt = range ctor.Body.List) {
+	for (var i, stmt of ctor.Body.List) {
 		out = append(out, stmt)
 		if (i == 0) {
 			if (!hasSuper) {
@@ -16663,13 +16717,13 @@ func (h: *GeckoInherit) bindConstructor(info: *GeckoClassInfo) {
  */
 func (h: *GeckoInherit) generatedDecls(): []Decl {
 	var decls: []Decl
-	for (var _, info = range h.order) {
+	for (var info of h.order) {
 		if (info.synthetic) {
 			continue
 		}
 		if (info.open) {
 			h.addSlots(info)
-			for (var _, method = range info.methods) {
+			for (var method of info.methods) {
 				if (method.Name == null) {
 					continue
 				}
@@ -16680,7 +16734,7 @@ func (h: *GeckoInherit) generatedDecls(): []Decl {
 			if (len(h.virtualMethods(info)) > 0) {
 				decls = append(decls, h.bindDecl(info))
 			}
-			for (var _, method = range h.virtualMethods(info)) {
+			for (var method of h.virtualMethods(info)) {
 				if (h.superHelperWanted(info, method)) {
 					decls = append(decls, h.superDecl(info, method))
 					decls = append(decls, h.bindSuperDecl(info, method))
@@ -16688,7 +16742,7 @@ func (h: *GeckoInherit) generatedDecls(): []Decl {
 			}
 		}
 		if (info.hierarchy) {
-			for (var _, ancestor = range h.chain(info)[1:]) {
+			for (var ancestor of h.chain(info)[1:]) {
 				if (ancestor.qualifier != "" && !ancestor.exported) {
 					// An unexported ancestor of another package
 					// cannot be named here; conversions to it are
@@ -16728,7 +16782,7 @@ func (h: *GeckoInherit) addSlots(info: *GeckoClassInfo) {
 	if (!ok) {
 		return
 	}
-	for (var _, method = range info.methods) {
+	for (var method of info.methods) {
 		var source = methodSource(info, method)
 		var ft = cloneFuncType(method.Type)
 		// Slot signature is the defining signature.
@@ -16748,7 +16802,7 @@ func (h: *GeckoInherit) wrapperDecl(info: *GeckoClassInfo, method: *FuncDecl): D
 	ft.expr.node.pos = pos
 	ft.ParamList = params
 	if (method.Type != null) {
-		for (var _, field = range method.Type.ResultList) {
+		for (var field of method.Type.ResultList) {
 			ft.ResultList = append(ft.ResultList,
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
@@ -16817,7 +16871,7 @@ func (h: *GeckoInherit) bindFuncDecl(pos: Pos, name: string, info: *GeckoClassIn
 	inner.expr.node.pos = pos
 	inner.ParamList = params
 	if (decl != null && decl.Type != null) {
-		for (var _, field = range decl.Type.ResultList) {
+		for (var field of decl.Type.ResultList) {
 			inner.ResultList = append(inner.ResultList,
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
@@ -16851,7 +16905,7 @@ func (h: *GeckoInherit) superDecl(info: *GeckoClassInfo, method: GeckoVisibleMet
 	ft.expr.node.pos = pos
 	ft.ParamList = append([]*Field{geckoFieldNode(pos, "_geckoSelf", "*"+info.typeName)}, params...)
 	if (method.decl.Type != null) {
-		for (var _, field = range method.decl.Type.ResultList) {
+		for (var field of method.decl.Type.ResultList) {
 			ft.ResultList = append(ft.ResultList,
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
@@ -16867,7 +16921,7 @@ func (h: *GeckoInherit) superDecl(info: *GeckoClassInfo, method: GeckoVisibleMet
 		// is the package-boundary class whose super helper runs
 		// the implementation.
 		var seg = info
-		for () {
+		for (true) {
 			var parent = h.classes[seg.parent]
 			if (parent == null || !h.samePackage(info, parent)) {
 				break
@@ -16921,14 +16975,14 @@ func (h: *GeckoInherit) bindDecl(info: *GeckoClassInfo): Decl {
 	var ft = new(FuncType)
 	ft.expr.node.pos = pos
 	ft.ParamList = append(ft.ParamList, geckoFieldNode(pos, "_geckoSelf", "*"+info.typeName))
-	for (var i, method = range virtual) {
+	for (var i, method of virtual) {
 		var closureType = cloneFuncType(method.decl.Type)
 		// Parameter names of the visible signature are not part
 		// of the closure type the caller passes.
-		for (var _, field = range closureType.ParamList) {
+		for (var field of closureType.ParamList) {
 			field.Name = null
 		}
-		for (var _, field = range closureType.ResultList) {
+		for (var field of closureType.ResultList) {
 			field.Name = null
 		}
 		ft.ParamList = append(ft.ParamList,
@@ -16938,7 +16992,7 @@ func (h: *GeckoInherit) bindDecl(info: *GeckoClassInfo): Decl {
 	// Delegation to the parent package, when the chain crosses.
 	var parent = h.classes[info.parent]
 	var delegate = parent != null && len(h.virtualMethods(parent)) > 0
-	for (var i, method = range virtual) {
+	for (var i, method of virtual) {
 		var param = "_geckoM" + strconv.Itoa(i)
 		if (method.defining == info) {
 			var slot = geckoSelectNode(pos,
@@ -16981,7 +17035,7 @@ func (h: *GeckoInherit) bindDecl(info: *GeckoClassInfo): Decl {
 		if (var up = h.upcastCall(pos, info, parent, NewName(pos, "_geckoSelf")); up != null) {
 			args[0] = up
 		}
-		for (var _, parentMethod = range h.virtualMethods(parent)) {
+		for (var parentMethod of h.virtualMethods(parent)) {
 			args = append(args, h.delegatedClosure(pos, info, virtual, parentMethod, &body))
 		}
 		var target: Expr
@@ -17032,7 +17086,7 @@ func (h: *GeckoInherit) adaptClosure(pos: Pos, method: GeckoVisibleMethod, closu
 	var inner = new(FuncType)
 	inner.expr.node.pos = pos
 	inner.ParamList = params
-	for (var _, field = range target.Type.ResultList) {
+	for (var field of target.Type.ResultList) {
 		inner.ResultList = append(inner.ResultList,
 			geckoFieldExpr(pos, "", cloneType(field.Type)))
 	}
@@ -17057,7 +17111,7 @@ func (h: *GeckoInherit) implClosure(pos: Pos, info: *GeckoClassInfo, method: Gec
 	inner.expr.node.pos = pos
 	inner.ParamList = params
 	if (target.Type != null) {
-		for (var _, field = range target.Type.ResultList) {
+		for (var field of target.Type.ResultList) {
 			inner.ResultList = append(inner.ResultList,
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
@@ -17102,7 +17156,7 @@ func (h: *GeckoInherit) implClosure(pos: Pos, info: *GeckoClassInfo, method: Gec
 func (h: *GeckoInherit) delegatedClosure(pos: Pos, info: *GeckoClassInfo, virtual: []GeckoVisibleMethod, parentMethod: GeckoVisibleMethod, body: *[]Stmt): Expr {
 	var index = -1
 	var method: GeckoVisibleMethod
-	for (var i, candidate = range virtual) {
+	for (var i, candidate of virtual) {
 		if (candidate.source == parentMethod.source) {
 			index = i
 			method = candidate
@@ -17122,10 +17176,10 @@ func (h: *GeckoInherit) delegatedClosure(pos: Pos, info: *GeckoClassInfo, virtua
 	// closure type and fill it before the delegation call.
 	var varName = "_geckoF" + strconv.Itoa(index)
 	var closureType = cloneFuncType(parentMethod.decl.Type)
-	for (var _, field = range closureType.ParamList) {
+	for (var field of closureType.ParamList) {
 		field.Name = null
 	}
-	for (var _, field = range closureType.ResultList) {
+	for (var field of closureType.ResultList) {
 		field.Name = null
 	}
 	var decl = &VarDecl{
@@ -17724,7 +17778,7 @@ func (p: *Parser) typeList(strict: bool): (x: Expr, comma: bool) {
 export Unparen
 
 func Unparen(x: Expr): Expr {
-	for () {
+	for (true) {
 		var p, ok = x.(*ParenExpr)
 		if (!ok) {
 			break

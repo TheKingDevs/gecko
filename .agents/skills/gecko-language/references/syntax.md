@@ -167,7 +167,7 @@ for (value of xs) {
 for (index in xs) {
 	println(index, xs[index])
 }
-for (index, value = range xs) {
+for (index, value of xs) {
 	println(index, value)
 }
 for (n of range(3)) {
@@ -175,16 +175,17 @@ for (n of range(3)) {
 }
 println(range(5), range(2, 5), range(5, 0, -2))
 
-for () {          // infinite loop
+for (true) {      // infinite loop
 	break
 }
 ```
 
 - `in` binds the key/index, `of` binds the value (slice index/element,
-  map key/value, string byte-offset/rune). Binding both is the range
-  clause: `for (i, v = range xs)`, never `for i, v := range xs`.
-  `in`/`of` over a channel or an integer is an error; the target must
-  be a name, not a literal (`for (0 in range(100))` is rejected).
+  map key/value, string byte-offset/rune). Binding both is the pair
+  form: `for (i, v of xs)`, never `for i, v := range xs` or
+  `for (i, v = range xs)`. `in`/`of` over a channel or an integer is
+  an error (a channel receives with `for (v = range ch)`); the target
+  must be a name, not a literal (`for (0 in range(100))` is rejected).
 - `range(stop)`, `range(start, stop)` and `range(start, stop, step)`
   build a `[]int`; a zero step panics.
 - A bare name in the header reuses an existing variable (visible
@@ -192,8 +193,8 @@ for () {          // infinite loop
   always creates a loop-scoped variable, shadowing an outer one:
   `for (var i = 0; i < 10; i++)`, `for (var user of users)`.
 - `const` in a header is an error: the loop reassigns its variable.
-- Omitting a range variable is written with `_`: `for (_, v = range xs)`
-  or `for (_ of xs)`.
+- Omitting a half is written with `_` or by choosing the single form:
+  `for (v of xs)`, `for (k in xs)`, `for (_ of xs)`.
 - `continue` and `break` work as expected.
 
 ### `while`
@@ -296,7 +297,7 @@ func classify(n: int): (label: string, ok: boolean) {
 func join(parts: ...string): string {
 	var out = ""
 	var part = ""
-	for (_, part = range parts) {
+	for (part of parts) {
 		out += part
 	}
 	return out
@@ -526,7 +527,7 @@ func first[T: any](xs: []T): T {
 func Map[T: interface{ ~int | ~string }](xs: []T): []T {
 	var out = make([]T, 0, len(xs))
 	var x: T
-	for (_, x = range xs) {
+	for (x of xs) {
 		out = append(out, x)
 	}
 	return out
@@ -560,7 +561,7 @@ for (name = range ages) {
 
 `make`, `append`, `copy`, `delete`, `len`, `cap`, indexing, and composite
 literals follow the familiar Go-like forms. Gecko still requires Gecko control
-syntax around them. `for (cond)` is a condition-only loop and `for ()` is
+syntax around them. `for (cond)` is a condition-only loop and `for (true)` is
 infinite; `break`, `continue`, bare blocks, and comments are statements too.
 
 Composite forms verified end to end include slices (`[]T{...}`), arrays
