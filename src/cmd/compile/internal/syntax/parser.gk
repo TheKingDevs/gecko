@@ -50,35 +50,36 @@ interface Parser {
 	pragma: Pragma   // pragmas
 	goVersion: string   // Go version from //go:build line
 
-	gecko: boolean // source file uses the Gecko grammar
+	gecko: bool // source file uses the Gecko grammar
 	geckoNamedImports: map[string]string // named import local name -> backing selector
-	geckoFuncResult: boolean // parsing a function result list
-	geckoUseRuntime: boolean // Gecko null-safety helpers are needed
-	geckoUseFmt: boolean // Gecko templates/print calls need fmt
+	geckoFuncResult: bool // parsing a function result list
+	geckoUseRuntime: bool // Gecko null-safety helpers are needed
+	geckoUseFmt: bool // Gecko templates/print calls need fmt
+	geckoUseInput: bool // native input calls need the stdin helpers
 	geckoTryStack: []*GeckoTryFrame // enclosing functions, for try control flow
 	geckoTryCounter: int // unique names for try lowering
-	geckoTerminatingTry: map[*BlockStmt]boolean
-	geckoGeneratedReturns: map[*ReturnStmt]boolean // try action returns, already assigned
-	geckoExports: map[string]boolean // names named by export statements in this file
+	geckoTerminatingTry: map[*BlockStmt]bool
+	geckoGeneratedReturns: map[*ReturnStmt]bool // try action returns, already assigned
+	geckoExports: map[string]bool // names named by export statements in this file
 	geckoClasses: map[string]string // source class -> lowered type name
 	geckoEnums: map[string]*GeckoEnumInfo // source enum -> enum info
 	geckoNoArrowResult: int // ':' after ')' belongs to the context, not an arrow result
-	geckoConstDecls: map[Decl]boolean // const declarations, lowered or not, for immutability checks
+	geckoConstDecls: map[Decl]bool // const declarations, lowered or not, for immutability checks
 	geckoExpected: Expr // expected type for shorthand literals
 	geckoClassInfo: map[string]*GeckoClassInfo // classes of this file, by source and lowered name
 	geckoMethodResults: map[string]string // class method -> inferred result type
 	geckoNameMap: map[string]string // source identifier -> lowered identifier
-	geckoPackageGlobals: map[string]boolean // top-level names declared in other files of the package
+	geckoPackageGlobals: map[string]bool // top-level names declared in other files of the package
 	geckoGraph: *GeckoPackageGraph // package contract from the driver, or null
 	geckoGraphs: map[string]*GeckoPackageGraph // every package contract in the build, by import path
 	geckoImportPaths: map[string]string // local package binding -> canonical import path
 	geckoNamedImportPaths: map[string]string // named import -> canonical import path
 	geckoNamedImportOrig: map[string]string // renamed named import local -> original name
-	geckoExportedFields: map[string]boolean // fields exposed by exported declarations
+	geckoExportedFields: map[string]bool // fields exposed by exported declarations
 	geckoReceiver: string // current class method receiver
 	geckoParent: string // current class parent type
-	geckoInCtor: boolean // parsing a constructor body
-	top: boolean   // in top of file (before package clause)
+	geckoInCtor: bool // parsing a constructor body
+	top: bool   // in top of file (before package clause)
 	fnest: int    // function nesting level (for error handling)
 	xnest: int    // expression nesting level (for complit ambiguity resolution)
 	indent: []byte // tracing support
@@ -150,6 +151,7 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.geckoFuncResult = false
 	p.geckoUseRuntime = false
 	p.geckoUseFmt = false
+	p.geckoUseInput = false
 	p.geckoTryStack = null
 	p.geckoTryCounter = 0
 	p.geckoTerminatingTry = null
@@ -273,7 +275,7 @@ func commentText(s: string): string {
 	return s[2:i] // lop off //, and \r at end, if any
 }
 
-func trailingDigits(text: string): (out: uint, out2: uint, ok: boolean) {
+func trailingDigits(text: string): (out: uint, out2: uint, ok: bool) {
 	var i = strings.LastIndexByte(text, ':') // look from right (Windows filenames may contain ':')
 	if (i < 0) {
 		return 0, 0, false // no ':'
@@ -283,7 +285,7 @@ func trailingDigits(text: string): (out: uint, out2: uint, ok: boolean) {
 	return uint(i + 1), uint(n), err == null
 }
 
-func (p: *Parser) got(tok: token): boolean {
+func (p: *Parser) got(tok: token): bool {
 	if (p.scanner.tok == tok) {
 		p.next()
 		return true
@@ -300,7 +302,7 @@ func (p: *Parser) want(tok: token) {
 
 // gotAssign is like got(_Assign) but it also accepts ":="
 // (and reports an error) for better parser error recovery.
-func (p: *Parser) gotAssign(): boolean {
+func (p: *Parser) gotAssign(): bool {
 	switch (p.scanner.tok) {
 	case _Define: {
 		p.syntaxError("expected =")
@@ -661,7 +663,7 @@ func (p: *Parser) fileOrNil(): *File {
 	return f
 }
 
-func isEmptyFuncDecl(dcl: Decl): boolean {
+func isEmptyFuncDecl(dcl: Decl): bool {
 	var f, ok = dcl.(*FuncDecl)
 	return ok && f.Body == null
 }
@@ -680,7 +682,7 @@ func isEmptyFuncDecl(dcl: Decl): boolean {
  *
  * list = [ f { sep f } [sep] ] close .
  */
-func (p: *Parser) list(context: string, sep: token, close: token, f: func(): boolean): Pos {
+func (p: *Parser) list(context: string, sep: token, close: token, f: func(): bool): Pos {
 	if (debug && (sep != _Comma && sep != _Semi || close != _Rparen && close != _Rbrace && close != _Rbrack)) {
 		panic("invalid sep or close argument for list")
 	}
@@ -708,7 +710,7 @@ func (p: *Parser) appendGroup(list: []Decl, f: func(_: *Group): Decl): []Decl {
 		var g = new(Group)
 		p.clearPragma()
 		p.next() // must consume "(" after calling clearPragma!
-		p.list("grouped declaration", _Semi, _Rparen, func(): boolean {
+		p.list("grouped declaration", _Semi, _Rparen, func(): bool {
 			{
 			var x = f(g)
 			if (x != null) {
@@ -1051,7 +1053,7 @@ func (p: *Parser) geckoMarkExport(name: *Name) {
 		p.geckoNameMap = make(map[string]string)
 	}
 	if (p.geckoExports == null) {
-		p.geckoExports = make(map[string]boolean)
+		p.geckoExports = make(map[string]bool)
 	}
 	p.geckoExports[name.Value] = true
 	p.geckoNameMap[name.Value] = name.Value
@@ -1156,8 +1158,14 @@ func (p: *Parser) geckoExportDecl(list: []Decl): []Decl {
 				p.advance(_Semi, _Rbrace)
 				continue
 			}
-			p.geckoMarkExport(p.name())
+			var exportedName = p.name()
+			p.geckoMarkExport(exportedName)
 			count++
+			if (p.scanner.tok == _Name && p.scanner.lit == "as") {
+				p.syntaxErrorAt(p.pos(), "export rename is not supported: 'export { "+exportedName.Value+" }' exports "+exportedName.Value+" under its own name; rename the declaration, or let importers write 'import { "+exportedName.Value+" as other }'")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
 			if (p.scanner.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma)) {
 				p.syntaxError("expected , or newline in export list")
 				p.advance(_Semi, _Rbrace)
@@ -1167,10 +1175,18 @@ func (p: *Parser) geckoExportDecl(list: []Decl): []Decl {
 			p.syntaxError("export list cannot be empty")
 		}
 		p.want(_Rbrace)
+		if (p.scanner.tok == _Name && p.scanner.lit == "from") {
+			p.syntaxErrorAt(p.pos(), "re-export is not supported: import the name first, then export it with 'export { name }'")
+			p.advance(_Semi, _Rbrace)
+		}
 		return list
 	}
 	if (p.scanner.tok == _Name) {
 		p.geckoMarkExport(p.name())
+		if (p.scanner.tok == _Name && (p.scanner.lit == "as" || p.scanner.lit == "from")) {
+			p.syntaxErrorAt(p.pos(), "export rename and re-export are not supported: 'export { name }' exports a name under its own name")
+			p.advance(_Semi, _Rbrace)
+		}
 		return list
 	}
 	p.syntaxError("export requires a name, a braced list, or a declaration: use 'export { x, y }', 'export x' or 'export func name() { ... }'")
@@ -1351,7 +1367,7 @@ func (p: *Parser) typeDecl(group: *Group): Decl {
  *	P*E|F|G     T        P       *E|F|G
  *	P*E|F|G     F        nil     P*E|F|G
  */
-func extractName(x: Expr, force: boolean): (out: *Name, out2: Expr) {
+func extractName(x: Expr, force: bool): (out: *Name, out2: Expr) {
 	/**
 	 * Migration note: the type switch over x is spelled with
 	 * assertions hoisted above a boolean switch, in the same
@@ -1427,7 +1443,7 @@ func extractName(x: Expr, force: boolean): (out: *Name, out2: Expr) {
 
 // isTypeElem reports whether x is a (possibly parenthesized) type element expression.
 // The result is false if x could be a type element OR an ordinary (value) expression.
-func isTypeElem(x: Expr): boolean {
+func isTypeElem(x: Expr): bool {
 	/**
 	 * Migration note: the type switch over x is spelled with
 	 * assertions hoisted above a boolean switch, in the same
@@ -1757,7 +1773,7 @@ func (p: *Parser) callStmt(): *CallStmt {
  * BasicLit    = int_lit | float_lit | imaginary_lit | rune_lit | string_lit .
  * OperandName = identifier | QualifiedIdent .
  */
-func (p: *Parser) operand(keep_parens: boolean): Expr {
+func (p: *Parser) operand(keep_parens: bool): Expr {
 	if (trace) {
 		defer p.trace("operand " + p.scanner.tok.String())()
 	}
@@ -2151,7 +2167,7 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
  *	TypeAssertion  = "." "(" Type ")" .
  *	Arguments      = "(" [ ( ExpressionList | Type [ "," ExpressionList ] ) [ "..." ] [ "," ] ] ")" .
  */
-func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
+func (p: *Parser) pexpr(x: Expr, keep_parens: bool): Expr {
 	if (trace) {
 		defer p.trace("pexpr")()
 	}
@@ -2254,7 +2270,11 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 				p.want(_Rparen)
 			}
 			default {
-				p.syntaxError("expected name or (")
+				if (p.gecko && (p.scanner.tok == _Map || p.scanner.tok == _Type)) {
+					p.syntaxError(p.scanner.lit + " is a keyword and cannot be a field or method name: rename the member, as in '" + p.scanner.lit + "Value'")
+				} else {
+					p.syntaxError("expected name or (")
+				}
 				p.advance(_Semi, _Rparen)
 			}
 			}
@@ -2263,7 +2283,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 			p.next()
 			var i: Expr
 			if (p.scanner.tok != _Colon) {
-				var comma: boolean
+				var comma: bool
 				if (p.scanner.tok == _Rbrack) {
 					// invalid empty instance, slice or index expression; accept but complain
 					p.syntaxError("expected operand")
@@ -2391,7 +2411,7 @@ func (p: *Parser) pexpr(x: Expr, keep_parens: boolean): Expr {
 }
 
 // isValue reports whether x syntactically must be a value (and not a type) expression.
-func isValue(x: Expr): boolean {
+func isValue(x: Expr): bool {
 	/**
 	 * Migration note: the type switch over x is spelled with
 	 * assertions hoisted above a boolean switch, in the same
@@ -2437,7 +2457,7 @@ func (p: *Parser) literalVal(): *CompositeLit {
 	x.expr.node.pos = p.pos()
 	p.xnest++
 	p.want(_Lbrace)
-	x.Rbrace = p.list("composite literal", _Comma, _Rbrace, func(): boolean {
+	x.Rbrace = p.list("composite literal", _Comma, _Rbrace, func(): bool {
 		// value
 		var e: Expr
 		if (p.gecko && p.scanner.tok == _Lbrace) {
@@ -2713,7 +2733,7 @@ func (p: *Parser) structType(): *StructType {
 	typ.expr.node.pos = p.pos()
 	p.want(_Struct)
 	p.want(_Lbrace)
-	p.list("struct type", _Semi, _Rbrace, func(): boolean {
+	p.list("struct type", _Semi, _Rbrace, func(): bool {
 		p.fieldDecl(typ)
 		return false
 	})
@@ -2729,7 +2749,7 @@ func (p: *Parser) interfaceType(): *InterfaceType {
 	typ.expr.node.pos = p.pos()
 	p.want(_Interface)
 	p.want(_Lbrace)
-	p.list("interface type", _Semi, _Rbrace, func(): boolean {
+	p.list("interface type", _Semi, _Rbrace, func(): bool {
 		var f: *Field
 		if (p.scanner.tok == _Name) {
 			f = p.methodDecl()
@@ -3089,6 +3109,24 @@ func (p: *Parser) embeddedTerm(): Expr {
 }
 
 // ParameterDecl = [ IdentifierList ] [ "..." ] Type .
+/**
+ * geckoBareTypeName reports whether a bare parameter-list name spells
+ * a type rather than a parameter: a builtin type or a capitalized
+ * class/shape name. Lowercase user types stay parameter names in
+ * common mode, where "func(user)" declares an untyped parameter.
+ */
+func geckoBareTypeName(name: string): bool {
+	switch (name) {
+	case "string", "number", "int", "int8", "int16", "int32", "int64",
+		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+		"bool", "byte", "rune", "float32", "float64", "error", "any",
+		"complex64", "complex128": {
+		return true
+	}
+	}
+	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
 func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 	if (trace) {
 		defer p.trace("paramDeclOrNil")()
@@ -3212,7 +3250,8 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
 		// [name] type "|"
 		f = p.embeddedElem(f)
 	}
-	if (p.gecko && !p.geckoFuncResult && f.Name != null && f.Type == null) {
+	if (p.gecko && !p.geckoFuncResult && f.Name != null && f.Type == null &&
+		!geckoBareTypeName(f.Name.Value)) {
 		/**
 		 * Gecko common mode allows untyped parameters and infers
 		 * their types from the whole file. The sentinel keeps the
@@ -3249,7 +3288,7 @@ func (p: *Parser) paramDeclOrNil(name: *Name, follow: token): *Field {
  * If typ != nil, name must be != nil, and (name, typ) is the first field in the list.
  * In the result list, either all fields have a name, or no field has a name.
  */
-func (p: *Parser) paramList(name: *Name, typ: Expr, close: token, requireNames: boolean, dddok: boolean): (list: []*Field) {
+func (p: *Parser) paramList(name: *Name, typ: Expr, close: token, requireNames: bool, dddok: bool): (list: []*Field) {
 	if (trace) {
 		defer p.trace("paramList")()
 	}
@@ -3265,7 +3304,7 @@ func (p: *Parser) paramList(name: *Name, typ: Expr, close: token, requireNames: 
 	}
 	var named: int // number of parameters that have an explicit name and type
 	var typed: int // number of parameters that have an explicit type
-	var end = p.list("parameter list", _Comma, close, func(): boolean {
+	var end = p.list("parameter list", _Comma, close, func(): bool {
 		{
 		var par: *Field
 		if (typ != null) {
@@ -3692,7 +3731,7 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 	return stmt
 }
 
-func (p: *Parser) newRangeClause(lhs: Expr, def: boolean): *RangeClause {
+func (p: *Parser) newRangeClause(lhs: Expr, def: bool): *RangeClause {
 	var r = new(RangeClause)
 	r.simpleStmt.stmt.node.pos = p.pos()
 	p.next() // consume _Range
@@ -4199,7 +4238,7 @@ func geckoTernary(pos: Pos, cond: Expr, thenExpr: Expr, elseExpr: Expr): Expr {
 }
 
 func geckoRenameHelpers(root: Node, rewrites: map[string]string) {
-	Inspect(root, func(n: Node): boolean {
+	Inspect(root, func(n: Node): bool {
 		var name, ok = n.(*Name)
 		if (ok) {
 			var replacement, found = rewrites[name.Value]
@@ -4255,13 +4294,21 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	 * unified export data, which otherwise loses the synthetic
 	 * position base during inlining.
 	 */
-	const helpers = `package geckohelpers
-
-import _geckoBufio "bufio"
-import _geckoHelperFmt "fmt"
-import _geckoOS "os"
-import _geckoReflect "reflect"
-import _geckoStrings "strings"
+	/**
+	 * The stdin helpers import bufio/os, so they are only injected
+	 * into files that call input: a standard library file using
+	 * print must not gain imports its importcfg does not carry
+	 * (gecko/input itself is such a file).
+	 */
+	var helpers = "package geckohelpers\n\n" +
+		"import _geckoHelperFmt \"fmt\"\n" +
+		"import _geckoReflect \"reflect\"\n" +
+		"import _geckoStrings \"strings\"\n"
+	if (p.geckoUseInput) {
+		helpers += "import _geckoBufio \"bufio\"\n" +
+			"import _geckoOS \"os\"\n"
+	}
+	helpers += `
 
 //go:noinline
 func _geckoTernary(cond bool, thenValue any, elseValue any) any {
@@ -4296,6 +4343,9 @@ func _geckoUnwrap(v any) any {
 	return v
 }
 
+`
+	if (p.geckoUseInput) {
+		helpers += `
 var _geckoStdin = _geckoBufio.NewReader(_geckoOS.Stdin)
 
 //go:noinline
@@ -4307,6 +4357,9 @@ func _geckoInput(prompt ...any) string {
 	return _geckoStrings.TrimSpace(line)
 }
 
+`
+	}
+	helpers += `
 // _geckoSprint is print in a string context: it formats exactly like
 // print (null renders as "null") and writes nothing. A writer argument
 // is a value here, not a destination: the role was decided by context.
@@ -4605,7 +4658,7 @@ func geckoEnsureFmt(f: *File) {
 
 // geckoTemplateClose finds the closing } of an interpolation, ignoring
 // braces inside quoted strings and nested expressions.
-func geckoTemplateClose(s: string, start: int): (out: int, out2: boolean) {
+func geckoTemplateClose(s: string, start: int): (out: int, out2: bool) {
 	var depth = 0
 	var quote: byte = 0
 	{
@@ -4772,7 +4825,7 @@ func geckoValidateFormatSpec(spec: string, dynamic: int): string {
 	}
 	var i = 0
 	var stars = 0
-	var parseIndex = func(): boolean {
+	var parseIndex = func(): bool {
 		if (i >= len(spec) || spec[i] != '[') {
 			return true
 		}
@@ -4791,7 +4844,7 @@ func geckoValidateFormatSpec(spec: string, dynamic: int): string {
 	for (i < len(spec) && strings.ContainsRune("#0+- ", rune(spec[i]))) {
 		i++
 	}
-	var parseStarOrDigits = func(): boolean {
+	var parseStarOrDigits = func(): bool {
 		if (!parseIndex()) {
 			return false
 		}
@@ -4897,6 +4950,9 @@ func (p: *Parser) geckoTemplateExpr(src: string, pos: Pos): Expr {
 	}
 	if (q.geckoUseFmt) {
 		p.geckoUseFmt = true
+	}
+	if (q.geckoUseInput) {
+		p.geckoUseInput = true
 	}
 	if (firstErr != null) {
 		var e, ok = firstErr.(Error)
@@ -5278,8 +5334,8 @@ func (v: *GeckoPrintVisitor) declareFieldType(field: *Field) {
 	}
 }
 
-func geckoFuncScopes(parents: []Node): map[Node]boolean {
-	var scopes = make(map[Node]boolean)
+func geckoFuncScopes(parents: []Node): map[Node]bool {
+	var scopes = make(map[Node]bool)
 	{
 		var parent: Node
 		for (_, parent = range parents) {
@@ -5301,7 +5357,7 @@ func geckoFuncScopes(parents: []Node): map[Node]boolean {
  * is visible wherever it sits in the file, before or after the
  * function that uses it; a local one only after its declaration.
  */
-func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos): (string, boolean) {
+func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos): (string, bool) {
 	// Every enclosing function is a visible scope: a closure body can
 	// assign to the outer function's named results and locals.
 	var scopes = geckoFuncScopes(parents)
@@ -5348,7 +5404,7 @@ func (v: *GeckoPrintVisitor) lookupType(name: string, parents: []Node, pos: Pos)
 	return best, found
 }
 
-func (v: *GeckoPrintVisitor) declared(name: string, pos: Pos): boolean {
+func (v: *GeckoPrintVisitor) declared(name: string, pos: Pos): bool {
 	{
 		var decl: GeckoDeclType
 		for (_, decl = range v.decls) {
@@ -5369,7 +5425,7 @@ func (v: *GeckoPrintVisitor) declared(name: string, pos: Pos): boolean {
  * package-level error elsewhere still collides with the constructor,
  * exactly like defining print.
  */
-func (v: *GeckoPrintVisitor) shadowed(name: string, parents: []Node, pos: Pos): boolean {
+func (v: *GeckoPrintVisitor) shadowed(name: string, parents: []Node, pos: Pos): bool {
 	var scopes = geckoFuncScopes(parents)
 	{
 		var decl: GeckoDeclType
@@ -5670,13 +5726,13 @@ func geckoLowerFirst(s: string): string {
  */
 interface GeckoScope {
 	parent: *GeckoScope
-	names: map[string]boolean // name -> declared with const
+	names: map[string]bool // name -> declared with const
 }
 
 func (s: *GeckoScope) child(): *GeckoScope {
 	var scope = new(GeckoScope)
 	scope.parent = s
-	scope.names = make(map[string]boolean)
+	scope.names = make(map[string]bool)
 	return scope
 }
 
@@ -5695,13 +5751,13 @@ func (s: *GeckoScope) declareConst(name: string) {
 	}
 }
 
-func (s: *GeckoScope) visible(name: string): boolean {
+func (s: *GeckoScope) visible(name: string): bool {
 	var _, found = s.lookup(name)
 	return found
 }
 
 // lookup returns the nearest binding of name and whether it is const.
-func (s: *GeckoScope) lookup(name: string): (isConst: boolean, found: boolean) {
+func (s: *GeckoScope) lookup(name: string): (isConst: bool, found: bool) {
 	var scope = s
 	for (scope != null) {
 		var value, ok = scope.names[name]
@@ -5758,11 +5814,11 @@ func geckoTopDeclNames(decl: Decl): []string {
 	return null
 }
 
-func geckoParseExportedFields(raw: string): map[string]boolean {
+func geckoParseExportedFields(raw: string): map[string]bool {
 	if (raw == "") {
 		return null
 	}
-	var fields = make(map[string]boolean)
+	var fields = make(map[string]bool)
 	var name: string
 	for (_, name = range strings.Split(raw, ",")) {
 		name = strings.TrimSpace(name)
@@ -5778,7 +5834,7 @@ func geckoParseExportedFields(raw: string): map[string]boolean {
  * inside the bundled goroot, where user-package environment context
  * (package globals) must never apply.
  */
-func geckoInGoroot(filename: string): boolean {
+func geckoInGoroot(filename: string): bool {
 	var slash = strings.ReplaceAll(filename, "\\", "/")
 	return strings.Contains(slash, "/goroot/src/")
 }
@@ -5811,7 +5867,7 @@ func geckoStagedDir(filename: string): string {
 
 // geckoDerefExpected unwraps a pointer expected type for shorthand
 // literals: *[]int types [1, 2] as &[]int{1, 2}.
-func geckoDerefExpected(typ: Expr): (_gkret0: Expr, _gkret1: boolean) {
+func geckoDerefExpected(typ: Expr): (_gkret0: Expr, _gkret1: bool) {
 	if (typ == null) {
 		return null, false
 	}
@@ -5832,7 +5888,7 @@ func geckoArrayElement(typ: Expr): Expr {
 	return null
 }
 
-func geckoMapParts(typ: Expr): (_gkret0: Expr, _gkret1: Expr, _gkret2: boolean) {
+func geckoMapParts(typ: Expr): (_gkret0: Expr, _gkret1: Expr, _gkret2: bool) {
 	var base, _ = geckoDerefExpected(typ)
 	if (var m, ok = base.(*MapType); ok) {
 		return m.Key, m.Value, true
@@ -5842,7 +5898,7 @@ func geckoMapParts(typ: Expr): (_gkret0: Expr, _gkret1: Expr, _gkret2: boolean) 
 
 // geckoCtorLike reports whether x constructs a class of this file, in
 // either the resolved NewDog form or the _geckoNewDog placeholder form.
-func (p: *Parser) geckoCtorLike(x: Expr): boolean {
+func (p: *Parser) geckoCtorLike(x: Expr): bool {
 	var call, ok = x.(*CallExpr)
 	if (!ok) {
 		return false
@@ -5962,7 +6018,7 @@ func geckoSingleArrayLiteral(pos: Pos, rbrack: Pos, first: Expr, expected: Expr)
 // array shorthand literal. An expected type that is not an array or
 // slice (a call result type the literal merely feeds, say) must not
 // become the literal's type.
-func geckoExpectedArray(expected: Expr): boolean {
+func geckoExpectedArray(expected: Expr): bool {
 	var typ, _ = geckoDerefExpected(expected)
 	if (var _, ok = typ.(*SliceType); ok) {
 		return true
@@ -5976,7 +6032,7 @@ func geckoExpectedArray(expected: Expr): boolean {
 // geckoExpectedBrace reports whether an expected type can type a
 // brace shorthand literal: a map, a shape or a named type, never a
 // primitive the literal merely feeds.
-func geckoExpectedBrace(expected: Expr): boolean {
+func geckoExpectedBrace(expected: Expr): bool {
 	var typ, _ = geckoDerefExpected(expected)
 	if (var _, ok = typ.(*MapType); ok) {
 		return true
@@ -5997,7 +6053,7 @@ func geckoExpectedBrace(expected: Expr): boolean {
 		switch (name.Value) {
 		case "string", "int", "int8", "int16", "int32", "int64",
 			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
-			"byte", "rune", "float32", "float64", "bool", "boolean",
+			"byte", "rune", "float32", "float64", "bool",
 			"number", "any", "error", "complex64", "complex128": {
 			return false
 		}
@@ -6273,7 +6329,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	// assumed constant: it may be a constant from another file, and
 	// if it is really a variable the type checker rejects the const
 	// declaration loudly, exactly as before this lowering existed.
-	var globalVars = make(map[string]boolean)
+	var globalVars = make(map[string]bool)
 	var globalName: string
 	for (globalName = range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_VARS"), p.file.Filename())) {
 		globalVars[globalName] = true
@@ -6292,7 +6348,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	// local consts against their function's variables and parameters.
 	// A file-wide name set would misjudge a const that shares a name
 	// with an unrelated local elsewhere in the file.
-	var declVars = make(map[*ConstDecl]map[string]boolean)
+	var declVars = make(map[*ConstDecl]map[string]bool)
 	var decls: []*ConstDecl = []*ConstDecl{}
 	for (_, decl = range f.DeclList) {
 		if (var constDecl, ok = decl.(*ConstDecl); ok) {
@@ -6303,7 +6359,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	Walk(f, &GeckoFuncConstCollector{decls: &decls, declVars: declVars, globalVars: globalVars})
 	// A group using iota stays constant as a whole: iota has no
 	// meaning in a variable group.
-	var groupIota = make(map[*Group]boolean)
+	var groupIota = make(map[*Group]bool)
 	var constDecl: *ConstDecl
 	for (_, constDecl = range decls) {
 		if (constDecl.Group != null && constDecl.Values != null && geckoExprMentionsName(constDecl.Values, "iota")) {
@@ -6311,7 +6367,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 		}
 	}
 	if (p.geckoConstDecls == null) {
-		p.geckoConstDecls = make(map[Decl]boolean)
+		p.geckoConstDecls = make(map[Decl]bool)
 	}
 	// Replace non-constant const declarations with variable
 	// declarations in place, at the top level and inside bodies.
@@ -6319,7 +6375,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	Walk(f, &GeckoConstStmtReplacer{p: p, declVars: declVars, groupIota: groupIota})
 }
 
-func (p: *Parser) geckoReplaceConstDecls(list: []Decl, declVars: map[*ConstDecl]map[string]boolean, groupIota: map[*Group]boolean): []Decl {
+func (p: *Parser) geckoReplaceConstDecls(list: []Decl, declVars: map[*ConstDecl]map[string]bool, groupIota: map[*Group]bool): []Decl {
 	var i: int
 	var decl: Decl
 	for (i, decl = range list) {
@@ -6349,8 +6405,8 @@ func (p: *Parser) geckoReplaceConstDecls(list: []Decl, declVars: map[*ConstDecl]
 // bodies and records the variable names visible in each function.
 interface GeckoFuncConstCollector {
 	decls: *[]*ConstDecl
-	declVars: map[*ConstDecl]map[string]boolean
-	globalVars: map[string]boolean
+	declVars: map[*ConstDecl]map[string]bool
+	globalVars: map[string]bool
 }
 
 func (v: *GeckoFuncConstCollector) Visit(n: Node): Visitor {
@@ -6368,7 +6424,7 @@ func (v: *GeckoFuncConstCollector) Visit(n: Node): Visitor {
 	if (body == null) {
 		return v
 	}
-	var varNames = make(map[string]boolean)
+	var varNames = make(map[string]bool)
 	var name: string
 	for (name = range v.globalVars) {
 		varNames[name] = true
@@ -6395,7 +6451,7 @@ func (v: *GeckoFuncConstCollector) Visit(n: Node): Visitor {
 
 interface GeckoLocalNameCollector {
 	decls: *[]*ConstDecl
-	varNames: map[string]boolean
+	varNames: map[string]bool
 }
 
 func (v: *GeckoLocalNameCollector) Visit(n: Node): Visitor {
@@ -6433,8 +6489,8 @@ func (v: *GeckoLocalNameCollector) Visit(n: Node): Visitor {
 
 interface GeckoConstStmtReplacer {
 	p: *Parser
-	declVars: map[*ConstDecl]map[string]boolean
-	groupIota: map[*Group]boolean
+	declVars: map[*ConstDecl]map[string]bool
+	groupIota: map[*Group]bool
 }
 
 func (v: *GeckoConstStmtReplacer) Visit(n: Node): Visitor {
@@ -6445,7 +6501,7 @@ func (v: *GeckoConstStmtReplacer) Visit(n: Node): Visitor {
 }
 
 // geckoExprMentionsName reports whether x mentions the given name.
-func geckoExprMentionsName(x: Expr, name: string): boolean {
+func geckoExprMentionsName(x: Expr, name: string): bool {
 	var found = false
 	Walk(x, &GeckoNameFinder{name: name, found: &found})
 	return found
@@ -6453,7 +6509,7 @@ func geckoExprMentionsName(x: Expr, name: string): boolean {
 
 interface GeckoNameFinder {
 	name: string
-	found: *boolean
+	found: *bool
 }
 
 func (v: *GeckoNameFinder) Visit(n: Node): Visitor {
@@ -6473,7 +6529,7 @@ func (v: *GeckoNameFinder) Visit(n: Node): Visitor {
  * variable are runtime values, so a const holding one becomes an
  * immutable binding instead of a constant.
  */
-func geckoConstExpr(x: Expr, varNames: map[string]boolean): boolean {
+func geckoConstExpr(x: Expr, varNames: map[string]bool): bool {
 	if (var _, ok = x.(*BasicLit); ok) {
 		return true
 	}
@@ -6580,8 +6636,8 @@ func geckoConstExpr(x: Expr, varNames: map[string]boolean): boolean {
  * file, which is how the direct compiler gate passes a single
  * package. Standard-library files get no names at all.
  */
-func geckoEnvNamesForFile(raw: string, filename: string): map[string]boolean {
-	var names = make(map[string]boolean)
+func geckoEnvNamesForFile(raw: string, filename: string): map[string]bool {
+	var names = make(map[string]bool)
 	if (raw == "" || geckoInGoroot(filename)) {
 		return names
 	}
@@ -6610,7 +6666,7 @@ func geckoEnvNamesForFile(raw: string, filename: string): map[string]boolean {
 
 func (p: *Parser) geckoResolveLoopScopes(f: *File) {
 	var fileScope = new(GeckoScope)
-	fileScope.names = make(map[string]boolean)
+	fileScope.names = make(map[string]bool)
 	var globalName: string
 	for (globalName = range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), p.file.Filename())) {
 		fileScope.declare(globalName)
@@ -6968,7 +7024,7 @@ func (p: *Parser) geckoResolveForInit(init: SimpleStmt, scope: *GeckoScope, loop
  * to a selector/index target that cannot be created, is an error
  * teaching the explicit declaration.
  */
-func (p: *Parser) geckoDecideLoopNames(names: []*Name, targets: int, scope: *GeckoScope, loopScope: *GeckoScope): boolean {
+func (p: *Parser) geckoDecideLoopNames(names: []*Name, targets: int, scope: *GeckoScope, loopScope: *GeckoScope): bool {
 	var plain: []*Name
 	var name: *Name
 	for (_, name = range names) {
@@ -7072,8 +7128,8 @@ interface GeckoCommonFunc {
 	order: []string
 	result: string
 	results: []string
-	variadic: boolean
-	explicit: boolean
+	variadic: bool
+	explicit: bool
 }
 
 interface GeckoCommonCtx {
@@ -7088,7 +7144,7 @@ interface GeckoCommonCtx {
 	enums: map[string]string // Color.Red -> enum type spelling, for variant inference
 }
 
-func geckoKnownType(typ: string): boolean {
+func geckoKnownType(typ: string): bool {
 	return typ != "" && typ != "any" && typ != "null" && typ != geckoUntypedParam && !strings.Contains(typ, geckoUntypedParam) && !strings.Contains(typ, geckoInferredElem)
 }
 
@@ -7679,7 +7735,7 @@ func geckoInferResults(body: *BlockStmt, ft: *FuncType, classes: *GeckoClassType
 	return out
 }
 
-func geckoNullableType(typ: string): boolean {
+func geckoNullableType(typ: string): bool {
 	return strings.HasPrefix(typ, "*") || strings.HasPrefix(typ, "[]") ||
 		strings.HasPrefix(typ, "map[") || strings.HasPrefix(typ, "func(")
 }
@@ -7691,7 +7747,7 @@ interface GeckoInferVisitor {
 	returns: []string
 }
 
-func (v: *GeckoInferVisitor) setParam(name: string, typ: string): boolean {
+func (v: *GeckoInferVisitor) setParam(name: string, typ: string): bool {
 	if (v.info == null || name == "" || !geckoKnownType(typ)) {
 		return false
 	}
@@ -7938,7 +7994,7 @@ func geckoRebuildFuncTypes(ctx: *GeckoCommonCtx) {
  * return statements even when every parameter is explicitly typed
  * (func find(id: int) { return id * 2 }).
  */
-func geckoCommonInfo(fn: *FuncDecl): (info: *GeckoCommonFunc, hasUntyped: boolean) {
+func geckoCommonInfo(fn: *FuncDecl): (info: *GeckoCommonFunc, hasUntyped: bool) {
 	info = new(GeckoCommonFunc)
 	info.decl = fn
 	info.name = fn.Name.Value
@@ -8249,7 +8305,7 @@ func (p: *Parser) geckoLowerRangeCalls(f: *File) {
 }
 
 interface GeckoRangeShadowCheck {
-	shadowed: *boolean
+	shadowed: *bool
 }
 
 func (v: *GeckoRangeShadowCheck) Visit(n: Node): Visitor {
@@ -8555,7 +8611,7 @@ func geckoPrimitiveCategory(typ: string): string {
  * named type may implement Stringer/Formatter or have a suitable
  * underlying type, and any may hold anything.
  */
-func geckoVerbAccepts(verb: byte, typ: string): boolean {
+func geckoVerbAccepts(verb: byte, typ: string): bool {
 	var category = geckoPrimitiveCategory(typ)
 	if (category == "any" || category == "named") {
 		return true
@@ -8616,7 +8672,7 @@ func geckoWrapEvalArgs(call: *CallExpr) {
 }
 
 // geckoRoleForType maps a declared type spelling to a print role.
-func geckoRoleForType(typ: string): (out: int, out2: boolean) {
+func geckoRoleForType(typ: string): (out: int, out2: bool) {
 	switch (strings.TrimPrefix(typ, "...")) {
 	case "string": {
 		return geckoPrintString, true
@@ -8628,7 +8684,7 @@ func geckoRoleForType(typ: string): (out: int, out2: boolean) {
 	return geckoPrintOutput, false
 }
 
-func geckoSameCall(x: Expr, call: *CallExpr): boolean {
+func geckoSameCall(x: Expr, call: *CallExpr): bool {
 	var c, ok = x.(*CallExpr)
 	if (ok && c == call) {
 		return true
@@ -8687,7 +8743,7 @@ func geckoResultTypes(parents: []Node): []string {
  * literal, a template (already lowered to concatenation or a Sprint
  * call), a quote/print call, or a name declared as string.
  */
-func (v: *GeckoPrintVisitor) geckoStringish(expr: Expr, parents: []Node, pos: Pos): boolean {
+func (v: *GeckoPrintVisitor) geckoStringish(expr: Expr, parents: []Node, pos: Pos): bool {
 	{
 		var lit, ok = expr.(*BasicLit)
 		if (ok) {
@@ -8807,7 +8863,7 @@ func (v: *GeckoPrintVisitor) geckoPrintRoleOf(pc: *GeckoPrintCall): int {
 	var rejectErrorContext = func() {
 		pc.reject = name + "(...) does not build an error; use error(...) instead"
 	}
-	var roleFor = func(typ: string): (int, boolean) {
+	var roleFor = func(typ: string): (int, bool) {
 		var role, ok = geckoRoleForType(typ)
 		if (ok && role == geckoPrintErrorContext) {
 			rejectErrorContext()
@@ -9274,7 +9330,7 @@ func geckoErrorTemplateCall(pos: Pos, rw: *GeckoTemplateRewrite, message: Expr, 
  * It reports whether the call was lowered: a declaration named error
  * visible in this file shadows the constructor and keeps its meaning.
  */
-func (v: *GeckoPrintVisitor) geckoLowerErrorCall(p: *Parser, pc: *GeckoPrintCall): boolean {
+func (v: *GeckoPrintVisitor) geckoLowerErrorCall(p: *Parser, pc: *GeckoPrintCall): bool {
 	var call = pc.call
 	var pos = call.Pos()
 	if (v.shadowed("error", pc.parents, pos)) {
@@ -9446,7 +9502,7 @@ func (v: *GeckoPrintVisitor) geckoValidateSprintfCalls(p: *Parser) {
  * only; print and println go through the helpers, which import fmt
  * themselves).
  */
-func geckoLowerPrints(p: *Parser, f: *File): (lowered: boolean, needsFmt: boolean) {
+func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 	var v = new(GeckoPrintVisitor)
 	v.p = p
 	v.geckoSeedGraphFieldTypes()
@@ -9514,6 +9570,7 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: boolean, needsFmt: boolea
 			}
 			if (id.Value == "input") {
 				// input(prompt?) reads one line from stdin; see _geckoInput.
+				p.geckoUseInput = true
 				call.Fun = NewName(id.Pos(), "_geckoInput")
 				geckoWrapEvalArgs(call)
 				continue
@@ -9630,17 +9687,17 @@ func (p: *Parser) geckoThrowStmt(): Stmt {
  */
 interface GeckoTryFrame {
 	ft: *FuncType // null for a constructor
-	ctor: boolean
-	known: boolean // results were annotated, even when void
-	named: boolean // every annotated result already had a name
-	placeholder: boolean // result fields were created for a try return
-	nakedOnly: boolean // placeholder came from a valueless return alone
+	ctor: bool
+	known: bool // results were annotated, even when void
+	named: bool // every annotated result already had a name
+	placeholder: bool // result fields were created for a try return
+	nakedOnly: bool // placeholder came from a valueless return alone
 	paramTypes: map[string]string
 	classes: *GeckoClassTypes
 	id: int
 }
 
-func (p: *Parser) geckoPushTryFrame(ft: *FuncType, ctor: boolean): *GeckoTryFrame {
+func (p: *Parser) geckoPushTryFrame(ft: *FuncType, ctor: bool): *GeckoTryFrame {
 	p.geckoTryCounter++
 	var frame = &GeckoTryFrame{ft: ft, ctor: ctor, id: p.geckoTryCounter, classes: p.geckoClassTypes()}
 	if (ft != null) {
@@ -9780,7 +9837,7 @@ func (p: *Parser) geckoFinishTryFrame(frame: *GeckoTryFrame, body: *BlockStmt, i
 // geckoStmtListTerminates reports whether a statement list certainly
 // returns or throws, conservatively: only shapes the try lowering
 // itself produces or plainly sees are counted.
-func (p: *Parser) geckoStmtListTerminates(list: []Stmt): boolean {
+func (p: *Parser) geckoStmtListTerminates(list: []Stmt): bool {
 	var stmt: Stmt
 	for (_, stmt = range list) {
 		if (p.geckoStmtTerminates(stmt)) {
@@ -9790,7 +9847,7 @@ func (p: *Parser) geckoStmtListTerminates(list: []Stmt): boolean {
 	return false
 }
 
-func (p: *Parser) geckoStmtTerminates(stmt: Stmt): boolean {
+func (p: *Parser) geckoStmtTerminates(stmt: Stmt): bool {
 	{
 		var _, ok = stmt.(*ReturnStmt)
 		if (ok) {
@@ -9858,7 +9915,7 @@ func (p: *Parser) geckoStmtTerminates(stmt: Stmt): boolean {
  * depends on a terminating try, which the compiler's own
  * missing-return analysis cannot see through the closure.
  */
-func (p: *Parser) geckoStmtListNeedsTryReturn(list: []Stmt): boolean {
+func (p: *Parser) geckoStmtListNeedsTryReturn(list: []Stmt): bool {
 	var stmt: Stmt
 	for (_, stmt = range list) {
 		if (p.geckoStmtTerminates(stmt) && p.geckoStmtNeedsTryReturn(stmt)) {
@@ -9868,7 +9925,7 @@ func (p: *Parser) geckoStmtListNeedsTryReturn(list: []Stmt): boolean {
 	return false
 }
 
-func (p: *Parser) geckoStmtNeedsTryReturn(stmt: Stmt): boolean {
+func (p: *Parser) geckoStmtNeedsTryReturn(stmt: Stmt): bool {
 	{
 		var s, ok = stmt.(*BlockStmt)
 		if (ok) {
@@ -9931,10 +9988,10 @@ interface GeckoTryTransform {
 	actionName: string
 	finallyName: string
 	actions: []*GeckoTryAction
-	partLabels: map[string]boolean
-	otherLabels: map[string]boolean
-	inFinally: boolean
-	finallyEscaped: boolean
+	partLabels: map[string]bool
+	otherLabels: map[string]bool
+	inFinally: bool
+	finallyEscaped: bool
 }
 
 func geckoIntLit(pos: Pos, value: int): Expr {
@@ -10011,7 +10068,7 @@ func (t: *GeckoTryTransform) transformReturn(s: *ReturnStmt): Stmt {
 
 // geckoTryFindLabel reports whether a scope in this clause carries
 // label, of the given kind when kind is not empty.
-func geckoTryFindLabel(scopes: []GeckoTryScope, label: string, kind: string): boolean {
+func geckoTryFindLabel(scopes: []GeckoTryScope, label: string, kind: string): bool {
 	var scope: GeckoTryScope
 	for (_, scope = range scopes) {
 		if (scope.label == label && (kind == "" || scope.kind == kind)) {
@@ -10021,7 +10078,7 @@ func geckoTryFindLabel(scopes: []GeckoTryScope, label: string, kind: string): bo
 	return false
 }
 
-func geckoTryHasKind(scopes: []GeckoTryScope, kinds: ...string): boolean {
+func geckoTryHasKind(scopes: []GeckoTryScope, kinds: ...string): bool {
 	var scope: GeckoTryScope
 	for (_, scope = range scopes) {
 		var kind: string
@@ -10188,7 +10245,7 @@ func (t: *GeckoTryTransform) transformStmt(stmt: Stmt, scopes: []GeckoTryScope, 
  * without descending into nested function literals: a goto may jump
  * within its clause, but never into or out of another clause.
  */
-func geckoCollectLabels(list: []Stmt, labels: map[string]boolean) {
+func geckoCollectLabels(list: []Stmt, labels: map[string]bool) {
 	var stmt: Stmt
 	for (_, stmt = range list) {
 		{
@@ -10250,10 +10307,10 @@ func geckoCollectLabels(list: []Stmt, labels: map[string]boolean) {
  * defined in the other clauses are remembered so a goto into them is
  * diagnosed instead of crossing the closure boundary in silence.
  */
-func (t: *GeckoTryTransform) geckoTransformPart(list: []Stmt, labels: map[string]boolean, inFinally: boolean): []Stmt {
-	var part = make(map[string]boolean)
+func (t: *GeckoTryTransform) geckoTransformPart(list: []Stmt, labels: map[string]bool, inFinally: bool): []Stmt {
+	var part = make(map[string]bool)
 	geckoCollectLabels(list, part)
-	var other = make(map[string]boolean)
+	var other = make(map[string]bool)
 	var label: string
 	for (label, _ = range labels) {
 		if (!part[label]) {
@@ -10321,7 +10378,7 @@ func (p: *Parser) geckoTryStmt(): Stmt {
 	transform.actionName = "_geckoTryAction" + id
 	transform.finallyName = "_geckoTryFinally" + id
 
-	var labels = make(map[string]boolean)
+	var labels = make(map[string]bool)
 	geckoCollectLabels(body.List, labels)
 	if (catchBody != null) {
 		geckoCollectLabels(catchBody.List, labels)
@@ -10405,7 +10462,7 @@ func (p: *Parser) geckoTryStmt(): Stmt {
 				// An enclosing try must not assign these
 				// results a second time.
 				if (p.geckoGeneratedReturns == null) {
-					p.geckoGeneratedReturns = make(map[*ReturnStmt]boolean)
+					p.geckoGeneratedReturns = make(map[*ReturnStmt]bool)
 				}
 				p.geckoGeneratedReturns[ret] = true
 			}
@@ -10419,7 +10476,7 @@ func (p: *Parser) geckoTryStmt(): Stmt {
 	var result = geckoBlockNode(pos, block)
 	if (terminating) {
 		if (p.geckoTerminatingTry == null) {
-			p.geckoTerminatingTry = make(map[*BlockStmt]boolean)
+			p.geckoTerminatingTry = make(map[*BlockStmt]bool)
 		}
 		p.geckoTerminatingTry[result] = true
 	}
@@ -10482,8 +10539,8 @@ interface GeckoVisibleField {
 interface GeckoGraphField {
 	Name: string `json:"name"`
 	Type: string `json:"type"`
-	Embedded: boolean `json:"embedded"`
-	Exported: boolean `json:"exported"`
+	Embedded: bool `json:"embedded"`
+	Exported: bool `json:"exported"`
 }
 
 interface GeckoGraphMethod {
@@ -10494,14 +10551,14 @@ interface GeckoGraphMethod {
 	// plainly inferable, and empty for a written void: the two must
 	// not be confused when an override is checked against it.
 	Results: []string `json:"results"`
-	Exported: boolean `json:"exported"`
+	Exported: bool `json:"exported"`
 }
 
 interface GeckoGraphClass {
 	Name: string `json:"name"`
 	Parent: string `json:"parent"`
 	File: string `json:"file"`
-	Exported: boolean `json:"exported"`
+	Exported: bool `json:"exported"`
 	Fields: []GeckoGraphField `json:"fields"`
 	Methods: []GeckoGraphMethod `json:"methods"`
 	Ctor: []string `json:"ctor"`
@@ -10510,28 +10567,28 @@ interface GeckoGraphClass {
 interface GeckoGraphGlobal {
 	Name: string `json:"name"`
 	Type: string `json:"type"`
-	Const: boolean `json:"const"`
-	Exported: boolean `json:"exported"`
+	Const: bool `json:"const"`
+	Exported: bool `json:"exported"`
 	Params: []string `json:"params"`
 	Results: []string `json:"results"`
 }
 
 interface GeckoGraphShape {
 	Name: string `json:"name"`
-	Exported: boolean `json:"exported"`
+	Exported: bool `json:"exported"`
 	Fields: []GeckoGraphField `json:"fields"`
 }
 
 interface GeckoGraphEnum {
 	Name: string `json:"name"`
-	Exported: boolean `json:"exported"`
+	Exported: bool `json:"exported"`
 	Variants: []string `json:"variants"`
 }
 
 interface GeckoGraphAlias {
 	Name: string `json:"name"`
 	Target: string `json:"target"`
-	Exported: boolean `json:"exported"`
+	Exported: bool `json:"exported"`
 }
 
 interface GeckoGraphImport {
@@ -10630,7 +10687,7 @@ func (g: *GeckoPackageGraph) classTypeName(class: *GeckoGraphClass): string {
 // memberName is the lowered spelling of a class member: an exported
 // member title-cases, exactly as the exported-fields rewrite does in
 // the declaring file, so every file spells the member the same way.
-func (p: *Parser) geckoMemberSpelling(name: string, exported: boolean): string {
+func (p: *Parser) geckoMemberSpelling(name: string, exported: bool): string {
 	if (exported || p.geckoExportedFields[name]) {
 		return geckoTitle(name)
 	}
@@ -10856,9 +10913,6 @@ func (p: *Parser) geckoGraphTypeIn(graph: *GeckoPackageGraph, text: string): str
 	case "number": {
 		return "float64"
 	}
-	case "boolean": {
-		return "bool"
-	}
 	case "void": {
 		return ""
 	}
@@ -10981,11 +11035,11 @@ func geckoGraphParamType(part: string): string {
 
 // geckoGraphFuncDecl builds a synthetic declaration for a graph
 // function or method: signature only, in lowered spellings.
-func (p: *Parser) geckoGraphFuncDecl(pos: Pos, name: string, method: GeckoGraphMethod): (*FuncDecl, boolean) {
+func (p: *Parser) geckoGraphFuncDecl(pos: Pos, name: string, method: GeckoGraphMethod): (*FuncDecl, bool) {
 	return p.geckoGraphFuncDeclIn(p.geckoGraph, pos, name, method)
 }
 
-func (p: *Parser) geckoGraphFuncDeclIn(graph: *GeckoPackageGraph, pos: Pos, name: string, method: GeckoGraphMethod): (*FuncDecl, boolean) {
+func (p: *Parser) geckoGraphFuncDeclIn(graph: *GeckoPackageGraph, pos: Pos, name: string, method: GeckoGraphMethod): (*FuncDecl, bool) {
 	var ft = new(FuncType)
 	ft.expr.node.pos = pos
 	for (var _, param = range method.Params) {
@@ -11070,7 +11124,7 @@ func (p: *Parser) geckoGraphClassInfoIn(graph: *GeckoPackageGraph, pos: Pos, cla
 		info.methodSources[decl] = method.Name
 		if (unknown) {
 			if (info.resultsUnknown == null) {
-				info.resultsUnknown = make(map[string]boolean)
+				info.resultsUnknown = make(map[string]bool)
 			}
 			info.resultsUnknown[name] = true
 		}
@@ -11150,7 +11204,7 @@ func (p: *Parser) geckoSeedGraphNames() {
 // generation order is stable.
 func (g: *GeckoPackageGraph) sortedClasses(): []*GeckoGraphClass {
 	var out: []*GeckoGraphClass
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	var visit: func(class: *GeckoGraphClass)
 	visit = func(class: *GeckoGraphClass) {
 		if (class == null || seen[class.Name]) {
@@ -11392,7 +11446,7 @@ func (p: *Parser) geckoCommonGraphContracts(ctx: *GeckoCommonCtx) {
 		}
 	}
 	collect(p.geckoGraph, "")
-	var seenPath = make(map[string]boolean)
+	var seenPath = make(map[string]bool)
 	for (var _, path = range p.geckoImportPaths) {
 		if (seenPath[path]) {
 			continue
@@ -11524,14 +11578,14 @@ interface GeckoEnumInfo {
 	qualifier: string // package binding for an imported enum, "" in this package
 	key: string // identity across spellings: package path + name, or local name
 	variants: []string // variant names in declaration order
-	exported: boolean
-	local: boolean // declared in this file
+	exported: bool
+	local: bool // declared in this file
 	pos: Pos
 }
 
 // geckoEnumHolderName is the generated holder variable of an enum:
 // private until the enum is exported, then promoted with the type.
-func geckoEnumHolderName(sourceName: string, exported: boolean): string {
+func geckoEnumHolderName(sourceName: string, exported: bool): string {
 	if (exported) {
 		return "GeckoEnum" + sourceName
 	}
@@ -11540,7 +11594,7 @@ func geckoEnumHolderName(sourceName: string, exported: boolean): string {
 
 // geckoIsPascalCase reports the PascalCase spelling enum, class and
 // interface names share.
-func geckoIsPascalCase(name: string): boolean {
+func geckoIsPascalCase(name: string): bool {
 	return name != "" && name[0] >= 'A' && name[0] <= 'Z'
 }
 
@@ -11589,7 +11643,7 @@ func (p: *Parser) geckoEnumDecl(): []Decl {
 	p.geckoNameMap[name.Value] = typeName
 
 	p.want(_Lbrace)
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
 		if (p.got(_Semi) || p.got(_Comma)) {
 			continue
@@ -11685,7 +11739,7 @@ func geckoEnumDecls(pos: Pos, info: *GeckoEnumInfo): []Decl {
 }
 
 // geckoEnumMethod builds one generated method on the enum type.
-func geckoEnumMethod(pos: Pos, info: *GeckoEnumInfo, name: string, pointer: boolean, params: []*Field, results: []*Field, body: []Stmt): *FuncDecl {
+func geckoEnumMethod(pos: Pos, info: *GeckoEnumInfo, name: string, pointer: bool, params: []*Field, results: []*Field, body: []Stmt): *FuncDecl {
 	var recvType: Expr = NewName(pos, info.typeName)
 	if (pointer) {
 		recvType = geckoUnaryNode(pos, Mul, recvType)
@@ -11849,7 +11903,7 @@ func (p: *Parser) geckoEnumRegistry(): map[string]*GeckoEnumInfo {
 // package's graph. The second result reports that the graph knows
 // the name is an enum at all; an unexported one is an error the
 // caller reports, never a silent selector.
-func (p: *Parser) geckoImportedEnum(qualifier: string, name: string): (_gkret0: *GeckoEnumInfo, _gkret1: boolean) {
+func (p: *Parser) geckoImportedEnum(qualifier: string, name: string): (_gkret0: *GeckoEnumInfo, _gkret1: bool) {
 	var path = p.geckoImportPaths[qualifier]
 	if (path == "" || p.geckoGraphs == null) {
 		return null, false
@@ -11877,7 +11931,7 @@ func (p: *Parser) geckoImportedEnum(qualifier: string, name: string): (_gkret0: 
 // (Color.Red, lib.Color.Red) before rewriting. It returns the enum,
 // the variant name and whether the shape is a variant access at
 // all; a selector the graph does not know as an enum is left alone.
-func (p: *Parser) geckoEnumVariantOf(x: Expr, registry: map[string]*GeckoEnumInfo): (_gkret0: *GeckoEnumInfo, _gkret1: string, _gkret2: boolean) {
+func (p: *Parser) geckoEnumVariantOf(x: Expr, registry: map[string]*GeckoEnumInfo): (_gkret0: *GeckoEnumInfo, _gkret1: string, _gkret2: bool) {
 	var sel, ok = x.(*SelectorExpr)
 	if (!ok) {
 		return null, "", false
@@ -11902,7 +11956,7 @@ func (p: *Parser) geckoEnumVariantOf(x: Expr, registry: map[string]*GeckoEnumInf
 }
 
 // geckoEnumHasVariant reports whether variant belongs to info.
-func geckoEnumHasVariant(info: *GeckoEnumInfo, variant: string): boolean {
+func geckoEnumHasVariant(info: *GeckoEnumInfo, variant: string): bool {
 	for (var _, candidate = range info.variants) {
 		if (candidate == variant) {
 			return true
@@ -11944,7 +11998,7 @@ func (p: *Parser) geckoLowerEnums(f: *File) {
 // this file or a sibling file, so their method is the one that
 // runs instead of a duplicate declaration error.
 func (p: *Parser) geckoDropUserEnumMethods(f: *File, registry: map[string]*GeckoEnumInfo) {
-	var user = make(map[string]boolean)
+	var user = make(map[string]bool)
 	for (var _, decl = range f.DeclList) {
 		var fn, ok = decl.(*FuncDecl)
 		if (!ok || fn.Recv == null || fn.Name == null) {
@@ -12285,7 +12339,7 @@ func (v: *GeckoEnumVisitor) checkSwitch(sw: *SwitchStmt) {
 		return
 	}
 	var info = v.enumOfTag(sw.Tag)
-	var covered = make(map[string]boolean)
+	var covered = make(map[string]bool)
 	var hasDefault = false
 	for (var _, clause = range sw.Body) {
 		if (clause.Cases == null) {
@@ -12404,20 +12458,21 @@ interface GeckoClassInfo {
 	ctorDecl: *FuncDecl
 	methods: []*FuncDecl
 	methodSources: map[*FuncDecl]string // method decl -> name as written
+	overrideMethods: map[string]bool // source names written with the override modifier
 	fieldSources: map[string]string    // lowered field name -> name as written
 	children: []*GeckoClassInfo
 	root: *GeckoClassInfo
-	hierarchy: boolean
-	open: boolean // can be subclassed: has children here, or is exported
-	exported: boolean
+	hierarchy: bool
+	open: bool // can be subclassed: has children here, or is exported
+	exported: bool
 	// synthetic marks a class declared in another file, known only
 	// through a package graph: it has no declarations in this file,
 	// so helpers for it are generated where it is declared, not here.
-	synthetic: boolean
+	synthetic: bool
 	file: string
 	graph: *GeckoPackageGraph
 	graphFields: []GeckoFieldInfo
-	resultsUnknown: map[string]boolean
+	resultsUnknown: map[string]bool
 }
 
 /**
@@ -12472,14 +12527,14 @@ func (c: *GeckoClassTypes) join(a: string, b: string): string {
 	if (left == "" || right == "") {
 		return ""
 	}
-	var ancestors = make(map[string]boolean)
+	var ancestors = make(map[string]bool)
 	for (var name = left; name != ""; name = c.parents[name]) {
 		if (ancestors[name]) {
 			break
 		}
 		ancestors[name] = true
 	}
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (var name = right; name != ""; name = c.parents[name]) {
 		if (seen[name]) {
 			break
@@ -12511,7 +12566,7 @@ func (v: *GeckoNameRewriter) Visit(n: Node): Visitor {
  * spelling in the compiler AST. Identifiers with an explicit local mapping are
  * left alone.
  */
-func geckoRewriteExportedFields(n: Node, names: map[string]string, exported: map[string]boolean) {
+func geckoRewriteExportedFields(n: Node, names: map[string]string, exported: map[string]bool) {
 	if (n == null || len(exported) == 0) {
 		return
 	}
@@ -12552,9 +12607,9 @@ func geckoCtorName(typeName: string): string {
 	return "New" + strings.ToUpper(typeName[:1]) + typeName[1:]
 }
 
-func geckoIsClassModifier(text: string): boolean {
+func geckoIsClassModifier(text: string): bool {
 	switch (text) {
-	case "public", "private", "protected", "readonly": {
+	case "public", "private", "protected", "readonly", "override": {
 		return true
 	}
 	}
@@ -12646,7 +12701,7 @@ func geckoParentCtor(qualifier: string, embed: string): string {
 	return qualifier + "." + geckoCtorName(embed)
 }
 
-func geckoRewriteSuper(body: *BlockStmt, receiver: string, embed: string, qualifier: string): boolean {
+func geckoRewriteSuper(body: *BlockStmt, receiver: string, embed: string, qualifier: string): bool {
 	if (body == null || embed == "") {
 		return false
 	}
@@ -12826,7 +12881,7 @@ func geckoFieldNames(list: []*Field): map[string]string {
 	return out
 }
 
-func geckoHasField(list: []*Field, name: string): boolean {
+func geckoHasField(list: []*Field, name: string): bool {
 	for (var _, f = range list) {
 		if (f != null && f.Name != null && f.Name.Value == name) {
 			return true
@@ -12845,7 +12900,11 @@ func (p: *Parser) geckoClassParams(): ([]*Field, []string, map[string]string) {
 	while (p.scanner.tok != _EOF && p.scanner.tok != _Rparen) {
 		var isProperty = false
 		while (p.scanner.tok == _Name && geckoIsClassModifier(p.scanner.lit)) {
-			isProperty = true
+			if (p.scanner.lit == "override") {
+				p.syntaxError("override is only valid on a method that overrides a parent method, not on a constructor parameter")
+			} else {
+				isProperty = true
+			}
 			p.next()
 		}
 		if (p.scanner.tok != _Name) {
@@ -13012,17 +13071,31 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 		if (p.got(_Semi)) {
 			continue
 		}
+		var isOverride = false
 		while (p.scanner.tok == _Name && geckoIsClassModifier(p.scanner.lit)) {
+			if (p.scanner.lit == "override") {
+				isOverride = true
+			}
 			p.next()
 		}
 		if (p.scanner.tok != _Name) {
-			p.syntaxError("expected class member")
+			if (p.scanner.tok == _Map || p.scanner.tok == _Type) {
+				// map and type name types, so they stay hard in
+				// member position even though they may name a
+				// variable or function.
+				p.syntaxError(p.scanner.lit + " is a keyword and cannot be a field or method name: rename the member, as in '" + p.scanner.lit + "Value'")
+			} else {
+				p.syntaxError("expected class member")
+			}
 			p.advance(_Semi, _Rbrace)
 			continue
 		}
 		var member = p.name()
 		var memberPos = member.Pos()
 
+		if (isOverride && member.Value == "constructor") {
+			p.syntaxErrorAt(memberPos, "override is only valid on a method that overrides a parent method, not on the constructor")
+		}
 		if (member.Value == "constructor") {
 			ctorParams, promoted, ctorParamTypes = p.geckoClassParams()
 			info.ctorParams = len(ctorParams)
@@ -13039,6 +13112,9 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 		}
 
 		if (p.got(_Colon)) {
+			if (isOverride) {
+				p.syntaxErrorAt(memberPos, "override is only valid on a method that overrides a parent method, not on a field")
+			}
 			var typ = p.type_()
 			var lower = geckoMemberName(member.Value)
 			fields = append(fields, geckoFieldExpr(memberPos, lower, typ))
@@ -13086,6 +13162,12 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 		var recv = geckoFieldExpr(memberPos, "_geckoThis", recvType)
 		var methodDecl = geckoFuncDeclNode(memberPos, methodName, ft, body, recv)
 		info.methodSources[methodDecl] = member.Value
+		if (isOverride) {
+			if (info.overrideMethods == null) {
+				info.overrideMethods = make(map[string]bool)
+			}
+			info.overrideMethods[member.Value] = true
+		}
 		methods = append(methods, methodDecl)
 	}
 	p.want(_Rbrace)
@@ -13097,7 +13179,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 		Walk(ctorBody, collector)
 		assignments = collector.out
 	}
-	var assignedParams = make(map[string]boolean)
+	var assignedParams = make(map[string]bool)
 	for (var _, assignment = range assignments) {
 		var lower = geckoMemberName(assignment.field)
 		if (lower != assignment.field) {
@@ -13258,7 +13340,7 @@ interface GeckoFieldInfo {
 	name: string // lowered spelling
 	source: string // name as written
 	typ: string
-	exported: boolean
+	exported: bool
 }
 
 interface GeckoVisibleMethod {
@@ -13266,7 +13348,7 @@ interface GeckoVisibleMethod {
 	decl: *FuncDecl
 	source: string // name as written in the defining class
 	lowered: string // compiled spelling of the wrapper
-	exported: boolean
+	exported: bool
 }
 
 interface GeckoInherit {
@@ -13280,7 +13362,7 @@ interface GeckoInherit {
 	pkgGlobals: map[string]string    // qualifier.Name -> imported global type
 	structField: map[string][]GeckoFieldInfo
 	fieldTypes: map[string]string
-	declared: map[string]boolean
+	declared: map[string]bool
 	scopes: []map[string]string
 	results: [][]string
 	classStack: []*GeckoClassInfo
@@ -13318,7 +13400,7 @@ func (p: *Parser) geckoLowerInheritance(f: *File) {
 		pkgGlobals:  make(map[string]string),
 		structField: make(map[string][]GeckoFieldInfo),
 		fieldTypes:  make(map[string]string),
-		declared:    make(map[string]boolean),
+		declared:    make(map[string]bool),
 	}
 	if (p.geckoGraph != null) {
 		h.ownPath = p.geckoGraph.Path
@@ -13375,8 +13457,8 @@ func (h: *GeckoInherit) addInfo(info: *GeckoClassInfo): *GeckoClassInfo {
 // buildInfos collects local, same-package and imported class infos.
 func (h: *GeckoInherit) buildInfos(f: *File) {
 	var p = h.p
-	var local = make(map[string]boolean)
-	var seen = make(map[*GeckoClassInfo]boolean)
+	var local = make(map[string]bool)
+	var seen = make(map[*GeckoClassInfo]bool)
 	for (var _, decl = range f.DeclList) {
 		var td, ok = decl.(*TypeDecl)
 		if (!ok || td.Name == null) {
@@ -13400,7 +13482,7 @@ func (h: *GeckoInherit) buildInfos(f: *File) {
 	// plus every ancestor of those classes, exported or not, so a
 	// chain through an unexported root still reads whole.
 	var paths = make([]string, 0, len(p.geckoImportPaths))
-	var seenPath = make(map[string]boolean)
+	var seenPath = make(map[string]bool)
 	for (var _, path = range p.geckoImportPaths) {
 		if (!seenPath[path]) {
 			seenPath[path] = true
@@ -13564,7 +13646,7 @@ func (h: *GeckoInherit) breakCycles() {
 }
 
 func (h: *GeckoInherit) rootOf(info: *GeckoClassInfo): *GeckoClassInfo {
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	var cur = info
 	while (cur != null && !seen[cur.id]) {
 		seen[cur.id] = true
@@ -13580,7 +13662,7 @@ func (h: *GeckoInherit) rootOf(info: *GeckoClassInfo): *GeckoClassInfo {
 // chain returns info and its known ancestors, nearest first.
 func (h: *GeckoInherit) chain(info: *GeckoClassInfo): []*GeckoClassInfo {
 	var out: []*GeckoClassInfo
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (var cur = info; cur != null && !seen[cur.id]; cur = h.classes[cur.parent]) {
 		seen[cur.id] = true
 		out = append(out, cur)
@@ -13590,11 +13672,11 @@ func (h: *GeckoInherit) chain(info: *GeckoClassInfo): []*GeckoClassInfo {
 
 // isSubclass reports whether sub is a strict subclass of the class
 // identity base.
-func (h: *GeckoInherit) isSubclass(sub: *GeckoClassInfo, base: string): boolean {
+func (h: *GeckoInherit) isSubclass(sub: *GeckoClassInfo, base: string): bool {
 	if (sub == null || sub.id == base) {
 		return false
 	}
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (var cur = sub; cur != null && !seen[cur.id]; ) {
 		seen[cur.id] = true
 		if (cur.parent == base) {
@@ -13608,7 +13690,7 @@ func (h: *GeckoInherit) isSubclass(sub: *GeckoClassInfo, base: string): boolean 
 // commonAncestor returns the nearest class identity both classes
 // descend from, including themselves, or "" when they share none.
 func (h: *GeckoInherit) commonAncestor(a: *GeckoClassInfo, b: *GeckoClassInfo): string {
-	var ancestors = make(map[string]boolean)
+	var ancestors = make(map[string]bool)
 	for (var _, cur = range h.chain(a)) {
 		ancestors[cur.id] = true
 		if (cur.parent != "" && h.classes[cur.parent] == null) {
@@ -13702,7 +13784,7 @@ func (h: *GeckoInherit) virtualMethods(info: *GeckoClassInfo): []GeckoVisibleMet
 }
 
 // visibleMethod finds a visible method by lowered or source name.
-func (h: *GeckoInherit) visibleMethod(info: *GeckoClassInfo, name: string): (GeckoVisibleMethod, boolean) {
+func (h: *GeckoInherit) visibleMethod(info: *GeckoClassInfo, name: string): (GeckoVisibleMethod, bool) {
 	for (var _, method = range h.visibleMethods(info)) {
 		if (method.lowered == name || method.source == name) {
 			return method, true
@@ -13711,7 +13793,7 @@ func (h: *GeckoInherit) visibleMethod(info: *GeckoClassInfo, name: string): (Gec
 	return GeckoVisibleMethod{}, false
 }
 
-func (h: *GeckoInherit) visibleField(info: *GeckoClassInfo, name: string): (GeckoFieldInfo, *GeckoClassInfo, boolean) {
+func (h: *GeckoInherit) visibleField(info: *GeckoClassInfo, name: string): (GeckoFieldInfo, *GeckoClassInfo, bool) {
 	for (var _, cur = range h.chain(info)) {
 		for (var _, field = range h.structField[cur.id]) {
 			if (field.name == name || field.source == name) {
@@ -13871,7 +13953,7 @@ func (h: *GeckoInherit) collectGraph(pos: Pos) {
 		}
 	}
 	var paths = make([]string, 0, len(p.geckoImportPaths))
-	var seenPath = make(map[string]boolean)
+	var seenPath = make(map[string]bool)
 	for (var _, path = range p.geckoImportPaths) {
 		if (!seenPath[path]) {
 			seenPath[path] = true
@@ -14097,6 +14179,16 @@ func (h: *GeckoInherit) validate() {
 		}
 		h.validateReserved(info)
 		if (info.parentSource == "") {
+			// override without a parent overrides nothing: the
+			// marker is a checked claim, not decoration.
+			for (var _, method = range info.methods) {
+				var source = methodSource(info, method)
+				if (info.overrideMethods[source]) {
+					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
+						" is marked override but "+info.sourceName+
+						" has no parent class: remove override, or add extends")
+				}
+			}
 			continue
 		}
 		var parent = h.classes[info.parent]
@@ -14127,6 +14219,22 @@ func (h: *GeckoInherit) validate() {
 			var source = methodSource(info, method)
 			var base, ok = h.visibleMethod(parent, source)
 			if (!ok) {
+				if (info.overrideMethods[source]) {
+					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
+						" is marked override but "+parent.sourceName+
+						" has no method "+source+
+						": check the spelling against the parent method, or remove override")
+				} else if (var near = h.nearMissMethod(parent, source); near != "") {
+					// A near-miss of a parent method is a typo
+					// until proven otherwise: silently adding a
+					// new method leaves the parent behavior in
+					// place and the author none the wiser.
+					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
+						" does not override any method of "+parent.sourceName+
+						": did you mean "+near+"? Write override "+near+
+						"(...) to override it, or rename "+source+
+						" so it does not look like a misspelling of it")
+				}
 				continue
 			}
 			if (base.defining.qualifier != "" && !base.exported) {
@@ -14150,6 +14258,53 @@ func (h: *GeckoInherit) validate() {
 				" constructor must call super(...) with them")
 		}
 	}
+}
+
+/**
+ * nearMissMethod returns the visible parent method whose name is a
+ * likely misspelling of source (edit distance at most two, same
+ * first letter, at least four letters), or "".
+ */
+func (h: *GeckoInherit) nearMissMethod(parent: *GeckoClassInfo, source: string): string {
+	if (len(source) < 4) {
+		return ""
+	}
+	var best = ""
+	var bestDist = 3
+	for (var _, method = range h.visibleMethods(parent)) {
+		var name = method.source
+		if (len(name) < 4 || name[0] != source[0]) {
+			continue
+		}
+		if (var dist = geckoEditDistance(source, name); dist < bestDist) {
+			best, bestDist = name, dist
+		}
+	}
+	if (bestDist <= 2) {
+		return best
+	}
+	return ""
+}
+
+// geckoEditDistance is the Levenshtein distance of two method names.
+func geckoEditDistance(a: string, b: string): int {
+	var prev = make([]int, len(b)+1)
+	for (var j = range prev) {
+		prev[j] = j
+	}
+	for (var i = 1; i <= len(a); i++) {
+		var cur = make([]int, len(b)+1)
+		cur[0] = i
+		for (var j = 1; j <= len(b); j++) {
+			var cost = 1
+			if (a[i-1] == b[j-1]) {
+				cost = 0
+			}
+			cur[j] = min(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
 }
 
 // validateUnknownParent diagnoses an extends whose parent no graph
@@ -14256,7 +14411,7 @@ func (h: *GeckoInherit) helperNames(info: *GeckoClassInfo): []string {
 
 // graphShape reports whether a graph declares name as a shape or
 // alias rather than a class.
-func (h: *GeckoInherit) graphShape(graph: *GeckoPackageGraph, name: string): boolean {
+func (h: *GeckoInherit) graphShape(graph: *GeckoPackageGraph, name: string): bool {
 	if (graph == null) {
 		return false
 	}
@@ -14290,7 +14445,7 @@ func (h: *GeckoInherit) cutEmbedding(info: *GeckoClassInfo) {
 
 // hasSuperCall reports whether the constructor calls super(...),
 // which the class parser already rewrote to the parent assignment.
-func (h: *GeckoInherit) hasSuperCall(info: *GeckoClassInfo): boolean {
+func (h: *GeckoInherit) hasSuperCall(info: *GeckoClassInfo): bool {
 	if (info.ctorDecl == null || info.ctorDecl.Body == null) {
 		return false
 	}
@@ -14304,7 +14459,7 @@ func (h: *GeckoInherit) hasSuperCall(info: *GeckoClassInfo): boolean {
 
 // isSuperAssign recognizes the parent assignment super(...) and the
 // implicit parent construction lower to.
-func (h: *GeckoInherit) isSuperAssign(info: *GeckoClassInfo, stmt: Stmt): boolean {
+func (h: *GeckoInherit) isSuperAssign(info: *GeckoClassInfo, stmt: Stmt): bool {
 	var assign, ok = stmt.(*AssignStmt)
 	if (!ok || info.parent == "") {
 		return false
@@ -14398,7 +14553,7 @@ func (h: *GeckoInherit) canonType(typ: string): string {
 			variants = append(variants, GeckoCanonVariant{info.sourceName, info.id})
 		}
 	}
-	sort.Slice(variants, func(i: int, j: int): boolean {
+	sort.Slice(variants, func(i: int, j: int): bool {
 		return len(variants[i].spelling) > len(variants[j].spelling)
 	})
 	for (var _, v = range variants) {
@@ -14434,7 +14589,7 @@ func (h: *GeckoInherit) canonType(typ: string): string {
 	return typ
 }
 
-func isIdentByte(c: byte): boolean {
+func isIdentByte(c: byte): bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
@@ -14446,7 +14601,7 @@ func isIdentByte(c: byte): boolean {
  * the bind closure is the override's own method value, which the
  * type checker verifies against the slot.
  */
-func (h: *GeckoInherit) signatureCompatible(base: GeckoVisibleMethod, override: *FuncDecl): boolean {
+func (h: *GeckoInherit) signatureCompatible(base: GeckoVisibleMethod, override: *FuncDecl): bool {
 	if (base.decl.Type == null || override.Type == null) {
 		return false
 	}
@@ -14630,7 +14785,7 @@ func cloneFuncType(ft: *FuncType): *FuncType {
 // generatedParams renames a method's parameters to fresh names for
 // a generated wrapper, returning the fields and the argument
 // expressions forwarding them.
-func generatedParams(pos: Pos, decl: *FuncDecl): ([]*Field, []Expr, boolean) {
+func generatedParams(pos: Pos, decl: *FuncDecl): ([]*Field, []Expr, bool) {
 	var fields: []*Field
 	var args: []Expr
 	var variadic = false
@@ -14763,7 +14918,7 @@ func (h: *GeckoInherit) ctorClass(name: string): *GeckoClassInfo {
 
 // funcTypeParts splits a "func(a, b) r" spelling into parameter and
 // result type spellings, for calls through a function-typed value.
-func funcTypeParts(typ: string): ([]string, []string, boolean) {
+func funcTypeParts(typ: string): ([]string, []string, bool) {
 	if (!strings.HasPrefix(typ, "func(")) {
 		return null, null, false
 	}
@@ -14784,7 +14939,7 @@ func funcTypeParts(typ: string): ([]string, []string, boolean) {
 
 // packageMember reads lib.Name as an imported package member when
 // lib is a package binding of this file.
-func (h: *GeckoInherit) packageMember(sel: *SelectorExpr): (string, boolean) {
+func (h: *GeckoInherit) packageMember(sel: *SelectorExpr): (string, bool) {
 	var name, ok = sel.X.(*Name)
 	if (!ok) {
 		return "", false
@@ -15128,7 +15283,7 @@ func (h: *GeckoInherit) transformFuncDecl(decl: *FuncDecl) {
 	h.results = h.results[:len(h.results)-1]
 }
 
-func (h: *GeckoInherit) transformVarDecl(decl: *VarDecl, declare: boolean) {
+func (h: *GeckoInherit) transformVarDecl(decl: *VarDecl, declare: bool) {
 	var expected = ""
 	if (decl.Type != null) {
 		expected = geckoTypeString(decl.Type)
@@ -15751,7 +15906,7 @@ func (h: *GeckoInherit) transformNameCall(call: *CallExpr, name: *Name): (Expr, 
 	return call, h.exprType(call)
 }
 
-func isSuperExpr(x: Expr): boolean {
+func isSuperExpr(x: Expr): bool {
 	var name, ok = x.(*Name)
 	return ok && name.Value == "super"
 }
@@ -15764,7 +15919,7 @@ func (h: *GeckoInherit) superReceiver(pos: Pos, info: *GeckoClassInfo): Expr {
 
 // checkMemberAccess diagnoses using a private member of a class
 // defined in another package, where the lowered name would leak.
-func (h: *GeckoInherit) checkMemberAccess(pos: Pos, defining: *GeckoClassInfo, source: string, exported: boolean): boolean {
+func (h: *GeckoInherit) checkMemberAccess(pos: Pos, defining: *GeckoClassInfo, source: string, exported: bool): bool {
 	if (defining == null || exported) {
 		return true
 	}
@@ -16118,7 +16273,7 @@ func (h: *GeckoInherit) setInferredElemType(lit: *CompositeLit, joined: string) 
 // first, for composite-literal field types.
 func (h: *GeckoInherit) visibleFields(info: *GeckoClassInfo): []GeckoVisibleField {
 	var out: []GeckoVisibleField
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (var _, cur = range h.chain(info)) {
 		for (var _, field = range h.structField[cur.id]) {
 			if (field.name == cur.parentEmbed && cur.parent != "") {
@@ -16169,21 +16324,21 @@ func initName(info: *GeckoClassInfo): string {
 // superName is the static parent-implementation helper of a class
 // for one visible method, exported only when both class and
 // method are, so a private method never leaks through it.
-func superName(info: *GeckoClassInfo, source: string, exported: boolean): string {
+func superName(info: *GeckoClassInfo, source: string, exported: bool): string {
 	if (info.exported && exported) {
 		return "GeckoSuper" + info.sourceName + encodeName(source)
 	}
 	return "_geckoSuper" + encodeName(info.sourceName) + encodeName(source)
 }
 
-func bindSuperName(info: *GeckoClassInfo, source: string, exported: boolean): string {
+func bindSuperName(info: *GeckoClassInfo, source: string, exported: bool): string {
 	if (info.exported && exported) {
 		return "GeckoBindSuper" + info.sourceName + encodeName(source)
 	}
 	return "_geckoBindSuper" + encodeName(info.sourceName) + encodeName(source)
 }
 
-func methodBindName(info: *GeckoClassInfo, source: string, exported: boolean): string {
+func methodBindName(info: *GeckoClassInfo, source: string, exported: bool): string {
 	if (info.exported && exported) {
 		return "GeckoMethod" + info.sourceName + encodeName(source)
 	}
@@ -16235,7 +16390,7 @@ func (h: *GeckoInherit) exportedUpcastName(sub: *GeckoClassInfo, ancestor: *Geck
 
 // samePackage reports whether two classes are defined in one
 // package. A synthetic class of this package has pkgPath "".
-func (h: *GeckoInherit) samePackage(a: *GeckoClassInfo, b: *GeckoClassInfo): boolean {
+func (h: *GeckoInherit) samePackage(a: *GeckoClassInfo, b: *GeckoClassInfo): bool {
 	var pa, pb = a.pkgPath, b.pkgPath
 	if (pa == "") {
 		pa = h.ownPath
@@ -16251,7 +16406,7 @@ func (h: *GeckoInherit) samePackage(a: *GeckoClassInfo, b: *GeckoClassInfo): boo
 // subobject.
 func (h: *GeckoInherit) embedPath(info: *GeckoClassInfo, ancestor: *GeckoClassInfo): []string {
 	var path: []string
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (var cur = info; cur != null && cur != ancestor && !seen[cur.id]; cur = h.classes[cur.parent]) {
 		seen[cur.id] = true
 		path = append(path, cur.parentEmbed)
@@ -16303,21 +16458,21 @@ func (h: *GeckoInherit) initCall(pos: Pos, info: *GeckoClassInfo, expr: Expr): E
 
 // superCallTarget is the super helper of parent for source, in
 // this package or exported from parent's package.
-func (h: *GeckoInherit) superCallTarget(pos: Pos, parent: *GeckoClassInfo, source: string, exported: boolean): Expr {
+func (h: *GeckoInherit) superCallTarget(pos: Pos, parent: *GeckoClassInfo, source: string, exported: bool): Expr {
 	if (parent.qualifier == "") {
 		return NewName(pos, superName(parent, source, exported))
 	}
 	return geckoSelectNode(pos, NewName(pos, parent.qualifier), superName(parent, source, exported))
 }
 
-func (h: *GeckoInherit) bindSuperTarget(pos: Pos, parent: *GeckoClassInfo, source: string, exported: boolean): Expr {
+func (h: *GeckoInherit) bindSuperTarget(pos: Pos, parent: *GeckoClassInfo, source: string, exported: bool): Expr {
 	if (parent.qualifier == "") {
 		return NewName(pos, bindSuperName(parent, source, exported))
 	}
 	return geckoSelectNode(pos, NewName(pos, parent.qualifier), bindSuperName(parent, source, exported))
 }
 
-func (h: *GeckoInherit) methodBindTarget(pos: Pos, defining: *GeckoClassInfo, source: string, exported: boolean): Expr {
+func (h: *GeckoInherit) methodBindTarget(pos: Pos, defining: *GeckoClassInfo, source: string, exported: bool): Expr {
 	if (defining.qualifier == "") {
 		return NewName(pos, methodBindName(defining, source, exported))
 	}
@@ -16555,7 +16710,7 @@ func (h: *GeckoInherit) generatedDecls(): []Decl {
 // method can be generated here: the implementation is in this
 // package segment, or the method is exported so the defining
 // package's exported super helper can be delegated to.
-func (h: *GeckoInherit) superHelperWanted(info: *GeckoClassInfo, method: GeckoVisibleMethod): boolean {
+func (h: *GeckoInherit) superHelperWanted(info: *GeckoClassInfo, method: GeckoVisibleMethod): bool {
 	if (h.samePackage(info, method.defining)) {
 		return true
 	}
@@ -16632,7 +16787,7 @@ func (h: *GeckoInherit) methodBindDecl(info: *GeckoClassInfo, method: *FuncDecl)
 	var pos = info.pos
 	var source = methodSource(info, method)
 	return h.bindFuncDecl(pos, methodBindName(info, source, method.Name != null && geckoTitle(method.Name.Value) == method.Name.Value), info,
-		func(args: []Expr, variadic: boolean): Expr {
+		func(args: []Expr, variadic: bool): Expr {
 			var call = geckoCallNode(pos,
 				geckoSelectNode(pos, NewName(pos, "_geckoSelf"), method.Name.Value), args)
 			call.HasDots = variadic
@@ -16645,7 +16800,7 @@ func (h: *GeckoInherit) methodBindDecl(info: *GeckoClassInfo, method: *FuncDecl)
 func (h: *GeckoInherit) bindSuperDecl(info: *GeckoClassInfo, method: GeckoVisibleMethod): Decl {
 	var pos = info.pos
 	return h.bindFuncDecl(pos, bindSuperName(info, method.source, method.exported), info,
-		func(args: []Expr, variadic: boolean): Expr {
+		func(args: []Expr, variadic: bool): Expr {
 			var call = geckoCallNode(pos, NewName(pos, superName(info, method.source, method.exported)),
 				append([]Expr{NewName(pos, "_geckoSelf")}, args...))
 			call.HasDots = variadic
@@ -16656,7 +16811,7 @@ func (h: *GeckoInherit) bindSuperDecl(info: *GeckoClassInfo, method: GeckoVisibl
 // bindFuncDecl generates func(self *Class) func(args...) results
 // whose returned closure captures the receiver, matching
 // method-value binding.
-func (h: *GeckoInherit) bindFuncDecl(pos: Pos, name: string, info: *GeckoClassInfo, makeCall: func(_: []Expr, _: boolean): Expr, decl: *FuncDecl): Decl {
+func (h: *GeckoInherit) bindFuncDecl(pos: Pos, name: string, info: *GeckoClassInfo, makeCall: func(_: []Expr, _: bool): Expr, decl: *FuncDecl): Decl {
 	var params, args, variadic = generatedParams(pos, decl)
 	var inner = new(FuncType)
 	inner.expr.node.pos = pos
@@ -17003,7 +17158,7 @@ func (h: *GeckoInherit) delegatedClosure(pos: Pos, info: *GeckoClassInfo, virtua
 // below ancestor, that lives in another package: the class
 // whose exported upcast helper crosses the rest of the chain.
 func (h: *GeckoInherit) boundaryAncestor(info: *GeckoClassInfo, ancestor: *GeckoClassInfo): *GeckoClassInfo {
-	var seen = make(map[string]boolean)
+	var seen = make(map[string]bool)
 	for (var cur = h.classes[info.parent]; cur != null && cur != ancestor && !seen[cur.id]; cur = h.classes[cur.parent]) {
 		seen[cur.id] = true
 		if (cur.qualifier != "") {
@@ -17015,7 +17170,7 @@ func (h: *GeckoInherit) boundaryAncestor(info: *GeckoClassInfo, ancestor: *Gecko
 
 // upcastDecl returns the address of the ancestor subobject,
 // nil-safely. The object is shared, never copied.
-func (h: *GeckoInherit) upcastDecl(info: *GeckoClassInfo, ancestor: *GeckoClassInfo, exported: boolean): Decl {
+func (h: *GeckoInherit) upcastDecl(info: *GeckoClassInfo, ancestor: *GeckoClassInfo, exported: bool): Decl {
 	var pos = info.pos
 	var name = upcastName(info, ancestor)
 	if (exported) {
@@ -17398,12 +17553,12 @@ func (p: *Parser) stmtList(): (list: []Stmt) {
  *
  * argList = [ arg { "," arg } [ "..." ] [ "," ] ] ")" .
  */
-func (p: *Parser) argList(): (list: []Expr, hasDots: boolean) {
+func (p: *Parser) argList(): (list: []Expr, hasDots: bool) {
 	if (trace) {
 		defer p.trace("argList")()
 	}
 	p.xnest++
-	p.list("argument list", _Comma, _Rparen, func(): boolean {
+	p.list("argument list", _Comma, _Rparen, func(): bool {
 		list = append(list, p.expr())
 		hasDots = p.got(_DotDotDot)
 		return hasDots
@@ -17532,7 +17687,7 @@ func (p: *Parser) exprList(): Expr {
  *
  * typeList = arg { "," arg } [ "," ] .
  */
-func (p: *Parser) typeList(strict: boolean): (x: Expr, comma: boolean) {
+func (p: *Parser) typeList(strict: bool): (x: Expr, comma: bool) {
 	if (trace) {
 		defer p.trace("typeList")()
 	}
@@ -17606,7 +17761,7 @@ func UnpackListExpr(x: Expr): []Expr {
 
 // Migration note: forwarding for the embedded scanner field;
 // embedding promotion has no native Gecko spelling.
-func (x: *Parser) atIdentChar(): boolean {
+func (x: *Parser) atIdentChar(): bool {
 	return x.scanner.atIdentChar()
 }
 
@@ -17636,7 +17791,7 @@ func (x: *Parser) errorf(format: string, args: ...any) {
 
 // Migration note: forwarding for the embedded scanner field;
 // embedding promotion has no native Gecko spelling.
-func (x: *Parser) escape(quote: rune): boolean {
+func (x: *Parser) escape(quote: rune): bool {
 	return x.scanner.escape(quote)
 }
 
@@ -17678,7 +17833,7 @@ func (x: *Parser) nextch() {
 
 // Migration note: forwarding for the embedded scanner field;
 // embedding promotion has no native Gecko spelling.
-func (x: *Parser) number(seenPoint: boolean) {
+func (x: *Parser) number(seenPoint: bool) {
 	x.scanner.number(seenPoint)
 }
 
@@ -17708,13 +17863,13 @@ func (x: *Parser) segment(): string {
 
 // Migration note: forwarding for the embedded scanner field;
 // embedding promotion has no native Gecko spelling.
-func (x: *Parser) setLit(kind: LitKind, ok: boolean) {
+func (x: *Parser) setLit(kind: LitKind, ok: bool) {
 	x.scanner.setLit(kind, ok)
 }
 
 // Migration note: forwarding for the embedded scanner field;
 // embedding promotion has no native Gecko spelling.
-func (x: *Parser) skipComment(): boolean {
+func (x: *Parser) skipComment(): bool {
 	return x.scanner.skipComment()
 }
 

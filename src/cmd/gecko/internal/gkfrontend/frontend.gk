@@ -394,7 +394,7 @@ func gkGeckoWordColor(word: string): string {
 		"public", "private", "protected", "readonly": {
 		return gkColorBrightBlue
 	}
-	case "string", "number", "int", "boolean", "byte", "float", "float64", "rune",
+	case "string", "number", "int", "bool", "byte", "float", "float64", "rune",
 		"error", "any", "void", "true", "false", "nil", "null": {
 		return gkColorBrightCyan
 	}
@@ -609,7 +609,7 @@ func gkIsKnownGkDocTypeWord(word: string, declared: map[string]bool): bool {
 	switch (word) {
 	case "String", "string", "Number", "number", "float", "float32", "float64",
 		"Int", "int", "int8", "int16", "int32", "int64", "uint", "uint8",
-		"uint16", "uint32", "uint64", "uintptr", "Boolean", "boolean", "bool",
+		"uint16", "uint32", "uint64", "uintptr", "bool",
 		"Byte", "byte", "rune", "Any", "any", "error", "complex64", "complex128",
 		"map", "chan", "func", "interface": {
 		return true
@@ -847,6 +847,7 @@ interface GkExport {
 
 interface GkField {
 	name: string
+	modifier: string
 	typeTokens: []GkToken
 	/**
 	 * embedded marks a bare embedded type in a shape ("Point",
@@ -854,7 +855,7 @@ interface GkField {
 	 * typeTokens spell the whole embedded type. It is not a named
 	 * field, so exporting the shape does not export it as one.
 	 */
-	embedded: boolean
+	embedded: bool
 }
 
 interface GkInterface {
@@ -865,12 +866,14 @@ interface GkInterface {
 
 interface GkParam {
 	name: string
+	modifier: string
 	typeTokens: []GkToken
 	property: bool
 }
 
 interface GkMethod {
 	name: string
+	modifier: string
 	params: []GkParam
 	resultTokens: []GkToken
 	body: *GkBlock
@@ -1039,7 +1042,7 @@ func gkMapTypeTokens(tokens: []GkToken): string {
 		case "Int", "int": {
 			text = "int"
 		}
-		case "Boolean", "boolean", "bool": {
+		case "bool": {
 			text = "bool"
 		}
 		case "Byte", "byte": {
@@ -1306,6 +1309,23 @@ func (s: *GkAnnotationScanner) failSpan(from: GkToken, to: GkToken, msg: string)
  * scanArrow validates `(params): Result => { ... }` function literals,
  * including IIFE forms such as `((v: int) => { ... })(3)`.
  */
+// gkMatchOpenParen finds the "(" matching the ")" at close, or -1.
+func gkMatchOpenParen(tokens: []GkToken, close: int): int {
+	var depth: int = 0
+	var i: int
+	for (i = close; i >= 0; i--) {
+		if (gkIsPunctToken(tokens[i], ")")) {
+			depth++
+		} else if (gkIsPunctToken(tokens[i], "(")) {
+			depth--
+			if (depth == 0) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func (s: *GkAnnotationScanner) scanArrow(i: int, to: int): int {
 	var arrow: GkToken = s.tokens[i]
 	var closeParen: int = -1
@@ -1313,6 +1333,22 @@ func (s: *GkAnnotationScanner) scanArrow(i: int, to: int): int {
 	for (k = i - 1; k >= 0; k--) {
 		if (!gkIsPunctToken(s.tokens[k], ")")) {
 			continue
+		}
+		/**
+		 * A result annotation can hold its own parentheses:
+		 * "(x: int): func(int): int => ..." and
+		 * "(x: int): (int, string) => ...". The close paren of
+		 * a func type or of the parenthesized result is not the
+		 * parameter list; its matching open follows "func" or
+		 * the result ":", so keep searching for the real one.
+		 */
+		var matchOpen: int = gkMatchOpenParen(s.tokens, k)
+		if (matchOpen > 0) {
+			var before: int = gkPrevSignificantIndex(s.tokens, matchOpen)
+			if (before >= 0 && (gkIsIdentToken(s.tokens[before], "func") ||
+				gkIsPunctToken(s.tokens[before], ":"))) {
+				continue
+			}
 		}
 		var next: int = gkSkipTriviaIndex(s.tokens, k+1)
 		if (next < i && gkIsPunctToken(s.tokens[next], ":")) {
@@ -1751,6 +1787,12 @@ func (s: *GkAnnotationScanner) scanPart(from: int, to: int, mode: gkAnnotationMo
 		}
 	}
 	case gkGroupFuncParams: {
+		if (gkSignificantCount(s.tokens, first, last) == 1 && s.tokens[first].kind == gkTokenIdent &&
+			gkGraphIsTypeWord(s.tokens[first].text)) {
+			// "func(int): int" names no parameter: the bare type
+			// is the parameter type, already explicit.
+			return
+		}
 		if (gkSignificantCount(s.tokens, first, last) == 1 && s.tokens[first].kind == gkTokenIdent) {
 			if (s.typed) {
 				s.fail(s.tokens[first], `typed mode requires explicit types: use '${s.tokens[first].text}: Type'`)
@@ -1932,7 +1974,7 @@ func gkPrimitiveTypeLabel(tokens: []GkToken): string {
 		return "number"
 	}
 	case "bool": {
-		return "boolean"
+		return "bool"
 	}
 	case "byte": {
 		return "byte"
@@ -1956,7 +1998,7 @@ func gkLiteralTypeMismatch(expected: string, actual: string): bool {
 	case "string": {
 		return actual != "string"
 	}
-	case "boolean": {
+	case "bool": {
 		return actual != "bool"
 	}
 	case "int": {
@@ -2451,13 +2493,13 @@ func gkParseESImports(tokens: []GkToken, file: string, src: []byte): (_gkret0: [
 interface ImportResolver {
 	modulePath: string
 	sourceBase: string
-	shortLocal: boolean
+	shortLocal: bool
 	aliases: map[string][]string
 	packages: map[string]bool
 	dependencies: map[string]bool
 }
 
-func NewImportResolver(modulePath: string, sourceBase: string, shortLocal: boolean, aliases: map[string][]string, sources: []string, dependencies: map[string]bool): *ImportResolver {
+func NewImportResolver(modulePath: string, sourceBase: string, shortLocal: bool, aliases: map[string][]string, sources: []string, dependencies: map[string]bool): *ImportResolver {
 	var packages: map[string]bool = map[string]bool{}
 	var source: string
 	for (source of sources) {
@@ -2916,7 +2958,10 @@ interface GkParser {
 }
 
 func Parse(src: []byte, file: string): (_gkret0: *File, _gkret1: error) {
-	return ParseWithMode(src, file, false)
+	// Formatting parses through here: it stays mode-agnostic and
+	// normalizes retired spellings (boolean to bool) instead of
+	// rejecting them, so build-only validation is off.
+	return gkParseMode(src, file, false, true, false)
 }
 
 /**
@@ -2925,7 +2970,7 @@ func Parse(src: []byte, file: string): (_gkret0: *File, _gkret1: error) {
  * arrow parameter. Formatting always uses Parse so it stays mode-agnostic.
  */
 func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gkret1: error) {
-	return gkParseMode(src, file, typed, true)
+	return gkParseMode(src, file, typed, true, true)
 }
 
 /**
@@ -2936,7 +2981,7 @@ func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gk
  * compiling the file.
  */
 func ParseForPackage(src: []byte, file: string, typed: bool): (_gkret0: *File, _gkret1: error) {
-	return gkParseMode(src, file, typed, false)
+	return gkParseMode(src, file, typed, false, true)
 }
 
 /**
@@ -3000,7 +3045,349 @@ func gkValidateComplexity(src: []byte, file: string, tokens: []GkToken): error {
 	return null
 }
 
-func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool): (_gkret0: *File, _gkret1: error) {
+/**
+ * gkClassAccess is what member-access validation knows about one
+ * class declared in this file: its token range, its constructor
+ * range, and the members its modifiers restrict. Classes declared
+ * in another file or package are not here: like null safety before
+ * the package pass, this check proves the same-file contract and
+ * leaves the rest to the package boundary (members stay unexported
+ * until exported by name).
+ */
+interface gkClassAccess {
+	name: string
+	parent: string
+	start: int
+	end: int
+	ctorStart: int
+	ctorEnd: int
+	privateMembers: map[string]bool
+	protectedMembers: map[string]bool
+	readonlyFields: map[string]bool
+}
+
+func gkModifierHas(modifier: string, word: string): bool {
+	var part: string
+	for (part of strings.Fields(modifier)) {
+		if (part == word) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * gkValidateClassAccess enforces the constructor parameter
+ * properties and member modifiers: public is the open spelling,
+ * private members are reachable only inside their class, protected
+ * members also inside subclasses, and a readonly field is assigned
+ * only through this in its own constructor. Without this the
+ * modifiers parsed and then lied: private read from anywhere and
+ * readonly reassigned freely.
+ */
+func gkValidateClassAccess(src: []byte, file: string, tokens: []GkToken, parsed: *File): error {
+	var classes: map[string]*gkClassAccess = map[string]*gkClassAccess{}
+	var order: []*gkClassAccess = []*gkClassAccess{}
+	var decl: GkDecl
+	for (decl of parsed.decls) {
+		if (decl.kind != gkDeclClass || decl.class == null) {
+			continue
+		}
+		var class: *GkClass = decl.class
+		var access: *gkClassAccess = &gkClassAccess{
+			name: class.name, parent: class.parent,
+			privateMembers: map[string]bool{},
+			protectedMembers: map[string]bool{},
+			readonlyFields: map[string]bool{},
+		}
+		if (len(decl.raw) > 0) {
+			access.start = decl.raw[0].offset
+			access.end = decl.raw[len(decl.raw)-1].end
+		}
+		var field: GkField
+		for (field of class.fields) {
+			if (gkModifierHas(field.modifier, "private")) {
+				access.privateMembers[field.name] = true
+			}
+			if (gkModifierHas(field.modifier, "protected")) {
+				access.protectedMembers[field.name] = true
+			}
+			if (gkModifierHas(field.modifier, "readonly")) {
+				access.readonlyFields[field.name] = true
+			}
+		}
+		var method: *GkMethod
+		for (method of class.methods) {
+			if (method.ctor) {
+				var param: GkParam
+				for (param of method.params) {
+					if (!param.property) {
+						continue
+					}
+					if (gkModifierHas(param.modifier, "private")) {
+						access.privateMembers[param.name] = true
+					}
+					if (gkModifierHas(param.modifier, "protected")) {
+						access.protectedMembers[param.name] = true
+					}
+					if (gkModifierHas(param.modifier, "readonly")) {
+						access.readonlyFields[param.name] = true
+					}
+				}
+				// The constructor body range inside the class tokens.
+				var i: int
+				for (i = 0; i < len(decl.raw); i++) {
+					if (gkIsIdentToken(decl.raw[i], "constructor")) {
+						var j: int
+						for (j = i + 1; j < len(decl.raw); j++) {
+							if (gkIsPunctToken(decl.raw[j], "{")) {
+								var close: int = gkMatchDelimiter(decl.raw, j)
+								if (close > j) {
+									access.ctorStart = decl.raw[j].offset
+									access.ctorEnd = decl.raw[close].end
+								}
+								break
+							}
+						}
+						break
+					}
+				}
+				continue
+			}
+			if (gkModifierHas(method.modifier, "private")) {
+				access.privateMembers[method.name] = true
+			}
+			if (gkModifierHas(method.modifier, "protected")) {
+				access.protectedMembers[method.name] = true
+			}
+		}
+		classes[class.name] = access
+		order = append(order, access)
+	}
+	if (len(order) == 0) {
+		return null
+	}
+	// Variables whose class this file can read: an annotation or a
+	// construction. Anything else keeps the compiler's semantics.
+	var varClass: map[string]string = map[string]string{}
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		var next: int = gkSkipTriviaIndex(tokens, i+1)
+		if (next >= len(tokens)) {
+			continue
+		}
+		if (gkIsPunctToken(tokens[next], "=")) {
+			var value: int = gkSkipTriviaIndex(tokens, next+1)
+			if (value < len(tokens) && gkIsIdentToken(tokens[value], "new")) {
+				var classTok: int = gkSkipTriviaIndex(tokens, value+1)
+				if (classTok < len(tokens) && classes[tokens[classTok].text] != null) {
+					varClass[tok.text] = tokens[classTok].text
+				}
+			}
+			continue
+		}
+		if (gkIsPunctToken(tokens[next], ":")) {
+			var typeTok: int = gkSkipTriviaIndex(tokens, next+1)
+			if (typeTok < len(tokens) && gkIsPunctToken(tokens[typeTok], "*")) {
+				typeTok = gkSkipTriviaIndex(tokens, typeTok+1)
+			}
+			if (typeTok < len(tokens) && tokens[typeTok].kind == gkTokenIdent &&
+				classes[tokens[typeTok].text] != null) {
+				varClass[tok.text] = tokens[typeTok].text
+			}
+		}
+	}
+	for (i = 0; i < len(tokens); i++) {
+		var tok2: GkToken = tokens[i]
+		if (tok2.kind != gkTokenIdent) {
+			continue
+		}
+		var dot: int = gkSkipTriviaIndex(tokens, i+1)
+		if (dot >= len(tokens) ||
+			!(gkIsPunctToken(tokens[dot], ".") || gkIsPunctToken(tokens[dot], "?."))) {
+			continue
+		}
+		var memberTok: int = gkSkipTriviaIndex(tokens, dot+1)
+		if (memberTok >= len(tokens) || tokens[memberTok].kind != gkTokenIdent) {
+			continue
+		}
+		var member: string = tokens[memberTok].text
+		var enclosing: *gkClassAccess = null
+		var candidate: *gkClassAccess
+		for (candidate of order) {
+			if (tok2.offset >= candidate.start && tok2.offset < candidate.end) {
+				enclosing = candidate
+			}
+		}
+		var receiverClass: string = varClass[tok2.text]
+		if (tok2.text == "this" && enclosing != null) {
+			receiverClass = enclosing.name
+		}
+		if (receiverClass == "") {
+			continue
+		}
+		// Walk the receiver hierarchy to the defining class.
+		var defining: *gkClassAccess = null
+		var visibility: string = ""
+		var readonly: bool = false
+		var cur: *gkClassAccess = classes[receiverClass]
+		var hops: int = 0
+		while (cur != null && hops < 64) {
+			hops++
+			if (cur.privateMembers[member]) {
+				defining = cur
+				visibility = "private"
+				readonly = cur.readonlyFields[member]
+				break
+			}
+			if (cur.protectedMembers[member]) {
+				defining = cur
+				visibility = "protected"
+				readonly = cur.readonlyFields[member]
+				break
+			}
+			if (cur.readonlyFields[member]) {
+				defining = cur
+				readonly = true
+				break
+			}
+			var parentName: string = cur.parent
+			if (var at: int = strings.LastIndex(parentName, "."); at >= 0) {
+				parentName = parentName[at+1:]
+			}
+			cur = classes[parentName]
+		}
+		if (defining == null) {
+			continue
+		}
+		if (visibility != "") {
+			var allowed: bool = enclosing != null && enclosing.name == defining.name
+			if (!allowed && visibility == "protected" && enclosing != null) {
+				var walk: *gkClassAccess = enclosing
+				var walkHops: int = 0
+				while (walk != null && walkHops < 64) {
+					walkHops++
+					if (walk.name == defining.name) {
+						allowed = true
+						break
+					}
+					var walkParent: string = walk.parent
+					if (var at2: int = strings.LastIndex(walkParent, "."); at2 >= 0) {
+						walkParent = walkParent[at2+1:]
+					}
+					walk = classes[walkParent]
+				}
+			}
+			if (!allowed) {
+				return gkSyntaxErrorAt(src, file, tokens[memberTok].offset, tokens[memberTok].end,
+					`${member} is ${visibility} to class ${defining.name}: access it through a method of ${defining.name}, or declare it public`)
+			}
+		}
+		if (readonly) {
+			var after: int = gkSkipTriviaIndex(tokens, memberTok+1)
+			var assigns: bool = false
+			if (after < len(tokens) && tokens[after].kind == gkTokenPunct) {
+				switch (tokens[after].text) {
+				case "=", "+=", "-=", "*=", "/=", "%=": {
+					assigns = true
+				}
+				}
+				if ((tokens[after].text == "+" || tokens[after].text == "-") &&
+					after+1 < len(tokens) && tokens[after+1].text == tokens[after].text &&
+					tokens[after+1].offset == tokens[after].end) {
+					assigns = true
+				}
+			}
+			var inCtor: bool = tok2.text == "this" && defining.ctorStart > 0 &&
+				tok2.offset >= defining.ctorStart && tok2.offset < defining.ctorEnd
+			if (assigns && !inCtor) {
+				return gkSyntaxErrorAt(src, file, tokens[memberTok].offset, tokens[memberTok].end,
+					`${member} is readonly in class ${defining.name}: assign it in the ${defining.name} constructor, or remove readonly`)
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * gkValidateIncrementStatements locks ++ and -- to statements:
+ * "var j = i++" and "++i" are errors that teach the statement
+ * form, instead of a parser complaint about an unexpected token.
+ * A for post clause ("for (i = 0; i < 3; i++)") is a statement
+ * position and stays valid.
+ */
+func gkValidateIncrementStatements(src: []byte, file: string, tokens: []GkToken): error {
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		// The lexer emits single-character punctuation, so ++ and
+		// -- arrive as two adjacent tokens.
+		if (tok.kind != gkTokenPunct || (tok.text != "+" && tok.text != "-") ||
+			i+1 >= len(tokens) || tokens[i+1].kind != gkTokenPunct ||
+			tokens[i+1].text != tok.text || tokens[i+1].offset != tok.end) {
+			continue
+		}
+		var op: string = tok.text + tok.text
+		var prev: int = gkPrevSignificantIndex(tokens, i)
+		var next: int = gkSkipTriviaIndex(tokens, i+2)
+		if (prev >= 0 && tokens[prev].kind == gkTokenIdent) {
+			// Postfix: valid only where a statement ends right
+			// after it (newline, semicolon, brace, or the close
+			// of a for header).
+			var before: int = prev - 1
+			for (before >= 0 && tokens[before].kind == gkTokenComment) {
+				before--
+			}
+			if (before >= 0 && tokens[before].kind != gkTokenNewline &&
+				!gkIsPunctToken(tokens[before], ";") &&
+				!gkIsPunctToken(tokens[before], "{") &&
+				!gkIsPunctToken(tokens[before], "}")) {
+				return gkSyntaxErrorAt(src, file, tok.offset, tokens[i+1].end,
+					`${tokens[prev].text}${op} is a statement, not an expression: write '${tokens[prev].text}${op}' on its own line, then use ${tokens[prev].text}`)
+			}
+			var after: int = i + 2
+			for (after < len(tokens) && tokens[after].kind == gkTokenComment) {
+				after++
+			}
+			if (after < len(tokens) && tokens[after].kind != gkTokenNewline &&
+				!gkIsPunctToken(tokens[after], ";") &&
+				!gkIsPunctToken(tokens[after], "}") &&
+				!gkIsPunctToken(tokens[after], ")")) {
+				return gkSyntaxErrorAt(src, file, tok.offset, tokens[i+1].end,
+					`${tokens[prev].text}${op} is a statement, not an expression: write '${tokens[prev].text}${op}' on its own line, then use ${tokens[prev].text}`)
+			}
+			continue
+		}
+		if (next < len(tokens) && tokens[next].kind == gkTokenIdent) {
+			return gkSyntaxErrorAt(src, file, tok.offset, tokens[i+1].end,
+				`prefix ${op} is not Gecko syntax: write '${tokens[next].text}${op}' as a statement`)
+		}
+	}
+	return null
+}
+
+/**
+ * gkValidateBoolSpelling rejects the retired boolean type name in
+ * builds: bool is the one name, so the diagnostic teaches it instead
+ * of accepting a second spelling. Formatting does not run this: it
+ * normalizes boolean to bool, which is how old code migrates.
+ */
+func gkValidateBoolSpelling(src: []byte, file: string, tokens: []GkToken): error {
+	var tok: GkToken
+	for (tok of tokens) {
+		if (tok.kind == gkTokenIdent && tok.text == "boolean") {
+			return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+				`boolean is not a type in Gecko: use bool`)
+		}
+	}
+	return null
+}
+
+func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool, forBuild: bool): (_gkret0: *File, _gkret1: error) {
 	var lexer: *GkLexer = gkNewLexer(src)
 	var tokens: []GkToken
 	for () {
@@ -3013,6 +3400,14 @@ func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool): (_
 	var complexityErr: error = gkValidateComplexity(src, file, tokens)
 	if (complexityErr != null) {
 		return null, complexityErr
+	}
+	if (forBuild) {
+		if (var boolErr: error = gkValidateBoolSpelling(src, file, tokens); boolErr != null) {
+			return null, boolErr
+		}
+		if (var incErr: error = gkValidateIncrementStatements(src, file, tokens); incErr != null) {
+			return null, incErr
+		}
 	}
 	var p: *GkParser = &GkParser{sourceFile: file, src: src, tokens: tokens, typed: typed}
 	var parsed, err = p.parseFile()
@@ -3037,6 +3432,11 @@ func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool): (_
 	}
 	if (err = gkValidateLiteralSyntax(src, file, tokens); err != null) {
 		return null, err
+	}
+	if (forBuild) {
+		if (err = gkValidateClassAccess(src, file, tokens, parsed); err != null) {
+			return null, err
+		}
 	}
 	return parsed, null
 }
@@ -4523,7 +4923,7 @@ func (c: *GkNullCheck) typeInfo(from: int, to: int): *GkNullType {
 		switch (name) {
 		case "int", "int8", "int16", "int32", "int64",
 			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
-			"float32", "float64", "number", "string", "bool", "boolean",
+			"float32", "float64", "number", "string", "bool",
 			"byte", "rune", "void", "error", "any": {
 			info.primitive = true
 			return info
@@ -9513,6 +9913,12 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 			names__gk3 = append(names__gk3, name__gk3.text)
 			nameTokens = append(nameTokens, name__gk3)
 			p.skipTrivia()
+			if (p.cur().kind == gkTokenIdent && p.cur().text == "as") {
+				return null, p.fail(p.cur(), `export rename is not supported: 'export { ${name__gk3.text} }' exports ${name__gk3.text} under its own name; rename the declaration, or let importers write 'import { ${name__gk3.text} as other }'`)
+			}
+		}
+		if (p.cur().kind == gkTokenIdent && p.cur().text == "from") {
+			return null, p.fail(p.cur(), `re-export is not supported: import the name first, then export it with 'export { name }'`)
 		}
 	} else {
 		if (p.cur().kind != gkTokenIdent) {
@@ -9767,6 +10173,7 @@ func gkParseParams(tokens: []GkToken): []GkParam {
 			}
 		}
 		var property: bool = false
+		var modifier: string = ""
 		var modifierEnd: int = len(part)
 		if (colon >= 0) {
 			modifierEnd = colon
@@ -9775,7 +10182,10 @@ func gkParseParams(tokens: []GkToken): []GkParam {
 		for (tok__gk3 of part[:modifierEnd]) {
 			if (tok__gk3.kind == gkTokenIdent && gkIsClassModifier(tok__gk3.text)) {
 				property = true
-				break
+				if (modifier != "") {
+					modifier = modifier + " "
+				}
+				modifier = modifier + tok__gk3.text
 			}
 		}
 		if (colon >= 0) {
@@ -9788,7 +10198,7 @@ func gkParseParams(tokens: []GkToken): []GkParam {
 				}
 			}
 			if (name != "") {
-				params = append(params, GkParam{name: name, typeTokens: part[colon+1:], property: property})
+				params = append(params, GkParam{name: name, modifier: modifier, typeTokens: part[colon+1:], property: property})
 			}
 			continue
 		}
@@ -9801,7 +10211,7 @@ func gkParseParams(tokens: []GkToken): []GkParam {
 			}
 		}
 		if (name__gk2____ != "") {
-			params = append(params, GkParam{name: name__gk2____, property: property})
+			params = append(params, GkParam{name: name__gk2____, modifier: modifier, property: property})
 		}
 	}
 	return params
@@ -9999,12 +10409,18 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 			return null, p.fail(p.cur(), `expected a method or field in class ${name}`)
 		}
 		var memberStart: int = p.pos
-		if (p.cur().kind == gkTokenIdent && gkIsClassModifier(p.cur().text)) {
+		var memberModifier: string = ""
+		while (p.cur().kind == gkTokenIdent && gkIsClassModifier(p.cur().text)) {
 			var next: int = gkSkipTriviaIndex(p.tokens, p.pos+1)
 			if (next < len(p.tokens) && p.tokens[next].kind == gkTokenIdent) {
-				p.advance()
+				if (memberModifier != "") {
+					memberModifier = memberModifier + " "
+				}
+				memberModifier = memberModifier + p.advance().text
 				p.skipTrivia()
 				memberStart = p.pos
+			} else {
+				break
 			}
 		}
 		var memberName: string = p.advance().text
@@ -10015,6 +10431,7 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 			if (err != null) {
 				return null, err
 			}
+			method.modifier = memberModifier
 			if (len(pendingDoc) > 0) {
 				var hints: map[string]string
 				hints, err = p.checkGkDocParams(pendingDoc, memberName, method.params)
@@ -10069,7 +10486,7 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 			}
 			p.advance()
 		}
-		class.fields = append(class.fields, GkField{name: memberName, typeTokens: p.tokens[startField:p.pos]})
+		class.fields = append(class.fields, GkField{name: memberName, modifier: memberModifier, typeTokens: p.tokens[startField:p.pos]})
 	}
 	return null, p.fail(p.cur(), `unterminated class ${name}`)
 }
@@ -10642,7 +11059,7 @@ func (p: *GkParser) checkLoopHeader(keyword: GkToken, cond: []GkToken): error {
 			}
 			if (only.kind == gkTokenIdent) {
 				var declared: string = gkDeclaredTypeName(p.tokens, only.text)
-				if (declared != "" && declared != "bool" && declared != "boolean") {
+				if (declared != "" && declared != "bool") {
 					return p.fail(only, `while condition must be boolean: ${quote(only.text)} is ${declared}, use a comparison, as in while (${only.text} > 0)`)
 				}
 			}
@@ -10782,7 +11199,7 @@ func gkDeclaredTypeName(tokens: []GkToken, name: string): string {
 			"float32", "float64", "number", "string", "byte", "rune": {
 			return tokens[typeIdx].text
 		}
-		case "bool", "boolean": {
+		case "bool": {
 			return tokens[typeIdx].text
 		}
 		}
@@ -11594,7 +12011,7 @@ func gkConstructor(class: *GkClass): *GkMethod {
  */
 func gkIsClassModifier(text: string): bool {
 	switch (text) {
-	case "public", "private", "protected", "readonly": {
+	case "public", "private", "protected", "readonly", "override": {
 		return true
 	}
 	}
@@ -12038,7 +12455,7 @@ func gkGraphParams(tokens: []GkToken): []string {
 // type rather than a parameter name.
 func gkGraphIsTypeWord(text: string): bool {
 	switch (text) {
-	case "string", "number", "int", "boolean", "bool", "byte", "rune",
+	case "string", "number", "int", "bool", "byte", "rune",
 		"any", "error", "float64", "float32", "int64", "uint", "uintptr": {
 		return true
 	}
@@ -12149,7 +12566,7 @@ func gkGraphExprType(tokens: []GkToken, selfType: string, locals: map[string]str
 		if (tok.kind == gkTokenIdent) {
 			switch (tok.text) {
 			case "true", "false": {
-				return "boolean"
+				return "bool"
 			}
 			case "null": {
 				return "null"
@@ -13310,6 +13727,34 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 	if (strings.Contains(msg, " arguments in call to ")) {
 		return gkDiagArity(msg, diag)
 	}
+	if (strings.Contains(msg, "cannot index ")) {
+		var restIdx: string = msg[strings.Index(msg, "cannot index ")+len("cannot index "):]
+		var receiver: string = restIdx
+		var idxTyp: string = ""
+		if (var parenIdx: int = strings.Index(restIdx, " ("); parenIdx > 0) {
+			receiver = restIdx[:parenIdx]
+			idxTyp = restIdx[parenIdx+2:]
+			idxTyp = strings.TrimSuffix(idxTyp, ")")
+			idxTyp = strings.TrimPrefix(idxTyp, "variable of type ")
+			idxTyp = strings.TrimPrefix(idxTyp, "value of type ")
+		}
+		// Crossed access the other way: a shape or class value is
+		// dotted by field, never indexed by a string key.
+		var line: string = gkDiagSourceLine(diag)
+		var key: string = ""
+		if (var openIdx: int = strings.Index(line, "[\""); openIdx >= 0) {
+			var closeIdx: int = strings.Index(line[openIdx+2:], "\"]")
+			if (closeIdx > 0) {
+				key = line[openIdx+2 : openIdx+2+closeIdx]
+			}
+		}
+		if (key != "" && (strings.HasPrefix(idxTyp, "struct{") || strings.HasPrefix(idxTyp, "*"))) {
+			return receiver + " is not a map, so " + receiver + "[" + quote(key) +
+				"] does not read a field: use " + receiver + "." + key + " instead"
+		}
+		return "cannot index " + receiver + ": it has type " + gkDiagPlainType(idxTyp) +
+			", which is not a slice, array, map or string"
+	}
 	if (strings.HasPrefix(msg, "cannot use ")) {
 		return gkDiagCannotUse(msg)
 	}
@@ -13321,7 +13766,22 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 		var member2: string = strings.TrimSuffix(
 			rest[strings.Index(rest, "has no field or method ")+len("has no field or method "):], ")")
 		var typ: string = rest[:strings.Index(rest, " has no field or method")]
-		return typ + " has no field or method " + quote(member2) + " (in " + selector + "): check the spelling, or declare " + member2 + " on " + strings.TrimPrefix(typ, "*")
+		var base: string = selector
+		if (var dotAt: int = strings.LastIndex(selector, "."); dotAt > 0) {
+			base = selector[:dotAt]
+		}
+		if (strings.HasPrefix(typ, "map[") || strings.HasPrefix(typ, "map") && !strings.Contains(typ, " ")) {
+			// Crossed access: a map is indexed by key, never
+			// dotted like a shape or class.
+			return base + " is a map, so " + selector + " does not read a key: use " +
+				base + "[" + quote(member2) + "] instead"
+		}
+		if (typ == "interface{}" || typ == "any") {
+			return quote(member2) + " is not available on " + base +
+				" (in " + selector + "): " + base +
+				" holds any, so print it, or narrow it to a class or shape value first"
+		}
+		return gkDiagPlainType(typ) + " has no field or method " + quote(member2) + " (in " + selector + "): check the spelling, or declare " + member2 + " on " + strings.TrimPrefix(gkDiagPlainType(typ), "*")
 	}
 	if (strings.HasPrefix(msg, "unknown field ") &&
 		strings.Contains(msg, " in struct literal of type ")) {
@@ -13387,6 +13847,9 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 	}
 	if (strings.Contains(msg, "permits only one iteration variable")) {
 		return "for (v in xs) and for (v of xs) need a slice, array, map or string: a channel receives with 'for (v = range ch)' instead"
+	}
+	if (strings.Contains(msg, "fallthrough statement out of place")) {
+		return "fallthrough is not supported: a case does not fall into the next one; combine the values ('case 1, 2: { ... }') or extract the shared code into a function"
 	}
 	if (strings.Contains(msg, "missing return")) {
 		return msg + ": return a value on every path, or remove the result type"
@@ -13569,7 +14032,17 @@ func gkDiagCannotUse(msg: string): string {
 	if (typ == "any" && (strings.Contains(value, "{…}") || strings.HasPrefix(value, "func()"))) {
 		value = "the optional value"
 	}
+	if (strings.HasPrefix(value, "struct{")) {
+		value = "the literal"
+	}
 	var out: string = "cannot use " + value + " as " + want
+	if (strings.HasPrefix(typ, "{") && strings.HasPrefix(want, "*")) {
+		// A brace literal converts to a class only where a
+		// declaration annotation names the class; an argument or
+		// a return constructs it.
+		return out + ": construct it with new " + strings.TrimPrefix(want, "*") +
+			"(...) instead of a literal"
+	}
 	if (typ != "" && typ != want) {
 		out = out + ": it has type " + typ
 	}
@@ -13618,7 +14091,12 @@ func gkDiagCannotConvert(msg: string): string {
 	return out
 }
 
-// gkDiagPlainType strips compiler type vocabulary.
+/**
+ * gkDiagPlainType strips compiler type vocabulary: an anonymous
+ * struct is the shape literal the user wrote, interface{} is any,
+ * and a lowered map name (mapint) is a map. None of the compiler's
+ * spellings may reach the user.
+ */
 func gkDiagPlainType(typ: string): string {
 	var out: string = strings.TrimSpace(typ)
 	out = strings.TrimPrefix(out, "interface type ")
@@ -13626,6 +14104,33 @@ func gkDiagPlainType(typ: string): string {
 	out = strings.TrimSuffix(out, " constant")
 	if (out == "nil") {
 		out = "null"
+	}
+	if (out == "interface{}") {
+		out = "any"
+	}
+	if (strings.HasPrefix(out, "struct{") && strings.HasSuffix(out, "}")) {
+		var inner: string = strings.TrimSpace(out[len("struct{") : len(out)-1])
+		if (inner == "") {
+			return "{}"
+		}
+		var fields: []string = []string{}
+		var part: string
+		for (part of strings.Split(inner, ";")) {
+			part = strings.TrimSpace(part)
+			if (part == "") {
+				continue
+			}
+			var space: int = strings.Index(part, " ")
+			if (space > 0) {
+				fields = append(fields, part[:space]+": "+gkDiagPlainType(part[space+1:]))
+			} else {
+				fields = append(fields, part)
+			}
+		}
+		return "{" + strings.Join(fields, ", ") + "}"
+	}
+	if (strings.HasPrefix(out, "*struct{")) {
+		return "*" + gkDiagPlainType(out[1:])
 	}
 	return out
 }
