@@ -2,7 +2,7 @@
  * Use of this source code is governed by a BSD-style
  * license that can be found in the LICENSE file. */
 
-// Package registry talks to the public Go module proxy and pkg.go.dev search endpoints.
+// Package registry talks to the public package registry and search endpoints.
 package registry
 
 import bytes from "bytes"
@@ -23,14 +23,14 @@ import time from "time"
 import domain from "gecko/cmd/gpm/internal/domain"
 
 const internalRegistry = "https://proxy.golang.org"
-const goModuleIndex = "https://index.golang.org"
-const goSumDB = "https://sum.golang.org"
-const pkgGoDevAPI = "https://pkg.go.dev/v1"
-const osvAPI = "https://api.osv.dev/v1"
+const moduleIndex = "https://index.golang.org"
+const sumDB = "https://sum.golang.org"
+const searchAPI = "https://pkg.go.dev/v1"
+const advisoryAPI = "https://api.osv.dev/v1"
 
 /**
- * Returns the base URL of the public Go module registry
- * (`https://proxy.golang.org`).
+ * RegistryBase returns the base URL of the public package registry.
+ * The endpoint is internal: user-facing output names it `default`.
  */
 func RegistryBase(): string {
 	return internalRegistry
@@ -110,7 +110,7 @@ func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo,
 	var response: *http.Response
 	response, err = registryClient().Get(endpoint)
 	if (err != null) {
-		return domain.RegistryInfo{}, error(`registry ${registry} unavailable`, err)
+		return domain.RegistryInfo{}, domain.UnavailableError("registry", err)
 	}
 	defer response.Body.Close()
 	if (response.StatusCode != http.StatusOK) {
@@ -130,10 +130,11 @@ func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo,
 
 /**
  * SumDBMode resolves GKSUMDB the way the toolchain driver does for builds:
- * unset or sum.golang.org uses the public checksum database, off disables
+ * unset or "default" uses the public checksum database, off disables
  * it (checksums are then recorded from the download itself), and anything
  * else is an error. A custom checksum database must never be silently
- * ignored while sums are quietly taken from sum.golang.org instead.
+ * ignored while sums are quietly taken from the default instead. The
+ * historical explicit name of the default database stays accepted.
  *
  * Known limit: the lookup response carries the record lines plus a signed
  * tree head, but no Merkle inclusion proof for the record, so gpm cannot
@@ -145,23 +146,23 @@ func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo,
 func SumDBMode(): (mode: string, err: error) {
 	var value: string = strings.TrimSpace(os.Getenv("GKSUMDB"))
 	switch (value) {
-	case "", "sum.golang.org", "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8": {
+	case "", "default", "sum.golang.org", "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8": {
 		return "sum.golang.org", null
 	}
 	case "off": {
 		return "off", null
 	}
 	default {
-		return "", error(`unsupported GKSUMDB ${quote(value)}: use "sum.golang.org" or "off"; custom checksum databases are not supported and will not be silently ignored`)
+		return "", error(`unsupported GKSUMDB ${quote(value)}: use "default" or "off"; custom checksum databases are not supported and will not be silently ignored`)
 	}
 	}
 }
 
 /**
  * FetchModuleSums reads the checksums for a module version from the public
- * Go checksum database, honoring GKSUMDB (see SumDBMode). The module
- * proxy's metadata does not include checksums, but the compiler needs
- * them to produce a reproducible go.sum.
+ * checksum database, honoring GKSUMDB (see SumDBMode). The registry
+ * metadata does not include checksums, but the compiler needs them to
+ * produce reproducible sums.
  */
 func FetchModuleSums(module: string, version: string): (sum: string, modSum: string, err: error) {
 	if (version == "" || version == "latest" || version == "v0.0.0") {
@@ -175,11 +176,11 @@ func FetchModuleSums(module: string, version: string): (sum: string, modSum: str
 	if (mode == "off") {
 		return "", "", null
 	}
-	var endpoint: string = goSumDB + "/lookup/" + EscapeModule(module) + "@" + url.PathEscape(version)
+	var endpoint: string = sumDB + "/lookup/" + EscapeModule(module) + "@" + url.PathEscape(version)
 	var response: *http.Response
 	response, err = registryClient().Get(endpoint)
 	if (err != null) {
-		return "", "", error(`checksum database unavailable for ${module}@${version}`, err)
+		return "", "", domain.UnavailableError(`checksum database for ${module}@${version}`, err)
 	}
 	defer response.Body.Close()
 	if (response.StatusCode != http.StatusOK) {
@@ -336,7 +337,7 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (vulns: []doma
 	var batch: OsvBatchResponse
 	batch, err = fetchOSVBatch(queries)
 	if (err != null) {
-		return null, error(`vulnerability query`, err)
+		return null, domain.UnavailableError("vulnerability service", err)
 	}
 	if (len(batch.Results) != len(queries)) {
 		return null, error(`vulnerability service returned ${len(batch.Results):d} results for ${len(queries):d} queries`)
@@ -432,7 +433,7 @@ func fetchOSVBatch(queries: []OsvQuery): (batch: OsvBatchResponse, err: error) {
 		return OsvBatchResponse{}, err
 	}
 	var request: *http.Request
-	request, err = http.NewRequest(http.MethodPost, osvAPI+"/querybatch", bytes.NewReader(payload))
+	request, err = http.NewRequest(http.MethodPost, advisoryAPI+"/querybatch", bytes.NewReader(payload))
 	if (err != null) {
 		return OsvBatchResponse{}, err
 	}
@@ -474,7 +475,7 @@ func fetchOSVDetails(ids: []string): (details: []OsvDetail, errs: []error) {
 			var err: error
 			detail, err = fetchOSVDetail(advisoryID)
 			if (err != null) {
-				errs[index] = error(`advisory ${advisoryID}`, err)
+				errs[index] = domain.UnavailableError(`advisory ${advisoryID}`, err)
 				return
 			}
 			details[index] = detail
@@ -485,7 +486,7 @@ func fetchOSVDetails(ids: []string): (details: []OsvDetail, errs: []error) {
 }
 
 func fetchOSVDetail(id: string): (detail: OsvDetail, err: error) {
-	var endpoint: string = osvAPI + "/vulns/" + url.PathEscape(id)
+	var endpoint: string = advisoryAPI + "/vulns/" + url.PathEscape(id)
 	var response: *http.Response
 	response, err = vulnerabilityClient().Get(endpoint)
 	if (err != null) {
@@ -765,7 +766,7 @@ func severityRank(severity: string): int {
 }
 
 /**
- * Searches `query` in the full package registry (pkg.go.dev): first the
+ * Searches `query` in the full package registry: first the
  * JSON API (`FetchPkgSearch`); if it fails, falls back to the old module
  * index (`FetchIndexSearch`) — kept only as an outage fallback.
  * @param { string } query - search term.
@@ -781,13 +782,13 @@ func FetchSearch(query: string, limit: int): (response: domain.SearchResponse, e
 	var indexErr: error
 	results, indexErr = FetchIndexSearch(query, limit)
 	if (indexErr != null) {
-		return domain.SearchResponse{}, error(`pkg.go.dev: ${apiErr}; module index`, indexErr)
+		return domain.SearchResponse{}, domain.UnavailableError("package search", indexErr)
 	}
 	return domain.SearchResponse{Total: len(results), Results: results}, null
 }
 
 /**
- * Searches packages on pkg.go.dev: paginated query with `q=query` and
+ * Searches packages in the registry: paginated query with `q=query` and
  * `limit`; `pageSize` clamped between 1 and 50, at most 10 pages, results
  * deduplicated by version; `limit <= 0` uses 20.
  * @param { string } query - search term.
@@ -817,11 +818,11 @@ func FetchPkgSearch(query: string, limit: int): (response: domain.SearchResponse
 		if (token != "") {
 			values.Set("token", token)
 		}
-		var endpoint: string = pkgGoDevAPI + "/search?" + values.Encode()
+		var endpoint: string = searchAPI + "/search?" + values.Encode()
 		var httpResponse: *http.Response
 		httpResponse, err = searchClient().Get(endpoint)
 		if (err != null) {
-			return domain.SearchResponse{}, error(`search service ${pkgGoDevAPI} unavailable`, err)
+			return domain.SearchResponse{}, domain.UnavailableError("search service", err)
 		}
 		if (httpResponse.StatusCode != http.StatusOK) {
 			httpResponse.Body.Close()
@@ -880,11 +881,11 @@ func FetchPkgSearch(query: string, limit: int): (response: domain.SearchResponse
  * fallback because the index does not cover older packages.
  */
 func FetchIndexSearch(query: string, limit: int): (results: []domain.SearchResult, err: error) {
-	var endpoint: string = goModuleIndex + "/index?limit=500"
+	var endpoint: string = moduleIndex + "/index?limit=500"
 	var response: *http.Response
 	response, err = searchClient().Get(endpoint)
 	if (err != null) {
-		return null, error(`module index ${goModuleIndex} unavailable`, err)
+		return null, domain.UnavailableError("module index", err)
 	}
 	defer response.Body.Close()
 	if (response.StatusCode != http.StatusOK) {
@@ -1186,9 +1187,9 @@ func SearchAuthorRepo(module: string): (author: string, repo: string) {
 }
 
 /**
- * resolveModuleName maps a bare package name such as "cobra" to a full module
- * path. The Go module proxy only accepts full paths, so bare names are looked
- * up in the backing package registry. Declared and locked modules are checked
+ * ResolveModuleName maps a bare package name such as "cobra" to a full module
+ * path. The registry only accepts full paths, so bare names are looked
+ * up in the package registry. Declared and locked modules are checked
  * first so that a project's own short names work without a network request.
  */
 func ResolveModuleName(name: string, cfg: *domain.Config, lock: *domain.Lock): (resolved: string, err: error) {

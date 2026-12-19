@@ -27,6 +27,11 @@ reports `Lockfile is up to date` and `Already up to date`.
 cached packages as a local fallback when a project is present and the registry
 is unavailable.
 
+`gpm info` names the built-in registry as `registry: default` instead
+of printing its endpoint, and registry/search/checksum/download errors
+report the failure without the internal service URL. `GKPROXY=default`
+and `GKSUMDB=default` select the built-in defaults explicitly.
+
 `gpm verify` verifies cached package checksums and shows the OSV vulnerability
 report card. `gpm audit` audits locked registry versions against the OSV
 advisory database and automatically applies available fixes, updating
