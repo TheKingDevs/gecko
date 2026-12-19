@@ -37,10 +37,11 @@ type parser struct {
 	xnest  int    // expression nesting level (for complit ambiguity resolution)
 	indent []byte // tracing support
 
-	geckoUseFmt           bool              // gecko templates/print calls need fmt
-	geckoUseRuntime       bool              // gecko null-safety helpers are needed
-	geckoNamedImports     map[string]string // source name -> backing selector
-	geckoClasses          map[string]string // source class -> lowered type name
+	geckoUseFmt           bool                      // gecko templates/print calls need fmt
+	geckoUseRuntime       bool                      // gecko null-safety helpers are needed
+	geckoNamedImports     map[string]string         // source name -> backing selector
+	geckoClasses          map[string]string         // source class -> lowered type name
+	geckoEnums            map[string]*geckoEnumInfo // source enum -> enum info
 	geckoClassInfo        map[string]*geckoClassInfo
 	geckoMethodResults    map[string]string
 	geckoNameMap          map[string]string             // source identifier -> lowered identifier
@@ -542,9 +543,8 @@ func (p *parser) fileOrNil() *File {
 				break
 			}
 			if p.gecko && p.tok == _Name && p.lit == "enum" {
-				p.syntaxError("enum declarations are not yet supported: use a class or interface shape until nominal enums land")
-				p.advance(_Import, _Const, _Type, _Var, _Func)
-				continue
+				f.DeclList = append(f.DeclList, p.geckoEnumDecl()...)
+				break
 			}
 			if p.tok == _Lbrace && len(f.DeclList) > 0 && isEmptyFuncDecl(f.DeclList[len(f.DeclList)-1]) {
 				// opening { of function declaration on next line
@@ -578,6 +578,8 @@ func (p *parser) fileOrNil() *File {
 		geckoResolveUntypedParams(f)
 		p.geckoSeedGraphNames()
 		p.geckoApplyClassExports()
+		p.geckoApplyEnumExports()
+		p.geckoLowerEnums(f)
 		if p.geckoNameMap != nil {
 			geckoRewriteNames(f, p.geckoNameMap)
 		}

@@ -927,6 +927,7 @@ export const Tts = (voz: string, prompt) => { return voz + prompt }
 export var contador = 0
 export interface User { name: string }
 export class Person { ... }
+export enum Color { Red, Green, Blue }
 export type Ids = []int
 
 export { getId, nome, Tts }           // the end-of-file list
@@ -1150,17 +1151,62 @@ accepted where a type is expected; new Gecko code should not use them.
 Composite and generic types keep their structure; only the element names
 follow the rules above.
 
-There is no `enum` declaration yet, and writing one is an explicit error
-(`enum declarations are not yet supported`), never a silent lowering to
-constants. The design it waits for is a nominal enum in the
-Rust/Kotlin/Swift sense: a closed set of variants accessed as
-`Color.Red`, a value of the enum type that is not an `int` or a
-`string`, printing by variant name, and a `switch` over an enum that
-must cover every variant or carry a `default`. Variants with associated
-values wait for pattern binding in `switch`; a C#/TypeScript-style bag
-of integral constants is not an enum and will not be shipped under that
-name. Until then, model a closed set with a class or interface shape,
-or with typed const declarations when the values really are numbers.
+An `enum` is a nominal closed set of variants, in the
+Rust/Kotlin/Swift sense:
+
+```gecko
+enum Color {
+	Red
+	Green
+	Blue
+}
+
+var current: Color = Color.Green
+println(current) // Green
+switch (current) {
+case Color.Red: {
+	println("vermelho")
+}
+case Color.Green, Color.Blue: {
+	println("outra")
+}
+}
+```
+
+The enum name and its variants are PascalCase, separated by commas or
+newlines, and an enum needs at least one variant. A value of the enum
+type is not an `int` or a `string`: there is no conversion to or from a
+number or a name (`Color(1)` and `var current: Color = 1` are compile
+errors), no arithmetic and no ordering. Equality (`==`, `!=`), slices,
+maps, channels and function parameters and results work as they do for
+any comparable value, and the zero value (`var current: Color`) is the
+first variant. Variants print by name, and text encodings such as JSON
+carry the name too: `json.Marshal(Color.Green)` is `"Green"`, and
+unmarshalling a name that is not a variant is an error. A variant is a
+value, not a variable: `Color.Red = Color.Blue` and `&Color.Red` are
+compile errors, and naming a variant that does not exist reports the
+variants that do.
+
+A `switch` over an enum must cover every variant or carry a `default`
+clause; a missing variant, a duplicated variant and a case from another
+enum are each named in the diagnostic. That is the point of the closed
+set: adding a variant turns every switch that does not handle it into a
+compile error instead of a silent fall-through.
+
+Export an enum like a class — `export enum Color { ... }` or naming it
+in an export list — and other packages write `lib.Color` for the type
+and `lib.Color.Red` for a variant, or import the name directly with
+`import { Color } from "..."`. Exporting the enum exports its variants
+with it; there is no separate variant export. An enum may be declared
+in one file of a package and used in the others, switch
+exhaustiveness included.
+
+Variants carry no values yet: `Red = 1` (an integral constant bag is
+not an enum) and `Red(1)` (associated values wait for pattern binding
+in `switch`) are compile errors teaching the plain spelling. When the
+values really are numbers, use typed const declarations; when each
+case carries data, model it with a class or interface shape until
+associated values land.
 
 ## Testing
 

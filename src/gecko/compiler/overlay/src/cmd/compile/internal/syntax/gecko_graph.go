@@ -74,6 +74,12 @@ type geckoGraphShape struct {
 	Fields   []geckoGraphField `json:"fields"`
 }
 
+type geckoGraphEnum struct {
+	Name     string   `json:"name"`
+	Exported bool     `json:"exported"`
+	Variants []string `json:"variants"`
+}
+
 type geckoGraphAlias struct {
 	Name     string `json:"name"`
 	Target   string `json:"target"`
@@ -96,10 +102,12 @@ type geckoPackageGraph struct {
 	Globals []geckoGraphGlobal `json:"globals"`
 	Shapes  []geckoGraphShape  `json:"shapes"`
 	Aliases []geckoGraphAlias  `json:"aliases"`
+	Enums   []geckoGraphEnum   `json:"enums"`
 	Methods []geckoGraphMethod `json:"methods"`
 	Exports []string           `json:"exports"`
 
 	byClass map[string]*geckoGraphClass
+	byEnum  map[string]*geckoGraphEnum
 }
 
 /**
@@ -131,6 +139,10 @@ func geckoLoadPackageGraphs(filename string) (*geckoPackageGraph, map[string]*ge
 		graph.byClass = make(map[string]*geckoGraphClass)
 		for i := range graph.Classes {
 			graph.byClass[graph.Classes[i].Name] = &graph.Classes[i]
+		}
+		graph.byEnum = make(map[string]*geckoGraphEnum)
+		for i := range graph.Enums {
+			graph.byEnum[graph.Enums[i].Name] = &graph.Enums[i]
 		}
 		parsed[strings.TrimPrefix(key, "./")] = &graph
 		if graph.Path != "" {
@@ -441,6 +453,21 @@ func (p *parser) geckoGraphTypeIn(graph *geckoPackageGraph, text string) string 
 			}
 			return "any"
 		}
+		if graphEnum := graph.byEnum[text]; graphEnum != nil {
+			if graph == p.geckoGraph {
+				if graphEnum.Exported {
+					return graphEnum.Name
+				}
+				return geckoLowerFirst(graphEnum.Name)
+			}
+			if !graphEnum.Exported {
+				return "any"
+			}
+			if qualifier := p.geckoQualifierForPath(graph.Path); qualifier != "" {
+				return qualifier + "." + graphEnum.Name
+			}
+			return "any"
+		}
 		for i := range graph.Shapes {
 			if graph.Shapes[i].Name == text {
 				if graph == p.geckoGraph {
@@ -659,6 +686,17 @@ func (p *parser) geckoSeedGraphNames() {
 			continue
 		}
 		p.geckoNameMap[class.Name] = p.geckoGraph.classTypeName(class)
+	}
+	for i := range p.geckoGraph.Enums {
+		graphEnum := &p.geckoGraph.Enums[i]
+		if _, local := p.geckoEnums[graphEnum.Name]; local {
+			continue
+		}
+		if graphEnum.Exported {
+			p.geckoNameMap[graphEnum.Name] = graphEnum.Name
+		} else {
+			p.geckoNameMap[graphEnum.Name] = geckoLowerFirst(graphEnum.Name)
+		}
 	}
 	for _, info := range p.geckoClassInfo {
 		if info == nil || info.parentSource == "" || info.parentQual != "" {

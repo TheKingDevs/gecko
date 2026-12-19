@@ -1041,6 +1041,7 @@ type geckoCommonCtx struct {
 	methods    map[string]string
 	pkgFuncs   map[string]string // qualifier.Name -> imported function type
 	pkgGlobals map[string]string // qualifier.Name -> imported global type
+	enums      map[string]string // Color.Red -> enum type spelling, for variant inference
 }
 
 func geckoTypeString(x Expr) string {
@@ -1225,6 +1226,9 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 		}
 	case *SelectorExpr:
 		if ctx != nil {
+			if typ, ok := ctx.enums[geckoTypeString(x)]; ok {
+				return typ
+			}
 			if name, ok := x.X.(*Name); ok {
 				key := name.Value + "." + x.Sel.Value
 				if typ, ok := ctx.pkgFuncs[key]; ok {
@@ -1586,6 +1590,16 @@ func (p *parser) geckoExportDecl(list []Decl) []Decl {
 		d := p.geckoInterfaceDecl()
 		p.geckoMarkExport(d.Name)
 		return append(list, d)
+	case p.tok == _Name && p.lit == "enum":
+		decls := p.geckoEnumDecl()
+		if len(decls) > 0 {
+			if td, ok := decls[0].(*TypeDecl); ok && td.Name != nil {
+				if info := p.geckoEnums[geckoTitle(td.Name.Value)]; info != nil {
+					p.geckoMarkExport(NewName(info.pos, info.sourceName))
+				}
+			}
+		}
+		return append(list, decls...)
 	case p.tok == _Name && p.lit == "class":
 		decls := p.geckoClassDecl()
 		if len(decls) > 0 {
@@ -2857,6 +2871,7 @@ func (p *parser) geckoInferCommonTypes(f *File) {
 		methods:    p.geckoMethodResults,
 		pkgFuncs:   make(map[string]string),
 		pkgGlobals: make(map[string]string),
+		enums:      p.geckoEnumVariantTypes(),
 	}
 	p.geckoCommonGraphContracts(ctx)
 	hasUntyped := false
@@ -5592,12 +5607,14 @@ type geckoClassInfo struct {
 type geckoClassTypes struct {
 	ctors   map[string]string
 	parents map[string]string
+	enums   map[string]string // Color.Red -> enum type spelling
 }
 
 func (p *parser) geckoClassTypes() *geckoClassTypes {
 	classes := &geckoClassTypes{
 		ctors:   make(map[string]string),
 		parents: make(map[string]string),
+		enums:   p.geckoEnumVariantTypes(),
 	}
 	for _, info := range p.geckoClassInfo {
 		if info == nil {
@@ -6120,6 +6137,11 @@ func geckoExprResultType(x Expr, params, fields, results map[string]string, clas
 			return "bool"
 		}
 	case *SelectorExpr:
+		if classes != nil {
+			if t, ok := classes.enums[geckoTypeString(x)]; ok {
+				return t
+			}
+		}
 		if t, ok := fields[x.Sel.Value]; ok {
 			return t
 		}
@@ -6715,6 +6737,12 @@ func (p *parser) geckoInferTypeExpr(x Expr, pos Pos) Expr {
 	case *CompositeLit:
 		if x.Type != nil {
 			return x.Type
+		}
+	case *SelectorExpr:
+		if p != nil {
+			if typ, ok := p.geckoEnumVariantTypes()[geckoTypeString(x)]; ok {
+				return geckoTypeExpr(pos, typ)
+			}
 		}
 	case *CallExpr:
 		if p.geckoCtorLike(x) {

@@ -388,7 +388,7 @@ func gkIsHighlightWordByte(c: byte): bool {
 func gkGeckoWordColor(word: string): string {
 	switch (word) {
 	case "package", "import", "from", "var", "const", "func", "return", "if", "else",
-		"for", "while", "switch", "case", "default", "class", "constructor",
+		"for", "while", "switch", "case", "default", "class", "constructor", "enum",
 		"interface", "export", "new", "this", "extends", "super", "try", "catch",
 		"finally", "throw", "go", "defer", "select", "break", "continue", "type",
 		"public", "private", "protected", "readonly": {
@@ -661,7 +661,7 @@ func gkCollectTypeNames(tokens: []GkToken): map[string]bool {
 	var tok: GkToken
 	for (i, tok = range tokens) {
 		if ((tok.kind != gkTokenIdent ||
-			(tok.text != "type" && tok.text != "interface" && tok.text != "class"))) {
+			(tok.text != "type" && tok.text != "interface" && tok.text != "class" && tok.text != "enum"))) {
 			continue
 		}
 		var j: int = gkSkipTriviaIndex(tokens, i+1)
@@ -811,6 +811,7 @@ const (
 	gkDeclExport
 	gkDeclInterface
 	gkDeclClass
+	gkDeclEnum
 )
 
 interface File {
@@ -836,6 +837,7 @@ interface GkDecl {
 	exported: bool
 	iface: *GkInterface
 	class: *GkClass
+	enum: *GkEnum
 }
 
 interface GkExport {
@@ -882,6 +884,17 @@ interface GkClass {
 	parent: string
 	methods: []*GkMethod
 	fields: []GkField
+}
+
+/**
+ * GkEnum is one nominal enum declaration: a closed set of variant
+ * names. Variants carry no values; the compiler owns the type, the
+ * qualified variant spelling and switch exhaustiveness, and the
+ * package graph carries this list across files and packages.
+ */
+interface GkEnum {
+	name: string
+	variants: []string
 }
 
 /**
@@ -2013,6 +2026,11 @@ func gkDeclaredNames(decl: *GkDecl, topOnly: bool): []string {
 	case gkDeclInterface: {
 		if (decl.iface != null) {
 			return []string{decl.iface.name}
+		}
+	}
+	case gkDeclEnum: {
+		if (decl.enum != null) {
+			return []string{decl.enum.name}
 		}
 	}
 	case gkDeclClass: {
@@ -9253,7 +9271,15 @@ func (p: *GkParser) parseFile(): (_gkret0: *File, _gkret1: error) {
 				continue
 			}
 			case "enum": {
-				return null, p.fail(p.cur(), `enum declarations are not yet supported: use a class or interface shape until nominal enums land`)
+				var decl__gkEnum, err__gkEnum = p.parseEnum()
+				if (err__gkEnum != null) {
+					return null, err__gkEnum
+				}
+				if (err__gkEnum = attachDoc(decl__gkEnum); err__gkEnum != null) {
+					return null, err__gkEnum
+				}
+				file.decls = append(file.decls, *decl__gkEnum)
+				continue
 			}
 			case "class": {
 				var decl__gk4, err__gk4_ = p.parseClass()
@@ -9274,7 +9300,7 @@ func (p: *GkParser) parseFile(): (_gkret0: *File, _gkret1: error) {
 			var tok: GkToken = p.cur()
 			var top: bool = depth == 0 && paren == 0 && bracket == 0
 			if ((top && tok.kind == gkTokenIdent &&
-				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class") &&
+				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class" || tok.text == "enum") &&
 				gkIsDeclStart(p.tokens, p.pos, tok.text))) {
 				break
 			}
@@ -9357,7 +9383,7 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 	p.skipTrivia()
 	var cur: GkToken = p.cur()
 	if (cur.kind == gkTokenIdent &&
-		(cur.text == "func" || cur.text == "interface" || cur.text == "class")) {
+		(cur.text == "func" || cur.text == "interface" || cur.text == "class" || cur.text == "enum")) {
 		var decl: *GkDecl
 		var err: error
 		switch (cur.text) {
@@ -9369,6 +9395,9 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 		}
 		case "interface": {
 			decl, err = p.parseInterface()
+		}
+		case "enum": {
+			decl, err = p.parseEnum()
 		}
 		default {
 			decl, err = p.parseClass()
@@ -9406,7 +9435,7 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 			var tok: GkToken = p.cur()
 			var top: bool = depth == 0 && paren == 0 && bracket == 0
 			if ((top && tok.kind == gkTokenIdent &&
-				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class") &&
+				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class" || tok.text == "enum") &&
 				gkIsDeclStart(p.tokens, p.pos, tok.text))) {
 				break
 			}
@@ -10043,6 +10072,76 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 		class.fields = append(class.fields, GkField{name: memberName, typeTokens: p.tokens[startField:p.pos]})
 	}
 	return null, p.fail(p.cur(), `unterminated class ${name}`)
+}
+
+/**
+ * parseEnum parses one nominal enum declaration: a PascalCase name
+ * and a closed list of PascalCase variants separated by commas or
+ * newlines. Variants carry no values, integral or associated; the
+ * compiler owns the type and switch exhaustiveness.
+ */
+func (p: *GkParser) parseEnum(): (_gkret0: *GkDecl, _gkret1: error) {
+	var start: int = p.pos
+	var enumTok: GkToken = p.advance() /* enum */
+	p.skipTrivia()
+	if (p.cur().kind != gkTokenIdent) {
+		return null, p.fail(p.cur(), `expected enum name: use 'enum Color { Red, Green, Blue }'`)
+	}
+	var nameTok: GkToken = p.advance()
+	var name: string = nameTok.text
+	if (!gkIsPascalCase(name)) {
+		return null, p.fail(nameTok, `enum name must be PascalCase: use 'enum Color'`)
+	}
+	p.skipTrivia()
+	if (p.cur().kind == gkTokenPunct && p.cur().text == "[") {
+		return null, p.fail(p.cur(), `generic enums are not supported: an enum is a closed set of variants, use 'enum ${name} { ... }'`)
+	}
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return null, p.fail(p.cur(), `expected '{' after enum ${name}: use 'enum ${name} { Red, Green, Blue }'`)
+	}
+	p.advance()
+	var enum: *GkEnum = &GkEnum{name: name, variants: []string{}}
+	var seen: map[string]bool = map[string]bool{}
+	while (p.cur().kind != gkTokenEOF) {
+		while (p.cur().kind == gkTokenNewline || p.cur().kind == gkTokenComment ||
+			p.cur().text == "," || p.cur().text == ";") {
+			p.advance()
+		}
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+			p.advance()
+			p.gkConsumeSemi()
+			if (len(enum.variants) == 0) {
+				return null, p.fail(enumTok, `enum ${name} requires at least one variant: use 'enum ${name} { Red }'`)
+			}
+			return &GkDecl{kind: gkDeclEnum, raw: p.tokens[start:p.pos], enum: enum}, null
+		}
+		if (p.cur().kind != gkTokenIdent) {
+			return null, p.fail(p.cur(), `expected a variant name in enum ${name}: use 'enum ${name} { Red, Green, Blue }'`)
+		}
+		var variantTok: GkToken = p.advance()
+		var variant: string = variantTok.text
+		if (!gkIsPascalCase(variant)) {
+			return null, p.fail(variantTok, `enum variant must be PascalCase: use '${name}.${gkTitle(variant)}'`)
+		}
+		if (seen[variant]) {
+			return null, p.fail(variantTok, `duplicate variant ${variant} in enum ${name}`)
+		}
+		seen[variant] = true
+		enum.variants = append(enum.variants, variant)
+		p.skipTrivia()
+		switch (p.cur().text) {
+		case "=": {
+			return null, p.fail(p.cur(), `enum variants cannot carry an integral value: ${name} is a nominal type, not a bag of constants; write the variant alone, as in 'enum ${name} { ${variant} }'`)
+		}
+		case "(": {
+			return null, p.fail(p.cur(), `enum variants cannot carry associated values yet: write the variant alone, as in 'enum ${name} { ${variant} }'`)
+		}
+		case ":": {
+			return null, p.fail(p.cur(), `enum variants cannot carry a value: write the variant alone, as in 'enum ${name} { ${variant} }'`)
+		}
+		}
+	}
+	return null, p.fail(p.cur(), `unterminated enum ${name}`)
 }
 
 /**
@@ -10964,7 +11063,7 @@ func Print(src: []byte, file: *File): []byte {
 				p.block(decl.body, "")
 			}
 		}
-		case gkDeclExport, gkDeclInterface, gkDeclClass: {
+		case gkDeclExport, gkDeclInterface, gkDeclClass, gkDeclEnum: {
 			p.raw(decl.raw)
 		}
 		}
@@ -11812,6 +11911,7 @@ func (m: *NameMap) PackageGraph(path: string, resolved: map[string]string): stri
 		return ""
 	}
 	var classes: []any = []any{}
+	var enums: []any = []any{}
 	var funcs: []any = []any{}
 	var globals: []any = []any{}
 	var shapes: []any = []any{}
@@ -11831,6 +11931,11 @@ func (m: *NameMap) PackageGraph(path: string, resolved: map[string]string): stri
 			case gkDeclInterface: {
 				if (decl.iface != null) {
 					shapes = append(shapes, m.gkGraphShape(decl.iface))
+				}
+			}
+			case gkDeclEnum: {
+				if (decl.enum != null) {
+					enums = append(enums, m.gkGraphEnum(decl.enum))
 				}
 			}
 			case gkDeclFunc: {
@@ -11892,6 +11997,7 @@ func (m: *NameMap) PackageGraph(path: string, resolved: map[string]string): stri
 		"path":    path,
 		"imports": imports,
 		"classes": classes,
+		"enums":   enums,
 		"funcs":   funcs,
 		"globals": globals,
 		"shapes":  shapes,
@@ -11975,6 +12081,21 @@ func (m: *NameMap) gkGraphClass(file: *File, class: *GkClass): map[string]any {
 		"fields":   fields,
 		"methods":  methods,
 		"ctor":     ctorParams,
+	}
+}
+
+// gkGraphEnum renders one enum declaration for the graph: the
+// variant list is what lets another file or package write
+// Color.Red and prove a switch over Color exhaustive.
+func (m: *NameMap) gkGraphEnum(enum: *GkEnum): map[string]any {
+	var variants: []string = enum.variants
+	if (variants == null) {
+		variants = []string{}
+	}
+	return map[string]any{
+		"name":     enum.name,
+		"exported": m.exported[enum.name],
+		"variants": variants,
 	}
 }
 
@@ -12234,6 +12355,10 @@ func (m: *NameMap) ReverseNames(): map[string]string {
 		var i: int
 		for (i in file.decls) {
 			var decl: *GkDecl = &file.decls[i]
+			if (decl.kind == gkDeclEnum && decl.enum != null) {
+				reverse["_geckoEnum"+decl.enum.name] = decl.enum.name
+				reverse["GeckoEnum"+decl.enum.name] = decl.enum.name
+			}
 			if (decl.kind == gkDeclClass && decl.class != null) {
 				var className: string = decl.class.name
 				reverse["New"+gkTitle(className)] = "new " + className

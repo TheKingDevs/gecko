@@ -34,7 +34,9 @@ bare-name loop variable scoping, common-mode type inference for
 untyped parameters and missing result lists, `export` in all its
 spellings, and classes with inheritance (virtual dispatch, `super`,
 upcasts) plus the package graph that carries a hierarchy across
-files and packages. The overlay remains the production frontend;
+files and packages, and nominal enums (closed variant sets with
+switch exhaustiveness, exported across packages through the same
+graph). The overlay remains the production frontend;
 `scripts/check-migrated-frontend.sh` builds a compile tool with the
 migrated syntax package and compares both frontends over the same
 programs, including real cross-file and cross-package projects run

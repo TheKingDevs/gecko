@@ -91,6 +91,28 @@ used must be exported by their package; a private member of another
 package cannot be overridden or reached through `super`, and a shape
 or standard-library type cannot be extended.
 
+`enum` declares a nominal closed set of variants:
+
+```gecko
+enum Color {
+	Red
+	Green
+	Blue
+}
+
+var current: Color = Color.Green
+println(current) // Green
+```
+
+A value is not an `int` or a `string`: no conversion, arithmetic or
+ordering, and the zero value is the first variant. A `switch` over an
+enum must cover every variant or carry a `default`, so adding a
+variant turns unhandled switches into compile errors. Variants print
+and marshal as their name. `export enum` carries the variants across
+packages (`lib.Color.Red`, or a named import). Variants with values
+(`Red = 1`, `Red(1)`) are compile errors: an integral constant bag is
+not an enum, and associated values wait for pattern binding.
+
 Imports now use the ES-module style exclusively:
 
 ```gecko

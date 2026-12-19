@@ -1277,7 +1277,154 @@ enum Color {
 	Blue
 }
 
+func label(color: Color): string {
+	switch (color) {
+	case Color.Red: {
+		return "red"
+	}
+	case Color.Green, Color.Blue: {
+		return "other"
+	}
+	}
+	return "unreachable"
+}
+
 var current: Color = Color.Red
+var zero: Color
+var same: boolean = current == Color.Red && current != Color.Blue
+var colors: []Color = []Color{Color.Red, Color.Green}
+var text: string = label(colors[1])
+var inferred = Color.Blue
+
+func pick(flag: boolean) {
+	if (flag) {
+		return Color.Red
+	}
+	return Color.Green
+}
+
+func main() {
+	println(current, zero, label(current), same, text, inferred, pick(true))
+	switch (pick(false)) {
+	case Color.Red: {
+		println("red")
+	}
+	default {
+		println("other")
+	}
+	}
+}
+EOF
+
+cat > "$fixtures/enum-export.gk" <<'EOF'
+package main
+
+export enum Status {
+	Active,
+	Paused,
+	Done,
+}
+
+enum Hidden {
+	Secret
+}
+
+export { Hidden }
+
+var current: Status = Status.Paused
+var secret: Hidden = Hidden.Secret
+
+func main() {
+	println(current, secret)
+}
+EOF
+
+cat > "$fixtures/enum-variant.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+}
+
+var current: Color = Color.Purple
+EOF
+
+cat > "$fixtures/enum-int.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+}
+
+var current: Color = 1
+EOF
+
+cat > "$fixtures/enum-duplicate.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+	Red
+}
+
+var current: Color = Color.Red
+EOF
+
+cat > "$fixtures/enum-nonexhaustive.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+	Blue
+}
+
+func label(color: Color): string {
+	switch (color) {
+	case Color.Red: {
+		return "red"
+	}
+	}
+	return "other"
+}
+EOF
+
+cat > "$fixtures/enum-convert.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+}
+
+var current: Color = Color(1)
+EOF
+
+cat > "$fixtures/enum-value.gk" <<'EOF'
+package main
+
+enum Color {
+	Red = 1
+	Green
+}
+
+var current: Color = Color.Red
+EOF
+
+cat > "$fixtures/enum-assign.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Green
+}
+
+func main() {
+	Color.Red = Color.Green
+}
 EOF
 
 cat > "$fixtures/class-basic.gk" <<'EOF'
@@ -1659,7 +1806,15 @@ expect_invalid bare-loop-mixed.gk 'for loop variable "v" is not declared'
 expect_invalid bare-loop-const.gk 'cannot assign to const "limit"'
 expect_invalid bare-loop-created-scope.gk 'undefined: i'
 expect_invalid export-empty.gk 'export list cannot be empty'
-expect_invalid enum.gk 'enum declarations are not yet supported'
+expect_parity enum.gk
+expect_parity enum-export.gk
+expect_invalid enum-variant.gk 'Color has no variant Purple: variants are Red, Green'
+expect_invalid enum-int.gk 'cannot use 1 (untyped int constant) as color value'
+expect_invalid enum-duplicate.gk 'duplicate variant Red in enum Color'
+expect_invalid enum-nonexhaustive.gk 'switch over Color is not exhaustive: missing Color.Green, Color.Blue'
+expect_invalid enum-convert.gk 'cannot convert to enum Color: use a variant such as Color.Red'
+expect_invalid enum-value.gk 'enum variants cannot carry an integral value'
+expect_invalid enum-assign.gk 'cannot assign to enum variant Color.Red'
 expect_invalid class-unknown-parent.gk 'is not declared in this package'
 expect_invalid class-shape-parent.gk 'is not declared in this package'
 expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'
@@ -1700,6 +1855,11 @@ class Animal {
 func announce(animal: *Animal): string {
 	return animal.speak()
 }
+
+enum Mood {
+	Calm
+	Happy
+}
 EOF
 cat > "$programs/cross-file/dog.gk" <<'EOF'
 package main
@@ -1737,6 +1897,15 @@ func main() {
 	println(makeDog().speak())
 	var rex: *Animal = new Dog()
 	println(rex.kind)
+	var mood: Mood = Mood.Happy
+	switch (mood) {
+	case Mood.Calm: {
+		println("calmo")
+	}
+	case Mood.Happy: {
+		println(mood)
+	}
+	}
 }
 EOF
 cat > "$programs/cross-package/gecko.json" <<'EOF'
@@ -1761,6 +1930,15 @@ export { kind, speak, describe }
 
 export func announce(animal: *Animal): string {
 	return animal.speak()
+}
+
+export enum Mood {
+	Calm
+	Happy
+}
+
+export func currentMood(): Mood {
+	return Mood.Happy
 }
 EOF
 cat > "$programs/cross-package/mid/mammal.gk" <<'EOF'
@@ -1796,6 +1974,7 @@ package main
 import lib from "gecko.local/migrated-cross-package/lib"
 import mid from "gecko.local/migrated-cross-package/mid"
 import { Mammal } from "gecko.local/migrated-cross-package/mid"
+import { Mood } from "gecko.local/migrated-cross-package/lib"
 
 class Dog extends mid.Mammal {
 	constructor() {
@@ -1838,6 +2017,15 @@ func main() {
 	println(mammal.nurse())
 	var rex: *lib.Animal = new Dog()
 	println(rex.kind)
+	var mood: lib.Mood = lib.currentMood()
+	switch (mood) {
+	case lib.Mood.Calm: {
+		println("calmo")
+	}
+	case Mood.Happy: {
+		println(mood, Mood.Calm)
+	}
+	}
 }
 EOF
 
@@ -1866,7 +2054,8 @@ gato faz som
 cachorro faz som e late
 cachorro faz som e late
 cachorro faz som e late
-cachorro'
+cachorro
+Happy'
 expect_program cross-package 'cachorro quente e late
 cachorro quente e late!
 gato mia!
@@ -1875,7 +2064,8 @@ gato mia
 cachorro quente e late
 cachorro mama
 cachorro quente e late
-cachorro'
+cachorro
+Happy Calm'
 
 # A parent the other package does not export is a clear diagnostic
 # through the same graph, never a silent lowering.

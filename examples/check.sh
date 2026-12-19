@@ -1130,7 +1130,7 @@ check_missing_type_default
 check_invalid throw-null 'main.gk:7:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid_throw_null.gk'
 check_invalid slice-compare 'main.gk:9:10 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
 check_invalid missing-method 'main.gk:14:11 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
-check_invalid enum 'main.gk:6:1 enum declarations are not yet supported: use a class or interface shape until nominal enums land' 'invalid_enum.gk'
+check_invalid enum 'main.gk:9:2 duplicate variant Red in enum Color' 'invalid_enum.gk'
 check_invalid_manifest_type
 check_lsp
 check_panic_scrub
