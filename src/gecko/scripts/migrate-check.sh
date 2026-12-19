@@ -23,7 +23,7 @@
 # errors/wrap.gk imports internal/reflectlite, which only resolves inside
 # the std tree, so the isolated errors project copies errors.gk+join.gk
 # only; wrap.gk is reported as skipped here and must be proven by swapping
-# the files into a copy of the distribution goroot (see migration notes).
+# the files into a copy of the distribution toolchain root (see migration notes).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -1722,7 +1722,7 @@ check_json() {
 	local project="$work/json"
 	mkdir -p "$project/lib"
 	# The !goexperiment.jsonv2 build tag only evaluates inside the
-	# goroot; strip it from the isolated copies.
+	# toolchain root; strip it from the isolated copies.
 	cp "$root/src/encoding/json/decode.gk" "$root/src/encoding/json/encode.gk" "$root/src/encoding/json/fold.gk" "$root/src/encoding/json/indent.gk" "$root/src/encoding/json/scanner.gk" "$root/src/encoding/json/stream.gk" "$root/src/encoding/json/tables.gk" "$root/src/encoding/json/tags.gk" "$project/lib/"
 	sed -i '/^\/\/go:build !goexperiment.jsonv2$/d' "$project/lib/"*.gk
 	cat >"$project/main.gk" <<'EOF'
@@ -3759,7 +3759,7 @@ real_check_names=(
 # Skipped-isolated placeholders, in `all` order, one per line as
 # <check-name>|<package>|<reason>. These packages cannot be exercised in
 # an isolated project (the reason says why) and must be proven by swapping
-# the files into a copy of the distribution goroot (see migration notes).
+# the files into a copy of the distribution toolchain root (see migration notes).
 # They are data, not checks: `all` only counts them in the summary, and
 # selecting one by name prints its skipped-isolated line and exits 0.
 # To promote one: remove its entry, add a real check_<name> function and

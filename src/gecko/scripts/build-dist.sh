@@ -29,7 +29,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 dist="${GECKO_DIST_DIR:-$root/dist/gecko}"
 libexec="$dist/libexec/gecko"
-goroot="$libexec/goroot"
+toolchain="$libexec"
 
 command -v go >/dev/null || { echo "gecko: internal bootstrap Go toolchain not found on PATH" >&2; exit 1; }
 
@@ -44,7 +44,7 @@ host_exe=""; [[ "$host_os" == windows ]] && host_exe=".exe"
 target_exe=""; [[ "$target_os" == windows ]] && target_exe=".exe"
 
 rm -rf "$dist"
-mkdir -p "$dist/bin" "$libexec" "$dist/.tmp"
+mkdir -p "$dist/bin" "$(dirname "$libexec")" "$dist/.tmp"
 # Packaging copies a whole toolchain root; keep build temporaries beside the
 # distribution instead of assuming a large shared /tmp.
 export TMPDIR="$dist/.tmp"
@@ -52,25 +52,25 @@ export TMPDIR="$dist/.tmp"
 # Bundled compiler root: stdlib/runtime sources plus pkg/tool. This is the
 # Gecko toolchain's own root; it is not a Go installation for the user and
 # no `go` binary is shipped.
-cp -a --no-preserve=ownership "$base_goroot" "$goroot"
-chmod -R u+w "$goroot"
+cp -a --no-preserve=ownership "$base_goroot" "$toolchain"
+chmod -R u+w "$toolchain"
 # Prune before building so packaging never needs a second full tree. The
 # reference tree is a git checkout: its .git alone was 41 MB of the old
 # 217 MB distribution, and none of the repository metadata, docs or test
 # harness files are reachable from the shipped CLI. LICENSE and PATENTS
 # stay for attribution; go.env stays because the driver reads its defaults.
-rm -rf "$goroot/.git" "$goroot/.github" "$goroot/doc" "$goroot/misc" \
-	"$goroot/test" "$goroot/api" "$goroot/lib/hg" \
-	"$goroot/.gitattributes" "$goroot/.gitignore" "$goroot/CONTRIBUTING.md" \
-	"$goroot/README.md" "$goroot/SECURITY.md" "$goroot/codereview.cfg" \
-	"$goroot/VERSION.cache"
-bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$goroot" >/dev/null
+rm -rf "$toolchain/.git" "$toolchain/.github" "$toolchain/doc" "$toolchain/misc" \
+	"$toolchain/test" "$toolchain/api" "$toolchain/lib/hg" \
+	"$toolchain/.gitattributes" "$toolchain/.gitignore" "$toolchain/CONTRIBUTING.md" \
+	"$toolchain/README.md" "$toolchain/SECURITY.md" "$toolchain/codereview.cfg" \
+	"$toolchain/VERSION.cache"
+bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$toolchain" >/dev/null
 # Devel reference trees have no VERSION file; stamp the pinned version so
 # `gecko env` reports the real toolchain version.
-if [[ ! -f "$goroot/VERSION" ]]; then
+if [[ ! -f "$toolchain/VERSION" ]]; then
 	# Must stay a parseable go version: it feeds the generated go.mod
 	# directive. The exact devel pin lives in BOOTSTRAP_GO_VERSION.
-	sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/' "$root/src/gecko/compiler/BOOTSTRAP_GO_VERSION" > "$goroot/VERSION"
+	sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/' "$root/src/gecko/compiler/BOOTSTRAP_GO_VERSION" > "$toolchain/VERSION"
 fi
 
 # build_tool <cmd-name> <output> <os> <arch> rebuilds one bundled tool
@@ -80,8 +80,8 @@ fi
 build_tool() {
 	local name="$1" output="$2" os="$3" arch="$4"
 	(
-		cd "$goroot/src/cmd/$name"
-		env GOROOT="$goroot" GO111MODULE=off GOOS="$os" GOARCH="$arch" \
+		cd "$toolchain/src/cmd/$name"
+		env GOROOT="$toolchain" GO111MODULE=off GOOS="$os" GOARCH="$arch" \
 			GOFLAGS= GOWORK= GOTOOLCHAIN=local GOENV=off CGO_ENABLED=0 \
 			go build -trimpath -ldflags='-s -w' -o "$output" .
 	)
@@ -93,18 +93,18 @@ build_tool() {
 # distribution targets another platform; target tools are built beside
 # them (the target driver waits in .tmp when its name would collide with
 # the host driver's) and swapped in after the CLI build.
-mkdir -p "$goroot/pkg/tool/$host_triplet" "$goroot/pkg/tool/$target_triplet"
-build_tool compile "$goroot/pkg/tool/$host_triplet/compile$host_exe" "$host_os" "$host_arch"
-build_tool go "$goroot/bin/driver$host_exe" "$host_os" "$host_arch"
+mkdir -p "$toolchain/pkg/tool/$host_triplet" "$toolchain/pkg/tool/$target_triplet"
+build_tool compile "$toolchain/pkg/tool/$host_triplet/compile$host_exe" "$host_os" "$host_arch"
+build_tool go "$toolchain/bin/driver$host_exe" "$host_os" "$host_arch"
 for tool in link asm cgo; do
-	build_tool "$tool" "$goroot/pkg/tool/$target_triplet/$tool$target_exe" "$target_os" "$target_arch"
+	build_tool "$tool" "$toolchain/pkg/tool/$target_triplet/$tool$target_exe" "$target_os" "$target_arch"
 done
 if [[ "$target_triplet" != "$host_triplet" ]]; then
-	build_tool compile "$goroot/pkg/tool/$target_triplet/compile$target_exe" "$target_os" "$target_arch"
+	build_tool compile "$toolchain/pkg/tool/$target_triplet/compile$target_exe" "$target_os" "$target_arch"
 	build_tool go "$dist/.tmp/driver$target_exe" "$target_os" "$target_arch"
 fi
-chmod +x "$goroot/pkg/tool/$host_triplet/compile$host_exe" "$goroot/bin/driver$host_exe" \
-	"$goroot/pkg/tool/$target_triplet"/*
+chmod +x "$toolchain/pkg/tool/$host_triplet/compile$host_exe" "$toolchain/bin/driver$host_exe" \
+	"$toolchain/pkg/tool/$target_triplet"/*
 
 # Materialize (after building compile/driver with the stock tree:
 # the bootstrap compiler cannot read .gk-only std packages yet).
@@ -129,12 +129,12 @@ while IFS= read -r pkg; do
 		internal/goexperiment) src_pkg="internal/gkexperiment" ;;
 		crypto/internal/fips140deps/godebug) src_pkg="crypto/internal/fips140deps/gkdebug" ;;
 	esac
-	mkdir -p "$goroot/src/$pkg"
-	rm -f "$goroot/src/$pkg"/*.go
+	mkdir -p "$toolchain/src/$pkg"
+	rm -f "$toolchain/src/$pkg"/*.go
 	copied=0
 	for src_file in "$root/src/$src_pkg"/*.gk; do
 		case "$src_file" in *_test.gk) continue ;; esac
-		cp "$src_file" "$goroot/src/$pkg/"
+		cp "$src_file" "$toolchain/src/$pkg/"
 		copied=$((copied + 1))
 	done
 	if [[ "$copied" -eq 0 ]]; then
@@ -152,38 +152,38 @@ GKBOOTSTRAP="$dist" GK_OUTPUT_DIR="$dist/bin" \
 
 # Swap the bundled tools to the target platform (already built above).
 if [[ "$target_triplet" != "$host_triplet" ]]; then
-	rm -rf "$goroot/pkg/tool/$host_triplet"
-	rm -f "$goroot/bin/driver$host_exe"
-	mv "$dist/.tmp/driver$target_exe" "$goroot/bin/driver$target_exe"
+	rm -rf "$toolchain/pkg/tool/$host_triplet"
+	rm -f "$toolchain/bin/driver$host_exe"
+	mv "$dist/.tmp/driver$target_exe" "$toolchain/bin/driver$target_exe"
 fi
-chmod +x "$goroot/pkg/tool/$target_triplet"/* "$goroot/bin/driver$target_exe"
+chmod +x "$toolchain/pkg/tool/$target_triplet"/* "$toolchain/bin/driver$target_exe"
 
 # Prune everything a user build does not need. In particular, do not ship a
 # `go`/`gofmt` binary: Gecko is the only user-facing toolchain.
-# The driver lives in goroot/bin so it derives its root from its own
+# The driver lives in libexec/gecko/bin so it derives its root from its own
 # position and the distribution stays relocatable; remove only the stock
 # user-facing Go binaries beside it.
-rm -f "$goroot/bin/go" "$goroot/bin/go.exe" "$goroot/bin/gofmt" "$goroot/bin/gofmt.exe"
-rm -rf "$goroot/src/cmd" "$dist/.tmp"
-find "$goroot/src" -name '*_test.go' -delete
-find "$goroot/src" -name '*_test.gk' -delete
-find "$goroot/src" -type d -name testdata -prune -exec rm -rf {} +
+rm -f "$toolchain/bin/go" "$toolchain/bin/go.exe" "$toolchain/bin/gofmt" "$toolchain/bin/gofmt.exe"
+rm -rf "$toolchain/src/cmd" "$dist/.tmp"
+find "$toolchain/src" -name '*_test.go' -delete
+find "$toolchain/src" -name '*_test.gk' -delete
+find "$toolchain/src" -type d -name testdata -prune -exec rm -rf {} +
 # Dead weight with no shipped entry point: the trace viewer only serves
 # the removed trace command, the analysis suite and vendored x/tools only
 # serve the removed vet command, jsontest only serves encoding/json tests,
 # and _-prefixed directories are code generators the toolchain ignores.
-rm -rf "$goroot/src/internal/trace/traceviewer" \
-	"$goroot/src/internal/analysis" \
-	"$goroot/src/vendor/golang.org/x/tools" \
-	"$goroot/src/encoding/json/internal/jsontest"
-find "$goroot/src" -type d -name '_*' -prune -exec rm -rf {} +
-rm -f "$goroot/src"/*.bash "$goroot/src"/*.bat "$goroot/src/run.rc"
+rm -rf "$toolchain/src/internal/trace/traceviewer" \
+	"$toolchain/src/internal/analysis" \
+	"$toolchain/src/vendor/golang.org/x/tools" \
+	"$toolchain/src/encoding/json/internal/jsontest"
+find "$toolchain/src" -type d -name '_*' -prune -exec rm -rf {} +
+rm -f "$toolchain/src"/*.bash "$toolchain/src"/*.bat "$toolchain/src/run.rc"
 
 # Keep only the tools the driver invokes for builds. cover is gone: the
 # CLI exposes no test/cover command and build flags are fixed, so nothing
 # shipped can invoke it. buildid/pack were never shipped and builds work
 # without them (archives and build IDs are handled in-process).
-tool_dir="$goroot/pkg/tool/$target_triplet"
+tool_dir="$toolchain/pkg/tool/$target_triplet"
 for tool in "$tool_dir"/*; do
 	case "$(basename "$tool")" in
 		compile|compile.exe|link|link.exe|asm|asm.exe|cgo|cgo.exe) ;;

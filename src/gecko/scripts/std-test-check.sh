@@ -33,7 +33,7 @@ set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 dist="${GECKO_DIST_DIR:-$root/dist/gecko}"
-driver="$dist/libexec/gecko/goroot/bin/driver"
+driver="$dist/libexec/gecko/bin/driver"
 [[ -x "$driver" ]] || { echo "std-test-check: run 'make dist' first" >&2; exit 1; }
 
 # Representative subset across the migrated std. Add a package only
@@ -85,7 +85,7 @@ import tempfile
 root = pathlib.Path(sys.argv[1])
 dist = pathlib.Path(sys.argv[2])
 packages = sys.argv[3:]
-goroot = dist / "libexec" / "gecko" / "goroot"
+goroot = dist / "libexec" / "gecko"
 driver = goroot / "bin" / "driver"
 
 version_file = goroot / "VERSION"

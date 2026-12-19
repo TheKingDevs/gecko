@@ -34,7 +34,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-dist="$root/dist/gecko"
+dist="${GECKO_DIST_DIR:-$root/dist/gecko}"
 [[ -x "$dist/bin/gecko" ]] || { echo "check-migrated-frontend: run 'make dist' first" >&2; exit 1; }
 command -v go >/dev/null || { echo "check-migrated-frontend: internal bootstrap Go toolchain not found on PATH" >&2; exit 1; }
 stock="$(go env GOROOT)"
@@ -45,7 +45,7 @@ actual="$(go version | awk '{print $3}')"
 	exit 1
 }
 host_triplet="$(go env GOHOSTOS)_$(go env GOHOSTARCH)"
-production_compile="$dist/libexec/gecko/goroot/pkg/tool/$host_triplet/compile"
+production_compile="$dist/libexec/gecko/pkg/tool/$host_triplet/compile"
 [[ -x "$production_compile" ]] || { echo "check-migrated-frontend: no production compile at $production_compile" >&2; exit 1; }
 
 work="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/gecko-migrated-frontend.XXXXXX")"
@@ -57,7 +57,7 @@ mkdir -p "$TMPDIR" "$work/home"
 # migrated syntax sources replace their stock counterparts, exactly as
 # migrated std packages replace theirs in build-dist.sh.
 cp -a --no-preserve=ownership "$dist" "$work/dist"
-goroot="$work/dist/libexec/gecko/goroot"
+goroot="$work/dist/libexec/gecko"
 mkdir -p "$goroot/src/cmd"
 cp -a --no-preserve=ownership \
 	"$stock/src/cmd/compile" "$stock/src/cmd/internal" "$stock/src/cmd/vendor" \
@@ -103,7 +103,7 @@ migrated_compile="$work/compile-migrated"
 # Gecko lowering injects imports (fmt for templates, bufio/os/reflect/
 # strings for the runtime helpers); give both compilers those archives
 # from the distribution so a direct compile can resolve them.
-dist_goroot="$dist/libexec/gecko/goroot"
+dist_goroot="$dist/libexec/gecko"
 : > "$work/importcfg"
 for pkg in fmt bufio os reflect strings; do
 	env HOME="$work/home" GOROOT="$dist_goroot" GO111MODULE=off GOTOOLCHAIN=local \

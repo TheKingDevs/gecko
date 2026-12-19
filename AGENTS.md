@@ -24,7 +24,7 @@
 - End users do **not** need Go installed. `make dist` produces the
   self-contained distribution in `dist/gecko` (`bin/gecko`, `bin/gpm`,
   `bin/gecko-lsp` for editor semantic-token highlighting, and
-  `libexec/gecko/goroot` with the patched compiler/driver and stdlib).
+  `libexec/gecko` with the patched compiler/driver and stdlib).
   Only the internal bootstrap/packaging step may use Go.
 - Go module compatibility is a feature: dependencies resolved by `gpm` keep
   their `.go` sources and are compiled by the bundled driver alongside `.gk`

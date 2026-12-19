@@ -11,7 +11,7 @@
 #
 # Bootstrap resolution, in order:
 #   1. GKBOOTSTRAP: a Gecko distribution directory, a toolchain root
-#      (goroot), or the driver binary itself. Point it at a previous
+#      (libexec/gecko), or the driver binary itself. Point it at a previous
 #      Gecko release to build from a clean checkout.
 #   2. dist/gecko in this checkout, when already built.
 #   3. Otherwise build-dist.sh runs first: it builds the bundled
@@ -38,11 +38,15 @@ case "$output_suffix" in
     ;;
 esac
 
-# resolve_driver prints "<driver> <goroot>" for a bootstrap candidate:
-# a distribution directory, a toolchain root, or a driver binary.
+# resolve_driver prints "<driver> <toolchain-root>" for a bootstrap
+# candidate: a distribution directory, a toolchain root, or a driver
+# binary. The pre-flattening libexec/gecko/goroot layout is still
+# accepted so a previous release can bootstrap this one.
 resolve_driver() {
   local candidate="$1"
-  if [[ -x "$candidate/libexec/gecko/goroot/bin/driver" ]]; then
+  if [[ -x "$candidate/libexec/gecko/bin/driver" ]]; then
+    echo "$candidate/libexec/gecko/bin/driver $candidate/libexec/gecko"
+  elif [[ -x "$candidate/libexec/gecko/goroot/bin/driver" ]]; then
     echo "$candidate/libexec/gecko/goroot/bin/driver $candidate/libexec/gecko/goroot"
   elif [[ -x "$candidate/bin/driver" ]]; then
     echo "$candidate/bin/driver $candidate"
@@ -54,7 +58,7 @@ resolve_driver() {
 }
 
 bootstrap="${GKBOOTSTRAP:-}"
-if [[ -z "$bootstrap" && -x "$project_root/dist/gecko/libexec/gecko/goroot/bin/driver" ]]; then
+if [[ -z "$bootstrap" && ( -x "$project_root/dist/gecko/libexec/gecko/bin/driver" || -x "$project_root/dist/gecko/libexec/gecko/goroot/bin/driver" ) ]]; then
   bootstrap="$project_root/dist/gecko"
 fi
 if [[ -z "$bootstrap" ]]; then
@@ -71,7 +75,7 @@ if ! resolved="$(resolve_driver "$bootstrap")"; then
   exit 1
 fi
 driver="${resolved%% *}"
-goroot="${resolved#* }"
+toolchain_root="${resolved#* }"
 
 mkdir -p "$work_dir/cmd/gecko/internal" "$work_dir/cmd/internal" "$output_dir"
 cp -R "$project_root/src/cmd/gecko/gkmain" "$work_dir/cmd/gecko/gkmain"
@@ -93,7 +97,7 @@ printf 'module gecko\n\n%s\n' "$go_version" > "$work_dir/go.mod"
 # Compile the .gk sources directly with the bootstrap driver. GKOS/GKARCH
 # cross-compile the final tools; the driver itself runs on the host.
 final_env=(
-  GOROOT="$goroot"
+  GOROOT="$toolchain_root"
   GOTOOLCHAIN=local
   GOENV=off
   GOWORK=off

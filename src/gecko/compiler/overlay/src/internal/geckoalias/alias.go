@@ -55,7 +55,8 @@ func Resolve(filename, lit string) string {
 		strings.HasPrefix(filename, filepath.Join(goroot, "src")+string(filepath.Separator)) {
 		return lit
 	}
-	if strings.Contains(filename, filepath.Join("libexec", "gecko", "goroot", "src")+string(filepath.Separator)) {
+	if strings.Contains(filename, filepath.Join("libexec", "gecko", "src")+string(filepath.Separator)) ||
+		strings.Contains(filename, filepath.Join("libexec", "gecko", "goroot", "src")+string(filepath.Separator)) {
 		return lit
 	}
 	raw, quoted := lit, false

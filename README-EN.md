@@ -76,7 +76,7 @@ GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 `make dist` is the only step that uses Go (internal bootstrap, pinned
 reference tree). Whoever receives the distribution — `bin/gecko`,
 `bin/gpm`, `bin/gecko-lsp` (editor highlighting via semantic tokens) and
-`libexec/gecko/goroot` — needs no Go, Python or bash to build.
+`libexec/gecko` — needs no Go, Python or bash to build.
 
 ## Performance
 

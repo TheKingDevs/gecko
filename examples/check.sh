@@ -959,7 +959,7 @@ EOF
 		die "range panic message lost: $out"
 	[[ "$out" == *"main.main()"* ]] || die "range panic user frame lost: $out"
 	local leak
-	for leak in "_gecko" "libexec" "goroot/src/runtime"; do
+	for leak in "_gecko" "libexec" "gecko/src/runtime"; do
 		[[ "$out" != *"$leak"* ]] || die "range panic leaked $leak: $out"
 	done
 
@@ -971,7 +971,7 @@ EOF
 	[[ $status -eq 2 ]] || die "built range panic exit $status, want 2: $out"
 	[[ "$out" == *"panic: range(...) step cannot be zero"* ]] ||
 		die "built range panic message lost: $out"
-	for leak in "_gecko" "libexec" "goroot/src/runtime"; do
+	for leak in "_gecko" "libexec" "gecko/src/runtime"; do
 		[[ "$out" != *"$leak"* ]] || die "built range panic leaked $leak: $out"
 	done
 
@@ -993,7 +993,7 @@ EOF
 	set -e
 	[[ $status -eq 2 ]] || die "rethrow panic exit $status, want 2: $out"
 	[[ "$out" == *"panic: inner"* ]] || die "rethrow panic message lost: $out"
-	for leak in "_gecko" "libexec" "goroot/src/runtime" "runtime.gopanic" "panic({"; do
+	for leak in "_gecko" "libexec" "gecko/src/runtime" "runtime.gopanic" "panic({"; do
 		[[ "$out" != *"$leak"* ]] || die "rethrow panic leaked $leak: $out"
 	done
 }

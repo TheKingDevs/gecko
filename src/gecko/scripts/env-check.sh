@@ -76,7 +76,7 @@ for v in GKPRIVATE GKNOPROXY GKNOSUMDB GKINSECURE; do
 done
 
 # --- GKROOT / GECKO_HOME ---
-run_build "GKROOT=goroot" ok "GKROOT=$dist/libexec/gecko/goroot"
+run_build "GKROOT=toolchain-root" ok "GKROOT=$dist/libexec/gecko"
 run_build "GKROOT=dist" ok "GKROOT=$dist"
 run_build "GKROOT=invalid fails" fail "GKROOT=$tmp/nope"
 run_build "GECKO_HOME=dist" ok "GECKO_HOME=$dist"

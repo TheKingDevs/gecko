@@ -9,7 +9,7 @@
 bin/gecko  --(staging: .gk unchanged; internal module files from lockfile)-->
         |
         v
-bundled driver (libexec/gecko/goroot/bin/driver)
+bundled driver (libexec/gecko/bin/driver)
         |
         +--> native Gecko stdlib (332 shipped packages,
         |    src/gecko/compiler/migrated-std.txt)
@@ -28,7 +28,7 @@ native executable
 - End users do not need Go installed. The distribution built by `make dist`
   is self-contained: `bin/gecko`, `bin/gpm`, `bin/gecko-lsp` (the
   semantic-token language server from `tools/gecko-lsp`, highlighting
-  only) and `libexec/gecko/goroot`
+  only) and `libexec/gecko`
   (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`).
   The driver registers only its internal `build` command: there is no
   `fix`/`vet`/`doc`/`tool`/`mod`/`work`/`telemetry` surface in it
@@ -79,7 +79,7 @@ tools/gecko-lsp (.gk directly to bin/gecko, bin/gpm and
 bin/gecko-lsp, no lowering step)
         |
         v
-dist/gecko  (bin/gecko, bin/gpm, bin/gecko-lsp, libexec/gecko/goroot)
+dist/gecko  (bin/gecko, bin/gpm, bin/gecko-lsp, libexec/gecko)
 self-contained, relocatable, no Go required for users
 ```
 

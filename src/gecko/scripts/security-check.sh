@@ -257,7 +257,7 @@ echo "panic: _geckoLowerHelper exploded while rewriting range" >&2
 echo "" >&2
 echo "goroutine 1 [running]:" >&2
 echo "cmd/compile/internal/syntax.(*parser).geckoLower(0xc000)" >&2
-echo "	/home/x/dist/libexec/gecko/goroot/src/cmd/compile/internal/syntax/gecko_lower.go:4242 +0x1a2" >&2
+echo "	/home/x/dist/libexec/gecko/src/cmd/compile/internal/syntax/gecko_lower.go:4242 +0x1a2" >&2
 exit 2
 EOF
 chmod +x "$tmp/faketool/bin/driver"
