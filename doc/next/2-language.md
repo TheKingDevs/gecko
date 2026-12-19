@@ -38,7 +38,16 @@ can be used directly as an expression.
 Constructor parameters marked with `public`, `private`, `protected` or
 `readonly` are TypeScript-style parameter properties: `public name: string`
 declares and initializes the field automatically. Unmarked parameters stay
-local to the constructor. Gecko visibility is still controlled by `export`.
+local to the constructor. The modifiers are enforced: reading a `private`
+or `protected` field from outside the class, or assigning a `readonly`
+field outside its constructor, is a compile error. Package visibility is
+still controlled by `export` (and PascalCase names, which export as
+written). A child method marked `override` is verified against the
+parent, and a near-miss spelling of a parent method is rejected with a
+did-you-mean error. Callback parameters can be typed with the arrow
+spelling, `cb: (msg: string) => void`. `input` throws an error wrapping
+`io.EOF` at end of input (an empty Enter still returns `""`), and
+`readLine`, `inputInt` and `parseInt` share its reader.
 
 ```gecko
 class Person {

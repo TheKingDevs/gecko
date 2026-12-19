@@ -107,12 +107,17 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   The prompt is optional, so `input()` is also valid. The trailing line
   ending is not part of the result: both `\n` and `\r\n` are trimmed, so
   a line typed on any platform reads the same. Pressing Enter on an empty
-  line returns the empty string; end of input (EOF) is distinguishable
-  from that empty line, so a program can tell "the user typed nothing"
-  from "there is no more input" instead of looping on empty strings.
-  A final line without a trailing newline is still returned whole.
-  `input` returns text only: convert explicitly (`strconv.Atoi`) and
-  handle that conversion's error; `input` itself does not parse numbers.
+  line returns the empty string. Only the line terminator is trimmed:
+  leading and trailing spaces the user typed are preserved. End of
+  input (EOF) before any byte throws an error wrapping `io.EOF`
+  (`input: end of input: EOF`), never an empty string, so "the user
+  typed nothing" and "there is no more input" are always
+  distinguishable; catch it with `try`/`catch`. A final line without
+  a trailing newline is still returned whole. Three companions share
+  the same reader: `readLine()` returns `(string, error)` instead of
+  throwing, `inputInt()` reads a line and parses a whole decimal
+  integer, throwing on EOF or invalid text, and `parseInt(text)`
+  converts text already in hand, returning `(int, error)`.
 - `print` and `println` accept an optional writer as the first argument, so
   `print(os.Stderr, msg)` and `println(os.Stderr, err)` write diagnostics to
   stderr without a new keyword. Without a writer they write to stdout. Any
@@ -202,9 +207,15 @@ for (i = 0; i < 10; i++) { ... }        // three parts
 for (index, value = range xs) { ... }   // key and value
 for (value of xs) { ... }               // values only
 for (index in xs) { ... }               // keys/indexes only
-for () { ... }                          // infinite
+for (true) { ... }                      // infinite
 while (x > 0) { x-- }                   // one bool condition
 ```
+
+The canonical spellings are `for (true)` for an infinite loop and
+`in`/`of` for iteration. Two older spellings remain accepted as
+recorded compatibility, not as the taught form: `for ()` also loops
+forever, and `for (index, value = range xs)` binds both halves at
+once.
 
 `in` binds the key or index and `of` binds the value — the two halves
 of the range clause, with the same iteration order and the same
@@ -894,7 +905,11 @@ A variadic parameter (`parts: ...string`) collects zero or more
 arguments into a slice: `join()`, `join("a")` and `join("a", "b")` are
 all valid calls to `func join(parts: ...string): string`, and an
 existing slice is spread with `join(xs...)`. In common mode
-`func join(parts)` infers the same variadic shape from its call sites.
+`func join(parts)` collects the call-site arguments the same way,
+but it is not a declared variadic: spreading a slice into it
+(`join(xs...)`) is rejected, so declare `...string` when callers
+need spread. Any other arity mismatch is a compile error naming
+the expected parameters.
 
 In `"type": "common"` projects, top-level function parameters and results may
 also be omitted:
@@ -1014,25 +1029,30 @@ main.gk:52:19: arrow requires a braced block: use => { ... }
 
 Hard keywords cannot be used as names anywhere:
 
-`package`, `import`, `func`, `var`, `const`, `interface`, `return`,
-`if`, `else`, `for`, `while`, `switch`, `case`, `default`, `select`,
-`break`, `continue`, `goto`, `fallthrough`, `defer`, `go`, `chan`,
-`range`, `try`, `catch`, `finally`, `throw`.
+`break`, `case`, `chan`, `const`, `continue`, `default`, `defer`,
+`else`, `fallthrough`, `for`, `func`, `go`, `goto`, `if`, `import`,
+`interface`, `package`, `range`, `return`, `select`, `struct`,
+`switch`, `var`. The statement words `try`, `catch`, `finally`,
+`throw` and `while` are equally unavailable in name position:
+`var try = 1` and `var while = 1` are compile errors.
 
 Contextual words mean something only in their position and stay usable
 as ordinary names elsewhere — `var type = "tipo"`, `func map(xs)`,
 `var class = "turma"` and `var string = "texto"` are all valid:
 
-`type`, `class`, `extends`, `constructor`, `super`, `this`, `new`,
-`export`, `enum`, `map`, `in`, `of`, `public`, `private`, `protected`,
-`readonly`, `void`, and the type names (`string`, `int`, `number`,
-`bool`, `byte`, `any`, `error`) plus the native builtins (`print`,
+`map`, `type`, `class`, `enum`, `extends`, `super`, `this`, `new`,
+`export`, `from`, `get`, `set`, `in`, `of`, `override`, `private`,
+`public`, `protected`, `readonly`, `constructor`, `void`, and the
+type names (`bool`, `string`, `int`, `error`, `number`, `byte`,
+`any`) plus the native builtins (`print`,
 `println`, `input`, `quote`, `len`, `append`, `cap`, `make`, `copy`,
 `delete`, `panic`, `recover`). Declaring one of these shadows it in
 that scope — after `var string = "texto"`, later `: string`
 annotations in the same scope no longer name the type — so shadow
 only when the name is worth it. `null`, `true` and `false` are
-literals; do not redeclare them.
+literals; do not redeclare them. Two contextual words turn hard as
+class members: `map` and `type` cannot name a field or method, and
+the error teaches a rename (`mapValue`).
 
 ## Visibility
 
@@ -1173,11 +1193,13 @@ A constructor parameter marked with `public`, `private`, `protected` or
 `readonly` becomes a field automatically, like a TypeScript parameter property:
 `name` and `age` above need neither a field declaration nor a `this.name =
 name` assignment. Unmarked parameters remain local to the constructor. The
-modifiers only promote the parameter to a field; they do not enforce
-access — a `private` or `readonly` field can still be read and written
-from outside the class. Gecko visibility is still controlled by
-`export` (and PascalCase), so treat the modifier as documentation of
-intent, not a lock.
+modifiers promote the parameter to a field and are enforced by the
+frontend: reading a `private` or `protected` field from outside the
+class is a compile error naming the class, and assigning a
+`readonly` field outside its constructor is a compile error too.
+Cross-package visibility is still controlled by `export` (and
+PascalCase); the modifiers govern member access, not package
+visibility.
 
 Fields are declared by name and type before the constructor
 (`label: string`, no initializer — fields start at their zero value),
@@ -1185,10 +1207,15 @@ by a promoted constructor parameter, or, in common mode, by the first
 `this.field = value` assignment in the constructor. Inside a method or
 constructor `this` is the instance: `this.name` reads the field,
 `this.greet()` calls a method, and dispatch stays virtual, so a parent
-method calling `this.speak()` runs the child's override. There is no
-`override` keyword: a child redeclares the method with the same name
-and signature, and `super.method()` reaches the parent implementation
-when that is what is meant. A parameter that is explicitly assigned to a differently
+method calling `this.speak()` runs the child's override. Marking
+the child method `override speak() { ... }` is verified: the parent
+must declare that method, so `override speek()` is a compile error
+naming the parent. Even without the marker, a near-miss spelling of
+a parent method (`speek` beside `speak`) is rejected with a
+did-you-mean error instead of silently adding a new method;
+renaming it away from the parent spelling makes it an ordinary new
+method. `super.method()` reaches the parent implementation when
+that is what is meant. A parameter that is explicitly assigned to a differently
 named field (`this.fullName = name`) is not promoted a second time.
 
 Fields may still be declared before the constructor, or introduced by
@@ -1324,10 +1351,12 @@ runs only when the value is null.
 a `for` post clause), then use the value.
 
 A `switch` clause never falls through: there is no `fallthrough`
-statement (writing one is a compile error), and each clause ends at
-its closing brace. Code after `return` in the same block is
-unreachable and is not executed; the compiler still requires every
-path of a value-returning function to return.
+statement, and writing one is a compile error that teaches the
+alternatives (combine the case values, or extract the shared code
+into a function); each clause ends at its closing brace. Code after
+`return` in the same block is unreachable and is not executed. The
+compiler issues no unreachable-code warning today; that diagnostic
+is a known, recorded cost, not a promise the code runs.
 
 An `enum` is a nominal closed set of variants, in the
 Rust/Kotlin/Swift sense:
