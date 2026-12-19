@@ -5934,7 +5934,13 @@ func geckoParseExportedFields(raw string) map[string]bool {
 // (exported fields, package globals) must never apply.
 func geckoInGoroot(filename string) bool {
 	slash := strings.ReplaceAll(filename, "\\", "/")
-	return strings.Contains(slash, "/goroot/src/")
+	if strings.Contains(slash, "/libexec/gecko/src/") ||
+		strings.Contains(slash, "/libexec/gecko/goroot/src/") ||
+		strings.Contains(slash, "/goroot/src/") {
+		return true
+	}
+	goroot := strings.TrimSuffix(strings.ReplaceAll(os.Getenv("GOROOT"), "\\", "/"), "/")
+	return goroot != "" && strings.HasPrefix(slash, goroot+"/src/")
 }
 
 /**
@@ -7088,12 +7094,13 @@ func geckoExpectedArray(expected Expr) bool {
 }
 
 // geckoExpectedBrace reports whether an expected type can type a
-// brace shorthand literal: a map, a shape or a named type, never a
-// primitive the literal merely feeds.
+// brace shorthand literal: a map, an array or slice with keyed
+// elements, a shape or a named type, never a primitive the literal
+// merely feeds.
 func geckoExpectedBrace(expected Expr) bool {
 	typ, _ := geckoDerefExpected(expected)
 	switch typ := typ.(type) {
-	case *MapType, *StructType, *InterfaceType, *SelectorExpr, *IndexExpr:
+	case *MapType, *ArrayType, *SliceType, *StructType, *InterfaceType, *SelectorExpr, *IndexExpr:
 		return true
 	case *Name:
 		switch typ.Value {
@@ -7203,6 +7210,10 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 	}
 	base, pointer := geckoDerefExpected(expected)
 	keyExpected, valueExpected, expectedMap := geckoMapParts(base)
+	expectedArray := geckoExpectedArray(base)
+	if expectedArray {
+		valueExpected = geckoArrayElement(base)
+	}
 	isMap := expectedMap
 	elems := []Expr{}
 	fields := []*Field{}
@@ -7272,7 +7283,7 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 			p.advance(_Comma, _Rbrace)
 			continue
 		}
-		if first && !expectedMap && !wasName {
+		if first && !expectedMap && !expectedArray && !wasName {
 			isMap = true
 		}
 		if isMap && wasName && ident != nil {
@@ -7285,7 +7296,7 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 		}
 
 		saved := p.geckoExpected
-		if isMap {
+		if isMap || expectedArray {
 			p.geckoExpected = valueExpected
 		} else {
 			p.geckoExpected = nil

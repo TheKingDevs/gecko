@@ -89,7 +89,9 @@ build_tool() {
 
 # Rebuild every bundled tool now, while the tree is still stock: the
 # stock package loader cannot read the .gk-only std packages materialized
-# below. Host compile/driver compile the CLI/gpm even when the
+# below. The compile tool built here is the stage0 bootstrap frontend;
+# the shipped compile tool is rebuilt from the migrated syntax package
+# right after. Host compile/driver compile the CLI/gpm even when the
 # distribution targets another platform; target tools are built beside
 # them (the target driver waits in .tmp when its name would collide with
 # the host driver's) and swapped in after the CLI build.
@@ -104,6 +106,54 @@ if [[ "$target_triplet" != "$host_triplet" ]]; then
 	build_tool go "$dist/.tmp/driver$target_exe" "$target_os" "$target_arch"
 fi
 chmod +x "$toolchain/pkg/tool/$host_triplet/compile$host_exe" "$toolchain/bin/driver$host_exe" \
+	"$toolchain/pkg/tool/$target_triplet"/*
+
+# Production frontend switch: the compile tool built above is only the
+# stage0 bootstrap frontend (stock tree plus the syntax overlay, the
+# one frontend the stock reference compiler can build). Use it, through
+# the stage0 driver, to build the shipped compile tool from the
+# migrated syntax package (src/cmd/compile/internal/syntax/*.gk,
+# written in Gecko), then replace both the host and target compile
+# tools with the migrated build. This happens before the migrated std
+# is materialized below, so the tool links the stock runtime version
+# the driver reports and internal/pkgbits is still its stock sources.
+# The parity gate (check-migrated-frontend.sh) is what proves the
+# migrated frontend accepts and rejects the same programs as stage0.
+syntax_dir="$toolchain/src/cmd/compile/internal/syntax"
+copied=0
+for src_file in "$root"/src/cmd/compile/internal/syntax/*.gk; do
+	case "$src_file" in *_test.gk) continue ;; esac
+	cp "$src_file" "$syntax_dir/"
+	rm -f "$syntax_dir/$(basename "${src_file%.gk}").go"
+	copied=$((copied + 1))
+done
+if [[ "$copied" -eq 0 ]]; then
+	echo "build-dist: no migrated syntax sources in src/cmd/compile/internal/syntax" >&2
+	exit 1
+fi
+# The overlay-only lowering files are part of the migrated parser.gk;
+# leaving them would duplicate every Gecko declaration.
+rm -f "$syntax_dir"/gecko_enum.go "$syntax_dir"/gecko_graph.go \
+	"$syntax_dir"/gecko_inherit.go "$syntax_dir"/gecko_lower.go
+build_migrated_compile() {
+	local output="$1" os="$2" arch="$3"
+	(
+		cd "$toolchain/src/cmd/compile"
+		env GOROOT="$toolchain" GO111MODULE=off GOOS="$os" GOARCH="$arch" \
+			GOFLAGS=-pgo=off GOWORK= GOTOOLCHAIN=local GOENV=off CGO_ENABLED=0 \
+			"$toolchain/bin/driver$host_exe" build -trimpath -ldflags='-s -w' \
+			-o "$output" .
+	)
+}
+build_migrated_compile "$dist/.tmp/compile-migrated-host$host_exe" "$host_os" "$host_arch"
+if [[ "$target_triplet" != "$host_triplet" ]]; then
+	build_migrated_compile "$dist/.tmp/compile-migrated-target$target_exe" "$target_os" "$target_arch"
+	mv "$dist/.tmp/compile-migrated-target$target_exe" \
+		"$toolchain/pkg/tool/$target_triplet/compile$target_exe"
+fi
+mv "$dist/.tmp/compile-migrated-host$host_exe" \
+	"$toolchain/pkg/tool/$host_triplet/compile$host_exe"
+chmod +x "$toolchain/pkg/tool/$host_triplet/compile$host_exe" \
 	"$toolchain/pkg/tool/$target_triplet"/*
 
 # Materialize (after building compile/driver with the stock tree:

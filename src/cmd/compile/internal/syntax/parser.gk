@@ -4,6 +4,7 @@
 // license that can be found in the LICENSE file.
 package syntax
 
+import bytes from "bytes"
 import json from "encoding/json"
 import fmt from "fmt"
 import constraint from "go/build/constraint"
@@ -94,6 +95,16 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.errh = errh
 	p.mode = mode
 	p.pragh = pragh
+	if (p.gecko) {
+		// Bound hostile shapes before the recursive parser sees
+		// them, for sources that bypass the frontend. The scan is
+		// linear and reports the same limits the frontend does.
+		var data, err = io.ReadAll(r)
+		if (err == null) {
+			p.geckoCheckComplexity(data)
+			r = bytes.NewReader(data)
+		}
+	}
 	p.scanner.init(
 		r,
 		/**
@@ -770,6 +781,145 @@ func geckoTitle(name: string): string {
 		return name
 	}
 	return strings.ToUpper(name[:1]) + name[1:]
+}
+
+/**
+ * geckoCheckComplexity bounds the shapes that make parsing and
+ * type checking quadratic or stack-bound: bracket nesting and
+ * one operator/selector chain. Flat lists and long statements
+ * stay unbounded: generated tables are legitimate code and
+ * parse in linear time.
+ * It mirrors the frontend limits for sources that reach the
+ * compiler directly, scanning once and skipping strings,
+ * comments and template text (interpolations are code and are
+ * scanned). A file past a limit gets one clear diagnostic
+ * instead of hanging the compiler.
+ */
+func (p: *Parser) geckoCheckComplexity(src: []byte) {
+	var depth = 0
+	var chain = 0
+	var line: uint = 1
+	var col: uint = 1
+	var reported = false
+	var report = func(msg: string) {
+		if (!reported) {
+			reported = true
+			p.errorAt(p.posAt(line, col), msg)
+		}
+	}
+	// Template literal state: inside backticks, ${ re-enters code
+	// and its closing brace returns to template text.
+	var templateDepths: []int
+	var inTemplate = false
+	var i = 0
+	var advance = func(n: int) {
+		while (n > 0 && i < len(src)) {
+			if (src[i] == '\n') {
+				line++
+				col = 1
+			} else {
+				col++
+			}
+			i++
+			n--
+		}
+	}
+	while (i < len(src) && !reported) {
+		var c = src[i]
+		if (inTemplate) {
+			if (c == '\\') {
+				advance(2)
+			} else if (c == '`') {
+				inTemplate = false
+				advance(1)
+			} else if (c == '$' && i+1 < len(src) && src[i+1] == '{') {
+				templateDepths = append(templateDepths, depth)
+				inTemplate = false
+				depth++
+				advance(2)
+			} else {
+				advance(1)
+			}
+			continue
+		}
+		if (c == '/' && i+1 < len(src) && src[i+1] == '/') {
+			while (i < len(src) && src[i] != '\n') {
+				advance(1)
+			}
+		} else if (c == '/' && i+1 < len(src) && src[i+1] == '*') {
+			advance(2)
+			while (i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/')) {
+				advance(1)
+			}
+			advance(2)
+		} else if (c == '"' || c == '\'') {
+			var quote = c
+			advance(1)
+			while (i < len(src) && src[i] != quote && src[i] != '\n') {
+				if (src[i] == '\\') {
+					advance(1)
+				}
+				advance(1)
+			}
+			advance(1)
+		} else if (c == '`') {
+			inTemplate = true
+			advance(1)
+		} else if (c == '\n' || c == ' ' || c == '\t' || c == '\r') {
+			advance(1)
+		} else if (c == '(' || c == '[' || c == '{') {
+			depth++
+			if (depth > 200) {
+				report("expression is nested too deeply: split it into named values (nesting is limited to 200 levels)")
+			}
+			advance(1)
+		} else if (c == ')' || c == ']' || c == '}') {
+			if (c == '}' && len(templateDepths) > 0 && depth == templateDepths[len(templateDepths)-1]+1) {
+				templateDepths = templateDepths[:len(templateDepths)-1]
+				inTemplate = true
+			}
+			if (depth > 0) {
+				depth--
+			}
+			advance(1)
+		} else if (c == ',' || c == ';') {
+			chain = 0
+			advance(1)
+		} else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '<' || c == '>' || c == '&' || c == '|' || c == '^' || c == '.' || c == '?') {
+			// Assignment and comparison spellings that end a
+			// chain rather than extend it.
+			if (i+1 < len(src) && src[i+1] == '=' && c != '<' && c != '>') {
+				chain = 0
+				advance(2)
+				continue
+			}
+			chain++
+			if (chain > 256) {
+				report("expression chain is too long: split it into named steps (one chain is limited to 256 operators)")
+			}
+			advance(1)
+			// Two-character operators count once.
+			if (i < len(src) && (src[i] == '=' || src[i] == '&' || src[i] == '|' || src[i] == '<' || src[i] == '>')) {
+				advance(1)
+			}
+		} else if (c == '=' || c == ':') {
+			chain = 0
+			advance(1)
+		} else {
+			// One identifier, number or other token.
+			while (i < len(src)) {
+				var d = src[i]
+				if (d == '_' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9') {
+					advance(1)
+				} else {
+					break
+				}
+			}
+			if (i < len(src) && src[i] == c) {
+				advance(1)
+			}
+		}
+	}
 }
 
 /**
@@ -1550,7 +1700,7 @@ func (p: *Parser) funcDeclOrNil(): *FuncDecl {
 		}
 		}
 	}
-	if (p.scanner.tok == _Name) {
+	if (p.scanner.tok == _Name || (p.gecko && (p.scanner.tok == _Map || p.scanner.tok == _Type))) {
 		f.Name = p.name()
 		f.TParamList, f.Type = p.funcType("")
 	} else {
@@ -2615,6 +2765,9 @@ func (p: *Parser) typeOrNilBase(): Expr {
 	}
 	case _Lparen: {
 		p.next()
+		if (p.gecko) {
+			return p.geckoArrowType(pos)
+		}
 		var t = p.type_()
 		p.want(_Rparen)
 		/**
@@ -2633,6 +2786,106 @@ func (p: *Parser) typeOrNilBase(): Expr {
 	}
 	}
 	return null
+}
+
+/**
+ * geckoArrowType parses a parenthesized type position after '(':
+ * an arrow function type "(msg: string) => void", "(string, int)
+ * => bool" or "() => int", or a plain parenthesized type "(int)".
+ * Parameter names are documentation, as in a func type; a bare
+ * name is an unnamed parameter of that type. The result is void,
+ * one type, or a parenthesized result list "(int, error)".
+ */
+func (p: *Parser) geckoArrowType(pos: Pos): Expr {
+	var params: []*Field
+	var named = false
+	if (p.scanner.tok != _Rparen) {
+		while (true) {
+			var field = new(Field)
+			field.node.pos = p.pos()
+			if (p.scanner.tok == _DotDotDot) {
+				var dots = new(DotsType)
+				dots.expr.node.pos = p.pos()
+				p.next()
+				dots.Elem = p.type_()
+				field.Type = dots
+			} else if (p.scanner.tok == _Name) {
+				var name = p.name()
+				if (p.got(_Colon)) {
+					named = true
+					field.Name = name
+					if (p.scanner.tok == _DotDotDot) {
+						var dots = new(DotsType)
+						dots.expr.node.pos = p.pos()
+						p.next()
+						dots.Elem = p.type_()
+						field.Type = dots
+					} else {
+						field.Type = p.type_()
+					}
+				} else {
+					field.Type = p.qualifiedName(name)
+				}
+			} else {
+				field.Type = p.type_()
+			}
+			params = append(params, field)
+			if (!p.got(_Comma)) {
+				break
+			}
+			if (p.scanner.tok == _Rparen) {
+				break // trailing comma
+			}
+		}
+	}
+	p.want(_Rparen)
+	if (p.scanner.tok != _Operator || p.scanner.op != GeckoArrow) {
+		if (!named && len(params) == 1) {
+			return params[0].Type // parenthesized type
+		}
+		p.syntaxError("expected => after arrow type parameters")
+		return p.badExpr()
+	}
+	p.next() // =>
+	var typ = new(FuncType)
+	typ.expr.node.pos = pos
+	typ.ParamList = params
+	if (p.scanner.tok == _Name && (p.scanner.lit == "void" || p.scanner.lit == "Void")) {
+		p.next()
+		typ.ResultList = []*Field{}
+	} else if (p.scanner.tok == _Lparen) {
+		p.next()
+		while (p.scanner.tok != _EOF && p.scanner.tok != _Rparen) {
+			if (p.got(_Comma)) {
+				continue
+			}
+			var field = new(Field)
+			field.node.pos = p.pos()
+			if (p.scanner.tok == _Name) {
+				var name = p.name()
+				if (p.got(_Colon)) {
+					field.Name = name
+					field.Type = p.type_()
+				} else {
+					field.Type = p.qualifiedName(name)
+				}
+			} else {
+				field.Type = p.type_()
+			}
+			typ.ResultList = append(typ.ResultList, field)
+			if (p.scanner.tok != _Rparen && !p.got(_Comma)) {
+				p.syntaxError("expected , in arrow type result list")
+				p.advance(_Comma, _Rparen)
+			}
+		}
+		p.want(_Rparen)
+	} else {
+		var field = new(Field)
+		field.node.pos = p.pos()
+		field.Type = p.type_()
+		typ.ResultList = []*Field{field}
+	}
+	return typ
 }
 
 func (p: *Parser) typeInstance(typ: Expr): Expr {
@@ -4332,7 +4585,7 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	var rewrites = make(map[string]string)
 	{
 		var helper: string
-		for (helper of []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin", "_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue", "_geckoRange"}) {
+		for (helper of []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoInput", "_geckoReadLine", "_geckoInputInt", "_geckoParseInt", "_geckoInputReader", "_geckoInputPrompt", "_geckoThrowInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue", "_geckoRange"}) {
 			rewrites[helper] = helper + suffix
 		}
 	}
@@ -4353,18 +4606,19 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	 * position base during inlining.
 	 */
 	/**
-	 * The stdin helpers import bufio/os, so they are only injected
-	 * into files that call input: a standard library file using
-	 * print must not gain imports its importcfg does not carry
-	 * (gecko/input itself is such a file).
+	 * The input helpers import gecko/input, so they are only injected
+	 * into files that call the native input family: a standard library
+	 * file using print must not gain an import that could cycle back
+	 * into the packages gecko/input itself uses.
 	 */
 	var helpers = "package geckohelpers\n\n" +
 		"import _geckoHelperFmt \"fmt\"\n" +
 		"import _geckoReflect \"reflect\"\n" +
 		"import _geckoStrings \"strings\"\n"
 	if (p.geckoUseInput) {
-		helpers += "import _geckoBufio \"bufio\"\n" +
-			"import _geckoOS \"os\"\n"
+		helpers += "import _geckoIO \"io\"\n" +
+			"import _geckoOS \"os\"\n" +
+			"import _geckoInputPkg \"gecko/input\"\n"
 	}
 	helpers += `
 
@@ -4404,15 +4658,75 @@ func _geckoUnwrap(v any) any {
 `
 	if (p.geckoUseInput) {
 		helpers += `
-var _geckoStdin = _geckoBufio.NewReader(_geckoOS.Stdin)
+// _geckoInputReader splits the native input arguments: a first
+// argument implementing Read([]byte) (int, error) is the source
+// (os.Stdin, a strings.Reader in a test, a connection) and the rest
+// is the prompt, mirroring the print writer rule. Without one, the
+// source is stdin, so input(reader) is how a test or a pipeline
+// feeds a program without rewriting it.
+func _geckoInputReader(args []any) (_geckoIO.Reader, []any) {
+	if len(args) > 0 {
+		if reader, ok := args[0].(_geckoIO.Reader); ok {
+			return reader, args[1:]
+		}
+	}
+	return _geckoOS.Stdin, args
+}
 
-//go:noinline
-func _geckoInput(prompt ...any) string {
-	for _, part := range prompt {
+// _geckoInputPrompt prints the prompt to stdout, formatted like print.
+func _geckoInputPrompt(args []any) {
+	for _, part := range args {
 		_geckoOS.Stdout.WriteString(_geckoSprint(part))
 	}
-	line, _ := _geckoStdin.ReadString('\n')
-	return _geckoStrings.TrimSpace(line)
+}
+
+// _geckoReadLine is readLine(reader?, prompt?): the (string, error)
+// pair. End of input before any byte is io.EOF, an empty Enter is
+// ("", nil), and a read failure is returned as it is.
+func _geckoReadLine(args ...any) (string, error) {
+	reader, prompt := _geckoInputReader(args)
+	_geckoInputPrompt(prompt)
+	return _geckoInputPkg.ReadLine(reader)
+}
+
+// _geckoThrowInput raises a read failure as a thrown error: EOF
+// wraps io.EOF so errors.Is tells it from a real read failure, and
+// neither is ever a silent empty string.
+func _geckoThrowInput(name string, err error) {
+	if err == _geckoIO.EOF {
+		panic(_geckoWrapError(name+": end of input", []error{err}))
+	}
+	panic(_geckoWrapError(name+": read failed", []error{err}))
+}
+
+// _geckoInput is input(reader?, prompt?): one line as a string, with
+// only its terminator removed. EOF and read failures throw.
+func _geckoInput(args ...any) string {
+	line, err := _geckoReadLine(args...)
+	if err != nil {
+		_geckoThrowInput("input", err)
+	}
+	return line
+}
+
+// _geckoParseInt is parseInt(text): the (int, error) conversion.
+func _geckoParseInt(text string) (int, error) {
+	return _geckoInputPkg.ParseInt(text)
+}
+
+// _geckoInputInt is inputInt(reader?, prompt?): one line parsed as a
+// decimal integer. EOF, a read failure and a line that is not an
+// integer all throw, each saying which it was.
+func _geckoInputInt(args ...any) int {
+	line, err := _geckoReadLine(args...)
+	if err != nil {
+		_geckoThrowInput("inputInt", err)
+	}
+	value, err := _geckoInputPkg.ParseInt(line)
+	if err != nil {
+		panic(_geckoWrapError("inputInt", []error{err}))
+	}
+	return value
 }
 
 `
@@ -4652,8 +4966,11 @@ func _geckoRange(args ...int) []int {
 			var imp, ok = decl.(*ImportDecl)
 			if (ok && imp.LocalPkgName != null && imp.Path != null) {
 				switch (imp.LocalPkgName.Value) {
-				case "_geckoBufio": {
-					imp.Path.Value = "\"bufio\""
+				case "_geckoIO": {
+					imp.Path.Value = "\"io\""
+				}
+				case "_geckoInputPkg": {
+					imp.Path.Value = "\"gecko/input\""
 				}
 				case "_geckoHelperFmt": {
 					imp.Path.Value = "\"fmt\""
@@ -5250,7 +5567,7 @@ func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
 				pc.call = node
 				pc.parents = append(pc.parents, v.stack...)
 				switch (id.Value) {
-				case "print", "println", "quote", "input": {
+				case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt": {
 					v.calls = append(v.calls, pc)
 				}
 				case "error": {
@@ -5601,7 +5918,11 @@ func geckoTypeString(x: Expr): string {
 					continue
 				}
 				var typ = geckoTypeString(field.Type)
-				if (typ == "") {
+				if (typ == "" || typ == geckoUntypedParam) {
+					// An unannotated callback parameter is any, so the
+					// function type itself is known: func run(cb) can
+					// infer cb from an arrow or named function passed
+					// to it instead of falling back to any.
 					typ = "any"
 				}
 				parts = append(parts, typ)
@@ -5728,6 +6049,9 @@ func geckoLiteralType(x: Expr): string {
 			var id, isName = call.Fun.(*Name)
 			if (isName && (id.Value == "quote" || id.Value == "input")) {
 				return "string"
+			}
+			if (isName && id.Value == "inputInt") {
+				return "int"
 			}
 			if (isName && id.Value == "error") {
 				// var errBase = error("base") declares an error, so
@@ -5894,7 +6218,13 @@ func geckoParseExportedFields(raw: string): map[string]bool {
  */
 func geckoInGoroot(filename: string): bool {
 	var slash = strings.ReplaceAll(filename, "\\", "/")
-	return strings.Contains(slash, "/goroot/src/")
+	if (strings.Contains(slash, "/libexec/gecko/src/") ||
+		strings.Contains(slash, "/libexec/gecko/goroot/src/") ||
+		strings.Contains(slash, "/goroot/src/")) {
+		return true
+	}
+	var goroot = strings.TrimSuffix(strings.ReplaceAll(os.Getenv("GOROOT"), "\\", "/"), "/")
+	return goroot != "" && strings.HasPrefix(slash, goroot+"/src/")
 }
 
 // geckoStagedDir reads a staged source path as the package directory
@@ -6088,11 +6418,18 @@ func geckoExpectedArray(expected: Expr): bool {
 }
 
 // geckoExpectedBrace reports whether an expected type can type a
-// brace shorthand literal: a map, a shape or a named type, never a
-// primitive the literal merely feeds.
+// brace shorthand literal: a map, an array or slice with keyed
+// elements, a shape or a named type, never a primitive the literal
+// merely feeds.
 func geckoExpectedBrace(expected: Expr): bool {
 	var typ, _ = geckoDerefExpected(expected)
 	if (var _, ok = typ.(*MapType); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*ArrayType); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*SliceType); ok) {
 		return true
 	}
 	if (var _, ok = typ.(*StructType); ok) {
@@ -6216,6 +6553,10 @@ func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
 	}
 	var base, pointer = geckoDerefExpected(expected)
 	var keyExpected, valueExpected, expectedMap = geckoMapParts(base)
+	var expectedArray = geckoExpectedArray(base)
+	if (expectedArray) {
+		valueExpected = geckoArrayElement(base)
+	}
 	var isMap = expectedMap
 	var elems: []Expr = []Expr{}
 	var fields: []*Field = []*Field{}
@@ -6289,7 +6630,7 @@ func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
 			continue
 		}
 		}
-		if (first && !expectedMap && !wasName) {
+		if (first && !expectedMap && !expectedArray && !wasName) {
 			isMap = true
 		}
 		if (isMap && wasName && ident != null) {
@@ -6301,7 +6642,7 @@ func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
 			continue
 		}
 		var saved = p.geckoExpected
-		if (isMap) {
+		if (isMap || expectedArray) {
 			p.geckoExpected = valueExpected
 		} else {
 			p.geckoExpected = null
@@ -7271,6 +7612,65 @@ func geckoFuncResult(typ: string): string {
 	return rest
 }
 
+/**
+ * geckoRefineFuncType merges two inferred function types for the
+ * same parameter: an any parameter or a missing result yields to
+ * the concrete part learned later, so apply(4, twice) refines
+ * func(any) into func(int) int once twice is inferred, instead of
+ * the first call site pinning the imprecise shape forever.
+ */
+func geckoRefineFuncType(current: string, next: string): string {
+	var parse = func(typ: string): (params: []string, result: string, ok: bool) {
+		if (!strings.HasPrefix(typ, "func(")) {
+			return null, "", false
+		}
+		var end = geckoMatchClose(typ[4:], '(', ')')
+		if (end < 0) {
+			return null, "", false
+		}
+		return geckoSplitTypeList(typ[5:4+end]), strings.TrimSpace(typ[4+end+1:]), true
+	}
+	var curParams, curResult, ok = parse(current)
+	if (!ok) {
+		return ""
+	}
+	var nextParams, nextResult, nextOk = parse(next)
+	if (!nextOk || len(curParams) != len(nextParams)) {
+		return ""
+	}
+	var params = make([]string, len(curParams))
+	var i: int
+	for (i = 0; i < len(curParams); i++) {
+		if (curParams[i] == nextParams[i]) {
+			params[i] = curParams[i]
+		} else if (curParams[i] == "any") {
+			params[i] = nextParams[i]
+		} else if (nextParams[i] == "any") {
+			params[i] = curParams[i]
+		} else {
+			return ""
+		}
+	}
+	var result = curResult
+	if (curResult == nextResult) {
+		// Same result either way.
+	} else if (curResult == "" || curResult == "any") {
+		result = nextResult
+	} else if (nextResult == "" || nextResult == "any") {
+		// Keep the concrete result already learned.
+	} else {
+		return ""
+	}
+	var out = "func(" + strings.Join(params, ", ") + ")"
+	if (result != "") {
+		out += " " + result
+	}
+	if (out == current) {
+		return ""
+	}
+	return out
+}
+
 func geckoFieldExpr(pos: Pos, name: string, typ: Expr): *Field {
 	var f = new(Field)
 	f.node.pos = pos
@@ -7968,6 +8368,8 @@ func (v: *GeckoInferVisitor) Visit(n: Node): Visitor {
 							}
 						} else if (!geckoKnownType(current)) {
 							callee.params[name] = typ
+						} else if (var refined = geckoRefineFuncType(current, typ); refined != "") {
+							callee.params[name] = refined
 						} else {
 							var joined = v.ctx.classes.join(current, typ)
 							if (joined != "") {
@@ -8015,7 +8417,7 @@ func geckoFuncTypeString(info: *GeckoCommonFunc): string {
 	for (i, name of info.order) {
 		var typ = info.params[name]
 		if (!geckoKnownType(typ)) {
-			typ = geckoUntypedParam
+			typ = "any"
 		}
 		if (info.variadic && i == len(info.order)-1) {
 			typ = "..." + geckoElemType(typ)
@@ -8030,8 +8432,8 @@ func geckoFuncTypeString(info: *GeckoCommonFunc): string {
 	if (result == "" && info.decl.Type.ResultList != null && len(info.decl.Type.ResultList) > 0) {
 		result = geckoTypeString(info.decl.Type.ResultList[0].Type)
 	}
-	if (result == "") {
-		result = geckoUntypedParam
+	if (result == "" || result == geckoUntypedParam) {
+		return out
 	}
 	return out + " " + result
 }
@@ -8544,6 +8946,9 @@ func (v: *GeckoPrintVisitor) geckoStaticType(x: Expr, parents: []Node, pos: Pos)
 				}
 				case "quote", "input", "print", "println": {
 					return "string"
+				}
+				case "inputInt": {
+					return "int"
 				}
 				case "error": {
 					return "error"
@@ -9071,7 +9476,7 @@ func (v: *GeckoPrintVisitor) geckoPrintRoleOf(pc: *GeckoPrintCall): int {
 					pc.reject = "panic(" + name + "(...)) is not supported: " + name + " does not build an error; use panic(error(...)) or throw a template string instead"
 					return geckoPrintErrorContext
 				}
-				case "print", "println", "quote", "input", "string", "error": {
+				case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt", "string", "error": {
 					/**
 					 * Nested formatting, a string conversion, or the
 					 * message of the error constructor: format to text.
@@ -9618,7 +10023,7 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 				continue
 			}
 			switch (id.Value) {
-			case "print", "println", "quote", "input": {
+			case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt": {
 				lowered = true
 			}
 			default {
@@ -9626,10 +10031,41 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 				continue
 			}
 			}
-			if (id.Value == "input") {
-				// input(prompt?) reads one line from stdin; see _geckoInput.
+			if (id.Value == "input" || id.Value == "readLine" || id.Value == "inputInt" || id.Value == "parseInt") {
+				/**
+				 * The native input family: input(prompt?) is a line or a
+				 * thrown EOF, readLine(prompt?) is the (string, error)
+				 * pair, inputInt(prompt?) is an integer or a thrown EOF
+				 * or invalid integer, and parseInt(text) is the
+				 * (int, error) conversion. A declaration with one of
+				 * these names in this file shadows the native, like
+				 * quote. See _geckoInput and the gecko/input package.
+				 */
+				if (v.shadowed(id.Value, pc.parents, id.Pos())) {
+					continue
+				}
+				if (id.Value == "parseInt" && len(call.ArgList) != 1) {
+					p.errorAt(id.Pos(), "parseInt(...) requires exactly one argument: use parseInt(text)")
+					if (len(call.ArgList) == 0) {
+						call.ArgList = []Expr{geckoStringLit("", id.Pos())}
+					} else {
+						call.ArgList = call.ArgList[:1]
+					}
+				}
+				var helper = "_geckoInput"
+				switch (id.Value) {
+				case "readLine": {
+					helper = "_geckoReadLine"
+				}
+				case "inputInt": {
+					helper = "_geckoInputInt"
+				}
+				case "parseInt": {
+					helper = "_geckoParseInt"
+				}
+				}
+				call.Fun = NewName(id.Pos(), helper)
 				p.geckoUseInput = true
-				call.Fun = NewName(id.Pos(), "_geckoInput")
 				geckoWrapEvalArgs(call)
 				continue
 			}
@@ -15209,6 +15645,9 @@ func (h: *GeckoInherit) exprType(x: Expr): string {
 				case "print", "println", "quote", "input": {
 					return "string"
 				}
+				case "inputInt": {
+					return "int"
+				}
 				}
 				if (h.declared[name.Value] && h.funcs[name.Value] == null) {
 					return name.Value // a conversion to a declared type
@@ -17341,6 +17780,37 @@ func (p: *Parser) switchStmt(): *SwitchStmt {
 	return s
 }
 
+/**
+ * geckoSwitchStmt parses a Gecko switch. Statements before the first case
+ * clause run once before matching and are scoped to the whole switch, so
+ * they lower to a block wrapping the switch statement.
+ */
+func (p: *Parser) geckoSwitchStmt(): Stmt {
+	var s = new(SwitchStmt)
+	s.stmt.node.pos = p.pos()
+	s.Init, s.Tag, _ = p.header(_Switch)
+	if (!p.got(_Lbrace)) {
+		p.syntaxError("missing { after switch clause")
+		p.advance(_Case, _Default, _Rbrace)
+	}
+	// stmtList stops at the first case/default, which is exactly the
+	// pre-case statement sequence Gecko allows here.
+	var pre = p.stmtList()
+	while (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
+		s.Body = append(s.Body, p.caseClause())
+	}
+	s.Rbrace = p.pos()
+	p.want(_Rbrace)
+	if (len(pre) == 0) {
+		return s
+	}
+	var block = geckoBlockNode(s.Pos(), append(pre, s))
+	// Scope positions must be monotonic: the block ends where the
+	// switch ends, not where it starts.
+	block.Rbrace = s.Rbrace
+	return block
+}
+
 func (p: *Parser) selectStmt(): *SelectStmt {
 	if (trace) {
 		defer p.trace("selectStmt")()
@@ -17521,6 +17991,9 @@ func (p: *Parser) stmtOrNil(): Stmt {
 		return p.forStmt()
 	}
 	case _Switch: {
+		if (p.gecko) {
+			return p.geckoSwitchStmt()
+		}
 		return p.switchStmt()
 	}
 	case _Select: {

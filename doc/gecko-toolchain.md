@@ -57,17 +57,28 @@ native executable
 Go is used only here, on the release builder's machine, against a pinned
 reference tree (Go 1.28 tip in freeze; the exact pin lives in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`). There is no patch script:
-the compiler frontend is a real source tree in
+the stage0 frontend, loader and driver are a real source tree in
 `src/gecko/compiler/overlay/`, mirroring GOROOT paths, copied over the
 pinned tree at packaging time; the overlay refuses any other version.
+The production frontend is the migrated syntax package
+(`src/cmd/compile/internal/syntax/*.gk`, written in Gecko): packaging
+builds a stage0 toolchain from the overlay, uses it to build the
+shipped compile tool from the migrated sources, and swaps that in.
+The overlay syntax files remain only as the bootstrap frontend a
+clean checkout can build with the stock reference compiler, which
+cannot read `.gk`; see `src/gecko/compiler/OVERLAY.md`.
 
 ```text
 pinned reference tree (BOOTSTRAP_GO_VERSION)
         +
-src/gecko/compiler/overlay/  (compiler frontend, GOROOT-mirroring)
+src/gecko/compiler/overlay/  (stage0 frontend + loader/driver)
         |
         v
-apply overlay -> build compile/driver/link with the stock tree
+apply overlay -> build stage0 compile/driver/link with the stock tree
+        |
+        v
+stage0 driver builds the production compile tool from the migrated
+syntax package (src/cmd/compile/internal/syntax/*.gk) and swaps it in
         |
         v
 materialize migrated stdlib: .gk packages from
@@ -119,7 +130,8 @@ All custom Gecko project code lives under `src/`:
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/{project,sourcefs}` | manifest/lockfile and build staging |
 | `src/cmd/gpm` | package manager |
-| `src/gecko/compiler/overlay` | compiler frontend source, mirroring GOROOT paths |
+| `src/cmd/compile/internal/syntax` | production compiler frontend, written in Gecko |
+| `src/gecko/compiler/overlay` | stage0 bootstrap frontend + loader/driver, mirroring GOROOT paths |
 | `src/gecko/compiler/migrated-std.txt` | stdlib packages shipped as native Gecko |
 | `src/gecko/scripts` | build, distribution and check scripts |
 | `examples` | examples, exercised by `examples/check.sh` |
@@ -136,7 +148,7 @@ Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 | `make dist` | self-contained distribution builds |
 | `make smoke` | end-to-end user flow (init, add, build, run) |
 | `make check-direct` | direct compiler parity, no transpilation fallback |
-| `make check-migrated-frontend` | migrated syntax frontend vs production parity |
+| `make check-migrated-frontend` | rebuilt migrated frontend vs shipped production compile parity |
 | `make bench` | paired Go/Gecko performance against `bench/baseline.json` |
 | `make security-check` | security regressions |
 | `make test-check` | `gecko test` fixtures (pass/fail/throw/filter/timeout) |

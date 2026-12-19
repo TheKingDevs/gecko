@@ -7,9 +7,12 @@ does not need Go installed.
 
 Layout:
 
-- `overlay/` — the compiler frontend as real source files mirroring
-  GOROOT paths (scanner, parser, lowering, loader, shared alias package).
-  Packaging copies it over the pinned stock tree; see `OVERLAY.md`.
+- `overlay/` — real source files mirroring GOROOT paths: the stage0
+  syntax frontend (bootstrap only), the package loader/driver and the
+  shared alias package. Packaging copies it over the pinned stock
+  tree, builds a stage0 toolchain, then builds the shipped compile
+  tool from the migrated syntax package
+  (`src/cmd/compile/internal/syntax/*.gk`); see `OVERLAY.md`.
 - `BOOTSTRAP_GO_VERSION` — the exact stock Go version the overlay targets.
 - `scripts/direct.sh` — internal test harness for the patched compiler.
 - `scripts/check-direct.sh` — fixtures, projects, alias/source-import

@@ -3,34 +3,39 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
-# Parity gate between the production compiler frontend (stock tree plus
-# the overlay in src/gecko/compiler/overlay) and the migrated frontend
-# (src/cmd/compile/internal/syntax/*.gk, written in Gecko).
+# Parity gate for the migrated compiler frontend
+# (src/cmd/compile/internal/syntax/*.gk, written in Gecko), which is
+# the production frontend: make dist builds the shipped compile tool
+# from it with a stage0 toolchain (stock tree plus the overlay in
+# src/gecko/compiler/overlay, kept only as the bootstrap frontend a
+# clean checkout can build with the stock reference compiler).
 #
-# The migrated syntax package is the language core moving out of the
-# overlay in slices: scanner, tokens and the while loop first, then
-# typed declarations, parenthesized headers and ES imports, then
-# null-safety lowering, then templates and print/error/throw, then
-# try/catch/finally with its control-flow frame, then bare loop
-# variable scope resolution and common-mode type inference for
-# untyped parameters and missing result lists, then classes and
-# inheritance with the package graph that carries a hierarchy
-# across files and packages, nominal enums with switch
-# exhaustiveness, and arrow functions.
-# This gate
-# builds a compile tool whose syntax package is the migrated one and
-# runs both compilers over the same programs:
+# The migrated syntax package carries the whole language core:
+# scanner and tokens, the while loop, typed declarations,
+# parenthesized headers and ES imports with manifest alias and
+# source-root short import resolution, null-safety lowering,
+# templates and print/error/throw, try/catch/finally with its
+# control-flow frame, bare loop variable scope resolution and
+# common-mode type inference for untyped parameters and missing
+# result lists, classes and inheritance with the package graph that
+# carries a hierarchy across files and packages, nominal enums with
+# switch exhaustiveness, and arrow functions.
+# This gate rebuilds a compile tool whose syntax package is the
+# migrated one and runs it and the shipped production compile over
+# the same programs:
 #
 #   parity fixtures   both compilers accept the program
-#   pending fixtures  production accepts; the migrated frontend must
+#   pending fixtures  production accepts; the rebuilt frontend must
 #                     reject instead of silently compiling something
 #                     else, with a clear "not yet supported" diagnostic
 #                     where the parser can name the missing piece
 #   invalid fixtures  both compilers reject with the same diagnostic
 #
-# A pending fixture moving to parity is how a later slice proves it
-# landed. The production path (make dist) does not use the migrated
-# frontend until every pending fixture is parity.
+# There are no pending fixtures: every construct the stage0 overlay
+# understands is parity here, which is what allows production to be
+# the migrated frontend. A new language slice must land in both
+# frontends (stage0 has to keep building the migrated one and the
+# shipped std) and prove it with fixtures in this gate.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -68,19 +73,13 @@ for src in "$root"/src/cmd/compile/internal/syntax/*.gk; do
 	cp "$src" "$goroot/src/cmd/compile/internal/syntax/"
 	rm -f "$goroot/src/cmd/compile/internal/syntax/$(basename "${src%.gk}").go"
 done
-# Known residue outside this slice: the migrated internal/pkgbits in the
-# shipped std uses shorthand literals the stock-syntax compile cannot
-# read back when the tool itself imports it. Swap in the stock sources
-# so the gate measures the syntax package, not that residue.
-rm -f "$goroot/src/internal/pkgbits"/*.gk
-cp -a --no-preserve=ownership "$stock/src/internal/pkgbits"/*.go "$goroot/src/internal/pkgbits/"
-
 # The migrated compile is built by the distribution driver, so its
 # runtime reports the Gecko release version, while the driver passes
 # the bootstrap version it was built with and the compile tool
-# refuses the mismatch. The production compile is built by the
-# bootstrap and never sees this. Align the disposable copy's runtime
-# version with the bootstrap so the migrated compile can also serve
+# refuses the mismatch. The production compile is built before the
+# migrated std is materialized and never sees this. Align the
+# disposable copy's runtime version with the bootstrap so the
+# migrated compile can also serve
 # as the distribution's compile tool for the program proof below;
 # nothing outside the disposable copy changes.
 goversion="$(go version | awk '{print $3, $4, $5, $6, $7, $8, $9}')"
@@ -2137,6 +2136,149 @@ func main() {
 }
 EOF
 
+cat > "$fixtures/arrow-type.gk" <<'EOF'
+package main
+
+func run(cb: (msg: string) => void) {
+	cb("callback ok")
+}
+
+func twice(n) {
+	return n * 2
+}
+
+func apply(v, f) {
+	return f(v)
+}
+
+var quad: (x: int) => int = (x: int) => { return x * 4 }
+var pair: (int, string) => bool = (n: int, s: string) => { return n > 0 && s != "" }
+var none: () => int = () => { return 7 }
+var multi: (int) => (int, error) = (n: int): (int, error) => { return n, null }
+var rest: (...string) => int = (parts: ...string) => { return len(parts) }
+var plain: (int) = 3
+
+func main() {
+	run((msg: string) => { println(msg) })
+	println(apply(4, twice), quad(2), pair(1, "x"), none(), rest("a", "b"), plain)
+	var value, err = multi(5)
+	println(value, err == null)
+}
+EOF
+
+cat > "$fixtures/keywords.gk" <<'EOF'
+package main
+
+func map(xs: []int): int {
+	var total: int = 0
+	var x: int
+	for (x of xs) {
+		total += x
+	}
+	return total
+}
+
+var type: string = "tipo"
+
+func main() {
+	println(map([]int{1, 2, 3}))
+	var class: string = "turma"
+	var string: string = "texto"
+	println(type, string, class)
+}
+EOF
+
+cat > "$fixtures/keyed-array.gk" <<'EOF'
+package main
+
+const (
+	Flags = iota
+	Names
+	Methods
+	numFields
+)
+
+var introduced: [numFields]int = {
+	Flags: 1,
+	Names: 2,
+	Methods: 3,
+}
+
+var sparse: [4]string = {1: "um", 3: "tres"}
+
+func main() {
+	println(introduced[Flags], introduced[Methods], sparse[1], sparse[3])
+}
+EOF
+
+cat > "$fixtures/arrow-type-invalid.gk" <<'EOF'
+package main
+
+var bad: (msg: string) void
+EOF
+
+cat > "$fixtures/input-family.gk" <<'EOF'
+package main
+
+func main() {
+	var line, err = readLine("nome? ")
+	if (err == null) {
+		println(line)
+	}
+	var n = inputInt("idade? ")
+	var parsed, parseErr = parseInt("42")
+	if (parseErr == null) {
+		println(n + parsed)
+	}
+	println(input("cidade? "))
+}
+EOF
+
+cat > "$fixtures/parseint-arity.gk" <<'EOF'
+package main
+
+func main() {
+	var value, err = parseInt("1", "2")
+	println(value, err)
+}
+EOF
+
+cat > "$fixtures/switch-pre-case.gk" <<'EOF'
+package main
+
+func main() {
+	switch (2) {
+		var label = "dois"
+		println("antes")
+	case 1: {
+		println("um")
+	}
+	case 2: {
+		println(label)
+	}
+	default {
+		println("outro")
+	}
+	}
+}
+EOF
+
+# Hostile shapes are bounded in the compiler itself, not only in
+# the frontend: deep nesting and one long operator chain are a
+# diagnostic, never a hang.
+python3 - "$fixtures" <<'PY'
+import pathlib
+import sys
+
+fixtures = pathlib.Path(sys.argv[1])
+(fixtures / "deep-nesting.gk").write_text(
+    "package main\nfunc main() { var x = " + "[" * 300 + "1" + "]" * 300 + "; println(x) }\n"
+)
+(fixtures / "operator-chain.gk").write_text(
+    "package main\nfunc main() { println(" + "+".join(["1"] * 400) + ") }\n"
+)
+PY
+
 cat > "$fixtures/fallthrough-case.gk" <<'EOF'
 package main
 
@@ -2348,6 +2490,15 @@ expect_invalid void-value.gk 'used as value'
 expect_invalid keyword-member.gk 'map is a keyword and cannot be a field or method name'
 expect_invalid join-arity.gk 'not enough arguments'
 expect_invalid fallthrough-case.gk 'fallthrough statement out of place'
+expect_parity arrow-type.gk
+expect_parity keyed-array.gk
+expect_parity keywords.gk
+expect_invalid arrow-type-invalid.gk 'expected => after arrow type parameters'
+expect_parity input-family.gk
+expect_invalid parseint-arity.gk 'parseInt(...) requires exactly one argument'
+expect_parity switch-pre-case.gk
+expect_invalid deep-nesting.gk 'expression is nested too deeply'
+expect_invalid operator-chain.gk 'expression chain is too long'
 
 
 # Single-file fixtures cannot prove the package graph: a hierarchy
@@ -2557,7 +2708,10 @@ EOF
 expect_program() {
 	local name="$1" expected="$2"
 	local output
-	if ! output="$(cd "$programs/$name" && env HOME="$work/home" "$work/dist/bin/gecko" run . 2>&1)"; then
+	# A fresh build cache per program: a warm cache can mask a
+	# frontend bug that only fires when the standard library itself
+	# is compiled under the user project's environment context.
+	if ! output="$(cd "$programs/$name" && env HOME="$work/home" GOCACHE="$work/gocache-$name" "$work/dist/bin/gecko" run . 2>&1)"; then
 		echo "check-migrated-frontend: program $name failed with the migrated frontend:" >&2
 		echo "$output" >&2
 		fail=1

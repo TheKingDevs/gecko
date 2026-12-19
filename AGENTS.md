@@ -35,8 +35,11 @@
   - Shared by CLI and gpm: `src/cmd/internal/{gkhelp,gkmanifest}` (help rendering; manifest and lockfile)
   - Package manager: `src/cmd/gpm`
   - Build/packaging scripts: `src/gecko/scripts`
-  - Compiler source: `src/gecko/compiler/overlay/` (real files mirroring
-    GOROOT paths, copied over the pinned bootstrap tree at packaging)
+  - Compiler source: the production frontend is the migrated syntax
+    package `src/cmd/compile/internal/syntax/*.gk`; packaging builds it
+    with a stage0 toolchain from `src/gecko/compiler/overlay/` (real
+    files mirroring GOROOT paths: stage0 syntax, loader/driver, shared
+    alias package, copied over the pinned bootstrap tree)
 - Most of `src/` is the Go-derived toolchain/stdlib tree with mechanically
   renamed identifiers (`.gk` files, `gkroot`, `cmd/gecko`, `internal/gk*`).
   The Gecko compiler accepts this tree as the compatible subset of `.gk`;
