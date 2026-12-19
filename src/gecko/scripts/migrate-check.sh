@@ -259,12 +259,12 @@ import cmp from "cmp"
 func main() {
 	var nullSlice: []int = null
 	println(slices.Equal([]int{1, 2}, []int{1, 2}), slices.Equal([]int{1}, []int{1, 2}), slices.Equal(nullSlice, []int{}))
-	println(slices.EqualFunc([]string{"a", "bb"}, []int{1, 2}, func(a: string, b: int): boolean { return len(a) == b }))
+	println(slices.EqualFunc([]string{"a", "bb"}, []int{1, 2}, func(a: string, b: int): bool { return len(a) == b }))
 	println(slices.Compare([]int{1, 2}, []int{1, 3}), slices.Compare([]int{1}, []int{1, 0}), slices.Compare([]string{"b"}, []string{"a"}), slices.Compare([]int{}, []int{}))
 	println(slices.CompareFunc([]int{1, 9}, []int{2}, func(a: int, b: int): int { return cmp.Compare(b, a) }))
 	println(slices.Index([]string{"a", "b", "b"}, "b"), slices.Index([]int{1}, 9))
-	println(slices.IndexFunc([]int{1, 3, 4}, func(e: int): boolean { return e%2 == 0 }))
-	println(slices.Contains([]int{1, 2}, 2), slices.ContainsFunc([]int{1, 3}, func(e: int): boolean { return e > 5 }))
+	println(slices.IndexFunc([]int{1, 3, 4}, func(e: int): bool { return e%2 == 0 }))
+	println(slices.Contains([]int{1, 2}, 2), slices.ContainsFunc([]int{1, 3}, func(e: int): bool { return e > 5 }))
 	println(slices.Insert([]int{1, 4}, 1, 2, 3))
 	println(slices.Insert([]int{1, 2}, 2, 3))
 	var self = make([]int, 3, 6)
@@ -273,7 +273,7 @@ func main() {
 	self[2] = 3
 	println(slices.Insert(self, 1, self[2]))
 	println(slices.Delete([]int{1, 2, 3, 4}, 1, 3))
-	println(slices.DeleteFunc([]int{1, 2, 3, 4, 5}, func(e: int): boolean { return e%2 == 0 }))
+	println(slices.DeleteFunc([]int{1, 2, 3, 4, 5}, func(e: int): bool { return e%2 == 0 }))
 	println(slices.Replace([]int{1, 2, 3, 4}, 1, 3, 9))
 	println(slices.Replace([]int{1, 2}, 1, 1, 7, 8))
 	println(slices.Replace([]int{1, 2, 3}, 2, 3, 7, 8, 9))
@@ -282,7 +282,7 @@ func main() {
 	cloned[0] = 99
 	println(orig, cloned, slices.Clone(nullSlice) == null)
 	println(slices.Compact([]int{1, 1, 2, 2, 2, 3, 1}))
-	println(slices.CompactFunc([]string{"a", "A", "b", "B", "c"}, func(a: string, b: string): boolean { return a == "A" && b == "a" || a == "B" && b == "b" }))
+	println(slices.CompactFunc([]string{"a", "A", "b", "B", "c"}, func(a: string, b: string): bool { return a == "A" && b == "a" || a == "B" && b == "b" }))
 	var grown = slices.Grow([]int{1}, 10)
 	println(len(grown), cap(grown) >= 11)
 	var clipped = slices.Clip(grown)
@@ -306,7 +306,7 @@ func main() {
 	println(slices.MinFunc(words, func(a: string, b: string): int { return cmp.Compare(len(a), len(b)) }))
 	println(slices.MaxFunc(words, func(a: string, b: string): int { return cmp.Compare(len(a), len(b)) }))
 	var idx: int
-	var found: boolean
+	var found: bool
 	idx, found = slices.BinarySearch([]int{1, 3, 5, 7}, 5)
 	println(idx, found)
 	idx, found = slices.BinarySearch([]int{1, 3, 5, 7}, 4)
@@ -575,7 +575,7 @@ func (h: IntHeap) Len(): int {
 
 export Len
 
-func (h: IntHeap) Less(i: int, j: int): boolean {
+func (h: IntHeap) Less(i: int, j: int): bool {
 	return h[i] < h[j]
 }
 
@@ -978,7 +978,7 @@ export Read
 
 interface DataEOFReader {
 	s: string
-	done: boolean
+	done: bool
 }
 
 func (r: *DataEOFReader) Read(p: []byte): (n: int, err: error) {
@@ -1203,7 +1203,7 @@ import fmt from "fmt"
 interface Point {
 	X: int32
 	Y: uint16
-	B: boolean
+	B: bool
 }
 
 export Point
@@ -1916,7 +1916,7 @@ func main() {
 	}
 	println(file.Name.Name, len(file.Decls), ast.IsExported("Main"), ast.IsExported("main"))
 	var names: []string
-	ast.Inspect(file, func(n: ast.Node): boolean {
+	ast.Inspect(file, func(n: ast.Node): bool {
 		var id, isID = n.(*ast.Ident)
 		if (isID) {
 			names = append(names, id.Name)
@@ -2186,8 +2186,8 @@ import constraint from "example.com/constraint"
 func main() {
 	var expr, err = constraint.Parse("//go:build linux && (amd64 || arm64) && !cgo")
 	println(err == null, expr.String())
-	println(expr.Eval(func(tag: string): boolean { return tag == "linux" || tag == "amd64" }))
-	println(expr.Eval(func(tag: string): boolean { return tag == "linux" }))
+	println(expr.Eval(func(tag: string): bool { return tag == "linux" || tag == "amd64" }))
+	println(expr.Eval(func(tag: string): bool { return tag == "linux" }))
 	var lines, err2 = constraint.PlusBuildLines(expr)
 	println(err2 == null, lines)
 	println(constraint.IsGoBuild("//go:build linux"), constraint.GoVersion(expr))
@@ -3264,9 +3264,9 @@ func main() {
 	var v, ok = quick.Value(reflect.TypeOf(0), r)
 	println(v.Int(), ok)
 	var cfg = &quick.Config{MaxCount: 10, Rand: rand.New(rand.NewSource(2))}
-	println(quick.Check(func(x: int): boolean { return x+x == 2*x }, cfg))
+	println(quick.Check(func(x: int): bool { return x+x == 2*x }, cfg))
 	var cfg2 = &quick.Config{MaxCount: 100, Rand: rand.New(rand.NewSource(3))}
-	var err = quick.Check(func(x: int): boolean { return x < 10 }, cfg2)
+	var err = quick.Check(func(x: int): bool { return x < 10 }, cfg2)
 	println(err)
 	var ce, isCE = err.(*quick.CheckError)
 	println(isCE, ce.Count, ce.In)
