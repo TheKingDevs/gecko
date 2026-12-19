@@ -1502,6 +1502,47 @@ package main
 var f = (n: int): int { return n }
 EOF
 
+cat > "$fixtures/ctor-field.gk" <<'EOF'
+package main
+
+class Counter {
+	constructor() {
+		this.n = 0
+		this.label = "count"
+	}
+
+	inc(): int {
+		this.n++
+		return this.n
+	}
+}
+
+func main() {
+	var c = new Counter()
+	println(c.inc(), c.label)
+}
+EOF
+
+cat > "$fixtures/range-builtin.gk" <<'EOF'
+package main
+
+func main() {
+	var total: int = 0
+	for (var i of range(5)) {
+		total += i
+	}
+	var xs: []int = range(2, 8, 2)
+	var down: []int = range(3, 0, -1)
+	println(total, len(xs), xs[1], down[0], down[2])
+}
+EOF
+
+cat > "$fixtures/range-invalid.gk" <<'EOF'
+package main
+
+var xs: []int = range()
+EOF
+
 cat > "$fixtures/class-basic.gk" <<'EOF'
 package main
 
@@ -1893,6 +1934,9 @@ expect_invalid enum-assign.gk 'cannot assign to enum variant Color.Red'
 expect_parity arrow.gk
 expect_parity arrow-join.gk
 expect_invalid arrow-invalid.gk 'expected => after arrow parameters'
+expect_parity ctor-field.gk
+expect_parity range-builtin.gk
+expect_invalid range-invalid.gk 'range(...) takes 1 to 3 arguments'
 expect_invalid class-unknown-parent.gk 'is not declared in this package'
 expect_invalid class-shape-parent.gk 'is not declared in this package'
 expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'

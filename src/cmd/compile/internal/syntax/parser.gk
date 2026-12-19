@@ -626,6 +626,7 @@ func (p: *Parser) fileOrNil(): *File {
 	f.EOF = p.pos()
 	if (p.gecko) {
 		p.geckoResolveLoopScopes(f)
+		p.geckoLowerRangeCalls(f)
 		p.geckoInferCommonTypes(f)
 		geckoResolveUntypedParams(f)
 		p.geckoSeedGraphNames()
@@ -1749,6 +1750,21 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 		defer p.trace("operand " + p.scanner.tok.String())()
 	}
 	switch (p.scanner.tok) {
+	case _Range: {
+		if (p.gecko) {
+			// In expression position range is the builtin call
+			// range(stop[, start, step]); the clause spelling
+			// 'for (v = range xs)' is parsed before expressions.
+			var pos = p.pos()
+			p.next()
+			if (p.scanner.tok != _Lparen) {
+				p.syntaxErrorAt(pos, "range as a value is the builtin call: use range(stop), range(start, stop) or range(start, stop, step)")
+				return p.badExpr()
+			}
+			return NewName(pos, "range")
+		}
+		return p.badExpr()
+	}
 	case _Name: {
 		if (p.gecko) {
 			if (p.scanner.lit == "this" && p.geckoReceiver != "") {
@@ -4133,7 +4149,7 @@ func (p: *Parser) geckoEnsureRuntimeHelpers(f: *File) {
 	var rewrites = make(map[string]string)
 	{
 		var helper: string
-		for (_, helper = range []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin", "_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue"}) {
+		for (_, helper = range []string{"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin", "_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg", "_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs", "_geckoPrint", "_geckoPrintln", "_geckoSprintln", "_geckoWrappedError", "_geckoWrapError", "_geckoMakeError", "_geckoError", "_geckoErrorTemplate", "_geckoThrowValue", "_geckoRange"}) {
 			rewrites[helper] = helper + suffix
 		}
 	}
@@ -4389,6 +4405,38 @@ func _geckoPrintln(args ...any) (int, error) {
 		return _geckoHelperFmt.Fprintln(w, rest...)
 	}
 	return _geckoHelperFmt.Println(rest...)
+}
+
+// _geckoRange is the range(...) builtin: range(stop) counts from 0,
+// range(start, stop) from start, and range(start, stop, step) steps
+// by step, counting down for a negative step. The result is a fresh
+// []int; a step of zero, or a count too large to materialize, panics
+// instead of looping forever or exhausting memory silently.
+//
+//go:noinline
+func _geckoRange(args ...int) []int {
+	start, stop, step := 0, 0, 1
+	switch len(args) {
+	case 1:
+		stop = args[0]
+	case 2:
+		start, stop = args[0], args[1]
+	case 3:
+		start, stop, step = args[0], args[1], args[2]
+	default:
+		panic("range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)")
+	}
+	if step == 0 {
+		panic("range(...) step cannot be zero")
+	}
+	values := []int{}
+	for value := start; (step > 0 && value < stop) || (step < 0 && value > stop); value += step {
+		if len(values) >= 1<<27 {
+			panic("range(...) is too large to materialize as a slice")
+		}
+		values = append(values, value)
+	}
+	return values
 }
 
 `
@@ -7332,6 +7380,83 @@ func (p: *Parser) geckoInferCommonTypes(f: *File) {
 			}
 		}
 	}
+}
+
+/**
+ * geckoLowerRangeCalls rewrites the range(...) builtin to its runtime
+ * helper. range(stop) counts 0, 1, ..., stop-1; range(start, stop)
+ * counts from start; range(start, stop, step) steps by step, counting
+ * down when step is negative. The result is a []int the caller owns,
+ * so it composes like any slice: len, indexing, for (v of range(5)).
+ * A declaration named range in the same file shadows the builtin.
+ */
+func (p: *Parser) geckoLowerRangeCalls(f: *File) {
+	var shadowed = false
+	Walk(f, &GeckoRangeShadowCheck{shadowed: &shadowed})
+	if (shadowed) {
+		return
+	}
+	Walk(f, &GeckoRangeRewriter{p: p})
+}
+
+interface GeckoRangeShadowCheck {
+	shadowed: *boolean
+}
+
+func (v: *GeckoRangeShadowCheck) Visit(n: Node): Visitor {
+	if (var d, ok = n.(*FuncDecl); ok && d.Recv == null && d.Name != null && d.Name.Value == "range") {
+		(*v.shadowed) = true
+	}
+	if (var d, ok = n.(*VarDecl); ok) {
+		var name: *Name
+		for (_, name = range d.NameList) {
+			if (name.Value == "range") {
+				(*v.shadowed) = true
+			}
+		}
+	}
+	if (var d, ok = n.(*ConstDecl); ok) {
+		var name: *Name
+		for (_, name = range d.NameList) {
+			if (name.Value == "range") {
+				(*v.shadowed) = true
+			}
+		}
+	}
+	if (var d, ok = n.(*AssignStmt); ok && d.Op == Def) {
+		var name: *Name
+		for (_, name = range geckoLhsNames(d.Lhs)) {
+			if (name.Value == "range") {
+				(*v.shadowed) = true
+			}
+		}
+	}
+	if (var d, ok = n.(*Field); ok && d.Name != null && d.Name.Value == "range") {
+		(*v.shadowed) = true
+	}
+	return v
+}
+
+interface GeckoRangeRewriter {
+	p: *Parser
+}
+
+func (v: *GeckoRangeRewriter) Visit(n: Node): Visitor {
+	var call, ok = n.(*CallExpr)
+	if (!ok) {
+		return v
+	}
+	var name, isName = call.Fun.(*Name)
+	if (!isName || name.Value != "range") {
+		return v
+	}
+	if (len(call.ArgList) < 1 || len(call.ArgList) > 3 || call.HasDots) {
+		v.p.syntaxErrorAt(call.Pos(), "range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)")
+		return v
+	}
+	name.Value = "_geckoRange"
+	v.p.geckoUseRuntime = true
+	return v
 }
 
 /**
@@ -11636,6 +11761,7 @@ func geckoFuncDeclNode(pos: Pos, name: string, ft: *FuncType, body: *BlockStmt, 
 interface GeckoFieldAssign {
 	field: string
 	param: string
+	rhs: Expr
 	pos: Pos
 }
 
@@ -11655,7 +11781,7 @@ func (v: *GeckoAssignCollector) Visit(n: Node): Visitor {
 				if (var rhs, ok = as.Rhs.(*Name); ok) {
 					param = rhs.Value
 				}
-				v.out = append(v.out, GeckoFieldAssign{field: sel.Sel.Value, param: param, pos: as.Pos()})
+				v.out = append(v.out, GeckoFieldAssign{field: sel.Sel.Value, param: param, rhs: as.Rhs, pos: as.Pos()})
 			}
 		}
 	}
@@ -12131,7 +12257,13 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 		assignedParams[assignment.param] = true
 		if (!geckoHasField(fields, lower)) {
 			var typ = ctorParamTypes[assignment.param]
-			if (typ == "") {
+			if (typ == "" || typ == geckoUntypedParam) {
+				// A field created by assignment takes the type of
+				// what the constructor assigns: this.n = 0 is an
+				// int field, not any, so this.n++ type-checks.
+				typ = geckoExprResultType(assignment.rhs, ctorParamTypes, fieldTypes, p.geckoMethodResults, p.geckoClassTypes())
+			}
+			if (typ == "" || typ == geckoUntypedParam) {
 				typ = "any"
 			}
 			fields = append(fields, geckoFieldNode(assignment.pos, lower, typ))

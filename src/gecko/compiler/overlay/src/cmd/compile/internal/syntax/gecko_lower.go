@@ -6042,6 +6042,7 @@ func geckoFuncDeclNode(pos Pos, name string, ft *FuncType, body *BlockStmt, recv
 type geckoFieldAssign struct {
 	field string
 	param string
+	rhs   Expr
 	pos   Pos
 }
 
@@ -6061,7 +6062,7 @@ func (v *geckoAssignCollector) Visit(n Node) Visitor {
 				if rhs, ok := as.Rhs.(*Name); ok {
 					param = rhs.Value
 				}
-				v.out = append(v.out, geckoFieldAssign{field: sel.Sel.Value, param: param, pos: as.Pos()})
+				v.out = append(v.out, geckoFieldAssign{field: sel.Sel.Value, param: param, rhs: as.Rhs, pos: as.Pos()})
 			}
 		}
 	}
@@ -6551,7 +6552,13 @@ func (p *parser) geckoClassDecl() []Decl {
 		assignedParams[assignment.param] = true
 		if !geckoHasField(fields, lower) {
 			typ := ctorParamTypes[assignment.param]
-			if typ == "" {
+			if typ == "" || typ == geckoUntypedParam {
+				// A field created by assignment takes the type of
+				// what the constructor assigns: this.n = 0 is an
+				// int field, not any, so this.n++ type-checks.
+				typ = geckoExprResultType(assignment.rhs, ctorParamTypes, fieldTypes, p.geckoMethodResults, p.geckoClassTypes())
+			}
+			if typ == "" || typ == geckoUntypedParam {
 				typ = "any"
 			}
 			fields = append(fields, geckoFieldNode(assignment.pos, lower, typ))

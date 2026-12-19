@@ -11155,6 +11155,7 @@ func Title(name: string): string {
 interface GkAssign {
 	field: string
 	param: string
+	typ: string // type read off the assigned literal, "" when unknown
 }
 
 func gkSimpleAssignment(tokens: []GkToken): (_gkret0: GkAssign, _gkret1: bool) {
@@ -11176,10 +11177,52 @@ func gkSimpleAssignment(tokens: []GkToken): (_gkret0: GkAssign, _gkret1: bool) {
 		return GkAssign{}, false
 	}
 	i = gkNextSignificantToken(tokens, i+1)
-	if (i < 0 || tokens[i].kind != gkTokenIdent) {
+	if (i < 0) {
 		return GkAssign{}, false
 	}
-	return GkAssign{field: field, param: tokens[i].text}, true
+	// A field created by assignment takes the type of what the
+	// constructor assigns, read off the literal where the graph
+	// can see it: this.n = 0 is an int field, not any.
+	var typ: string = ""
+	var param: string = ""
+	switch (tokens[i].kind) {
+	case gkTokenNumber: {
+		typ = "int"
+		if (strings.ContainsAny(tokens[i].text, ".eE")) {
+			typ = "float64"
+		}
+	}
+	case gkTokenString: {
+		typ = "string"
+	}
+	case gkTokenChar: {
+		typ = "rune"
+	}
+	case gkTokenIdent: {
+		param = tokens[i].text
+		if (param == "true" || param == "false") {
+			typ = "bool"
+			param = ""
+		} else if (param == "new") {
+			var j: int = gkNextSignificantToken(tokens, i+1)
+			if (j >= 0 && tokens[j].kind == gkTokenIdent) {
+				typ = "*" + tokens[j].text
+				param = ""
+			}
+		} else {
+			var j: int = gkNextSignificantToken(tokens, i+1)
+			if (j >= 0 && tokens[j].text == ".") {
+				var k: int = gkNextSignificantToken(tokens, j+1)
+				if (k >= 0 && tokens[k].kind == gkTokenIdent && gkGraphIsTypeWord(param)) {
+					// Color.Red assigns a Color.
+					typ = param
+					param = ""
+				}
+			}
+		}
+	}
+	}
+	return GkAssign{field: field, param: param, typ: typ}, true
 }
 
 func gkScanAssignments(stmts: []gkStmt, out: *[]GkAssign) {
@@ -12061,6 +12104,9 @@ func (m: *NameMap) gkGraphClass(file: *File, class: *GkClass): map[string]any {
 					if (param2.name == assign.param) {
 						typ2 = gkGraphTypeText(param2.typeTokens)
 					}
+				}
+				if (typ2 == "") {
+					typ2 = assign.typ
 				}
 				addField(assign.field, typ2)
 			}
