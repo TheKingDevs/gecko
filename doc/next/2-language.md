@@ -6,7 +6,7 @@ spelling without `:` is rejected with a file, line and column diagnostic.
 ```gk
 var name: string = "gecko"
 
-func auth(name: string, pass: string): boolean {
+func auth(name: string, pass: string): bool {
 	return name == "ana" && pass == "segredo"
 }
 
@@ -25,8 +25,9 @@ func (p: Point) String(): string {
 ```
 
 Primitive annotations use the lowercase Gecko names `string`, `number`,
-`boolean` and `int`; `boolean` is now recognized by the native frontend. The
-uppercase aliases `String`, `Number` and `Boolean` remain accepted for
+`bool` and `int`; `bool` is the only spelling of the truth type, and
+writing `boolean` is a compile error whose diagnostic teaches `bool`.
+The uppercase aliases `String` and `Number` remain accepted for
 compatibility, but lowercase is now the documented default and is used throughout
 the examples.
 
@@ -348,7 +349,7 @@ initialized once; a `const` with a compile-time initializer stays a
 constant. Reassigning either is a compile error.
 
 Loops gained `in`/`of` iteration and the `range(...)` builtin, `while`
-is its own loop with one boolean condition, and `default` takes no
+is its own loop with one bool condition, and `default` takes no
 colon: `default { ... }` is the only spelling in `switch` and `select`,
 and `default: { ... }` is a compile error teaching the colon-free form:
 

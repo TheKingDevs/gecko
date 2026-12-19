@@ -61,10 +61,10 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `switch_scope.gk` | declaração compartilhada antes do primeiro `case`, escopo por caso isolado, inicialização única, variável inferida em `common/` e tipada em `typed/` |
 | `loops.gk` | `for` clássico, `for` condicional, `for ()`, `range`, `break`, `continue`, laços aninhados |
 | `functions.gk` | parâmetros e retornos inferidos em `common/`, assinaturas explícitas em `typed/`, variádicos, recursão, `defer` |
-| `callbacks.gk` | funções anônimas (`func () {}()`), arrows sem tipo, IIFE, callbacks inferidos pelo corpo e pelo local de chamada em `common/` |
+| `callbacks.gk` | callback de verdade: `run(cb)` recebendo arrow, função nomeada e closure; em `typed/` o parâmetro é `(msg: string) => void` |
 | `collections.gk` | slices, arrays, mapas, `make`, `append`, `copy`, `delete`, `len`, `cap`, `range`, `sort` |
-| `strings.gk` | strings, raw strings, runas, concatenação, `strings`, `strconv` |
-| `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
+| `strings.gk` | aspas duplas com escapes (`\n`), `len` em bytes vs. `utf8.RuneCountInString`, `strconv.Atoi` com erro propagado sem panic |
+| `template_strings.gk` | template strings com `${...}`: variáveis, expressões, ternários, templates aninhados e quebra de linha literal |
 | `interfaces.gk` † | `interface` com campos `:`, receivers com `:` (obrigatório), métodos com resultado, ponteiros, `Stringer`, `export { Point, String }` em bloco (campos inclusos) |
 | `native_interface.gk` † | `interface` nativa, tipos `String`/`Number`, `export { User }` em bloco (campos inclusos) |
 | `classes.gk` | `class`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método inferido, campos inferidos, construtor opcional |
@@ -77,12 +77,12 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `concurrency.gk` † | tarefas concorrentes (`go func`), canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
-| `input.gk` | builtin nativo `input`, com e sem prompt |
-| `visibility.gk` | privado por padrão, `export { ... }` em bloco e declarações nascendo exportando (`export const`) |
-| `keywords.gk` | nomes comuns reutilizáveis (`map`, `type`) |
+| `input.gk` | builtin nativo `input`, com e sem prompt; apara `\r\n`, EOF distinguível de Enter vazio |
+| `visibility.gk` | nome minúsculo privado até o `export { ... }` em bloco, declarações nascendo exportando (`export const`); PascalCase exporta sem marcador |
+| `keywords.gk` | palavras contextuais reutilizáveis como nomes (`map`, `type`, `class`, `string`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
 | `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
-| `auth.gk` | função com inferência em `common/`, assinatura explícita e GkDoc `@param` em `typed/` |
+| `auth.gk` | autenticação retornando `(ok, motivo)`: falha mostra a razão, não só `false`; inferência em `common/`, assinatura explícita e GkDoc em `typed/` |
 | `void.gk` | resultado inferido em `common/`, `void` explícito em `typed/`, com saída idêntica |
 
 Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
@@ -173,4 +173,6 @@ explícito quando desejado. Em `common/`, os exemplos não precisam dele: os
 tipos dos parâmetros vêm da inferência. Em `typed/`, `auth.gk` e
 `inheritance.gk` mantêm `@param` com o fechamento de uma linha (`...*/`).
 
-As saídas esperadas ficam em `expected/`.
+Os exemplos não carregam header de copyright: são vitrine para copiar,
+cobertos pelo `LICENSE`/`NOTICE` do projeto. As saídas esperadas ficam em
+`expected/`.

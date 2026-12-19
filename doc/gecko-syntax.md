@@ -81,7 +81,7 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - `if`, `else if`, `for`, `while` and `switch` require `(...)`. An empty
   header is written `()` and means an infinite loop (`for ()`) or a switch
   with no tag (`switch ()`).
-- `while (cond)` is its own loop with one boolean condition, not a
+- `while (cond)` is its own loop with one bool condition, not a
   `for` alias; `for (cond)` remains valid and means the same loop.
   See Loops below for `in`/`of`, `range(...)` and loop-variable scope.
 - `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
@@ -104,7 +104,15 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   redundant empty semicolons are normalized away.
 - `print`, `println`, `input` and `quote` are native. No `fmt` import is needed;
   `input("prompt")` reads a full line from stdin and returns it as a string.
-  The prompt is optional, so `input()` is also valid.
+  The prompt is optional, so `input()` is also valid. The trailing line
+  ending is not part of the result: both `\n` and `\r\n` are trimmed, so
+  a line typed on any platform reads the same. Pressing Enter on an empty
+  line returns the empty string; end of input (EOF) is distinguishable
+  from that empty line, so a program can tell "the user typed nothing"
+  from "there is no more input" instead of looping on empty strings.
+  A final line without a trailing newline is still returned whole.
+  `input` returns text only: convert explicitly (`strconv.Atoi`) and
+  handle that conversion's error; `input` itself does not parse numbers.
 - `print` and `println` accept an optional writer as the first argument, so
   `print(os.Stderr, msg)` and `println(os.Stderr, err)` write diagnostics to
   stderr without a new keyword. Without a writer they write to stdout. Any
@@ -161,8 +169,8 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   with a diagnostic teaching these forms: print does not build an
   error.
 - `print` and `println` accept template strings. Backtick strings with
-  `${...}` interpolate values. A plain backtick string remains a raw
-  string.
+  `${...}` interpolate values and may span lines literally; double-quoted
+  strings process escapes such as `\n`.
 - An interpolation may carry a format spec after `:`, such as
   `${n:04d}` or `${price:.2f}`. Flags, width, precision, verbs, argument
   indexes and dynamic width/precision are supported natively; no `fmt` import
@@ -195,7 +203,7 @@ for (index, value = range xs) { ... }   // key and value
 for (value of xs) { ... }               // values only
 for (index in xs) { ... }               // keys/indexes only
 for () { ... }                          // infinite
-while (x > 0) { x-- }                   // one boolean condition
+while (x > 0) { x-- }                   // one bool condition
 ```
 
 `in` binds the key or index and `of` binds the value — the two halves
@@ -239,8 +247,8 @@ A step whose direction never reaches the stop gives an empty slice;
 a zero step panics. The result is an ordinary slice the caller owns,
 so `len(range(3))`, indexing and passing it around all work; it is
 materialized, and an absurd size panics instead of exhausting
-memory. A declaration named `range` in the same file shadows the
-builtin.
+memory. `range` is a hard keyword: it cannot be redeclared as a
+function or variable name.
 
 Loop variables follow one rule in every header form:
 
@@ -268,12 +276,12 @@ Loop variables follow one rule in every header form:
   rejected instead of guessed: declare the new ones before the loop,
   or use `var` to declare them all in the header.
 
-`while` takes exactly one boolean condition. It is not a `for`
+`while` takes exactly one bool condition. It is not a `for`
 alias: parentheses are required, an empty header and init/post
 clauses are rejected with the `for` spelling that supports them,
 `while (value of xs)` is rejected with the iteration spelling, and
-a non-boolean condition — a literal, or a variable declared with a
-non-boolean type — is a compile error naming the type. `break`,
+a non-bool condition — a literal, or a variable declared with a
+non-bool type — is a compile error naming the type. `break`,
 `continue` and labels work as they do in `for`. `for (cond)` remains
 valid and means the same loop; `while` is the spelling that says
 only a condition is involved.
@@ -322,6 +330,14 @@ println("outer scope is still here")
   in a nested switch that redeclares the same name.
 - Case-local declarations live inside their own braced clause. The same local
   name may be used in different clauses without a conflict and does not leak.
+  A case-local declaration may also shadow a shared or outer name inside
+  that clause only; the shared variable keeps its value for other clauses
+  and after the switch the outer name is visible again.
+- Style: a shared `var` is the canonical place for a value every clause
+  needs. Because its initializer runs on switch entry — before any clause
+  is chosen, even when no clause matches — declare before the `switch`
+  instead when the initializer has a side effect that must only happen
+  for some outcomes, or when the value is needed after the switch.
 - `select` has no shared section, no modifiers, and uses the same braced
   clauses.
 - `gecko fmt` preserves the shared declarations inside the switch. The
@@ -461,9 +477,9 @@ file, line and column information.
 ```gecko
 var name: string = "gecko"
 var count: number = 12
-var ready: boolean = true
+var ready: bool = true
 
-func auth(name: string, pass: string): boolean {
+func auth(name: string, pass: string): bool {
 	return name == "ana" && pass == "segredo"
 }
 
@@ -685,9 +701,9 @@ not on every declaration:
  * isLogged validates the user's session.
  * @param { int } id - user ID
  * @param { string } name - user name
- * @returns { boolean } - true if it exists, false otherwise.
+ * @returns { bool } - true if it exists, false otherwise.
  */
-func isLogged(id: int, name: string): boolean {
+func isLogged(id: int, name: string): bool {
 	return id > 0 && name != ""
 }
 ```
@@ -733,7 +749,18 @@ and a shorthand object is an anonymous shape unless an explicit named type
 is expected. With an expected named type the object uses that type instead.
 Without expected type `{}` is an empty object; use `map[K]V{}` or an annotation
 to get an empty map. Keys in shorthand objects must be identifiers followed by
-`:`; map keys must be quoted or parenthesized.
+`:`; map keys must be quoted or parenthesized. There is no key-only
+shorthand: `{name, age}` is rejected with a diagnostic teaching
+`{name: name, age: age}` — every entry spells its value.
+
+Access follows the literal kind, not JavaScript habits. An object value
+is read by field (`ana.name`); indexing it with a string (`ana["name"]`)
+is a compile error. A map is read by key (`scores["ana"]`); reading it
+by field (`scores.ana`) is a compile error. With an expected named type
+the literal takes that type, including a class: `var p: Person =
+{name: "ana", age: 20}` builds a `Person` value whose fields are the
+literal's entries (methods included); `new Person("ana", 20)` is the
+form that runs the constructor and yields a `*Person`.
 
 The verbose forms are still valid Gecko source: `[]int{1, 2}`,
 `map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}`. `gecko fmt` preserves all
@@ -741,10 +768,29 @@ of these spellings; the compiler expands shorthand internally.
 
 ## Template strings
 
+Double-quoted strings process escapes: `"primeira\nsegunda"` is two
+lines, and `\t`, `\"`, `\\` work the same way. A backtick string is a
+template: it may span lines literally, so the line break inside
+
+```gecko
+println(`primeira
+segunda ${name}`)
+```
+
+is part of the value, and `${...}` interpolates. There is no third
+raw-string mode to choose between: escapes belong to `"..."`, literal
+line breaks and interpolation belong to backticks.
+
+`len(s)` counts bytes, not characters: `len("é")` is 2 and `len("🦎")`
+is 4. Count characters with `utf8.RuneCountInString(s)` from
+`unicode/utf8` (1 for both examples), and iterate runes with
+`for (r of s)`, where `r` is a rune (`string(r)` renders it).
+
 A backtick string with `${...}` is a template string. It accepts a variable,
 an expression, a string expression, a ternary, and even another template
 string; interpolation works in assignments and return values as well as in
-`print` and `println`. A backtick string without `${...}` stays a raw string.
+`print` and `println`. A backtick string without `${...}` is still a template string, just
+with nothing to interpolate.
 
 ```gecko
 var name = "Gecko"
@@ -827,6 +873,29 @@ func main() {
 }
 ```
 
+A callback parameter is typed with the arrow spelling,
+`cb: (msg: string) => void`, and any arrow or named function with that
+shape can be passed:
+
+```gecko
+func run(cb: (msg: string) => void) {
+	cb("callback ok")
+}
+
+run((msg: string) => { println(msg) })
+run(shout) // func shout(msg: string): void
+```
+
+In common mode the annotation may be omitted — `func run(cb) { cb("ok") }`
+infers the callback shape from the call sites — and a closure captures
+the variables it reads, as in `run((msg) => { println(prefix, msg) })`.
+
+A variadic parameter (`parts: ...string`) collects zero or more
+arguments into a slice: `join()`, `join("a")` and `join("a", "b")` are
+all valid calls to `func join(parts: ...string): string`, and an
+existing slice is spread with `join(xs...)`. In common mode
+`func join(parts)` infers the same variadic shape from its call sites.
+
 In `"type": "common"` projects, top-level function parameters and results may
 also be omitted:
 
@@ -891,6 +960,32 @@ Returning an error instead of throwing is the `error(...)` constructor
 above; use `throw` only where the flow is meant to unwind. A written
 `panic(...)` keeps its legacy meaning and does not convert strings.
 
+The contract is one mechanism per boundary, not three spellings of the
+same thing:
+
+| Situation | Mechanism |
+| --- | --- |
+| A value may simply be absent (lookup found nothing) | return `null` / an optional `T?`; the caller checks or uses `?.`/`??` |
+| An operation can fail in an expected way the caller must decide on (parse, I/O, validation) | return `(value, error)` with `error(...)`; the caller checks `err != null` and propagates it unchanged or wrapped with a cause |
+| The flow cannot continue here and unwinding to a handler is the point (invariant broken, deep call chain) | `throw error(...)` (or throw a template message); `catch` receives the error value |
+
+In common mode the same boundary holds without annotations:
+`func parseAge(text) { var n, err = strconv.Atoi(text); ... }` returns
+the `(value, error)` pair and the caller checks `err` — expected
+failures travel as values, never as a panic the caller must recover.
+Reserve `try`/`catch` for the throw boundary; do not throw for a
+failure every caller is expected to handle, and do not return an
+`error` for a state the program cannot continue from.
+
+`finally` and `defer` also have separate jobs. `finally` runs when its
+`try` block exits — normally, by `throw`, or by `return`/`break`/
+`continue` — so it pairs with the throw boundary and with cleanup that
+must happen at that point in the function. `defer` runs when the
+enclosing function returns, in last-in-first-out order, so it pairs
+with acquiring a resource for the rest of the function
+(`defer file.Close()` right after opening). Cleanup for one block:
+`finally`. Cleanup for the function: `defer`.
+
 `return`, `break`, `continue` and `goto` inside `try`, `catch` or
 `finally` behave as they do outside: `finally` runs first, then the
 control flow continues in the enclosing function or loop. A `return` (or
@@ -915,10 +1010,38 @@ main.gk:48:2: try requires catch or finally
 main.gk:52:19: arrow requires a braced block: use => { ... }
 ```
 
+## Keywords
+
+Hard keywords cannot be used as names anywhere:
+
+`package`, `import`, `func`, `var`, `const`, `interface`, `return`,
+`if`, `else`, `for`, `while`, `switch`, `case`, `default`, `select`,
+`break`, `continue`, `goto`, `fallthrough`, `defer`, `go`, `chan`,
+`range`, `try`, `catch`, `finally`, `throw`.
+
+Contextual words mean something only in their position and stay usable
+as ordinary names elsewhere — `var type = "tipo"`, `func map(xs)`,
+`var class = "turma"` and `var string = "texto"` are all valid:
+
+`type`, `class`, `extends`, `constructor`, `super`, `this`, `new`,
+`export`, `enum`, `map`, `in`, `of`, `public`, `private`, `protected`,
+`readonly`, `void`, and the type names (`string`, `int`, `number`,
+`bool`, `byte`, `any`, `error`) plus the native builtins (`print`,
+`println`, `input`, `quote`, `len`, `append`, `cap`, `make`, `copy`,
+`delete`, `panic`, `recover`). Declaring one of these shadows it in
+that scope — after `var string = "texto"`, later `: string`
+annotations in the same scope no longer name the type — so shadow
+only when the name is worth it. `null`, `true` and `false` are
+literals; do not redeclare them.
+
 ## Visibility
 
-Every declaration starts private. There are three export spellings, and
-they all mean the same thing:
+Visibility has two doors, and only two. A PascalCase name is exported
+as written — `func Hello(...)` and `var Token` are visible to importing
+packages with no marker, which is also how names from Go dependencies
+arrive. A lowercase name starts private and becomes visible only with
+`export`. There are three export spellings, and they all mean the same
+thing:
 
 ```gecko
 export func getId(db, name) { ... }   // declare and export in one step
@@ -943,6 +1066,14 @@ Grouped declarations export every name in the group:
 `export var (a = 1; b = 2)` and `export var a, b = pair()` export
 both names. A method can be declared exported the same way, which
 exports the method name.
+
+Prefer one door per declaration: PascalCase for a name that is public
+by design, `export` for a lowercase name made public on purpose; do
+not rely on both at once. `export` in a `package main` file is legal
+and documents intent, but a main package is a program, not a library:
+it cannot be imported by another package, so its exports are not an
+API other code can call. Put reusable code in a named package and
+export from there.
 
 The export applies to the whole package, so references in other files
 use the exported name too. A private name keeps its Gecko spelling;
@@ -979,7 +1110,12 @@ var base = 40
 const total = base + 2               // immutable binding, 42
 ```
 
-Reassigning a const name is a compile error in both meanings. An
+Reassigning a const name is a compile error in both meanings. The
+binding is what is immutable, not the contents: `const xs = [1, 2, 3]`
+forbids `xs = [...]`, but `xs[0] = 9` and `append` through another
+reference still mutate the slice, and a const map's entries can be
+written and deleted. `const` is not a deep freeze; copy the collection
+when callers must not change it. An
 arrow bound to a top-level `var` or `const` infers its untyped
 parameters and result from its body and call sites, exactly like a
 function declaration of the same name, so `prompt` above is a
@@ -1036,9 +1172,23 @@ println(new Person("Bia", 20).greet())
 A constructor parameter marked with `public`, `private`, `protected` or
 `readonly` becomes a field automatically, like a TypeScript parameter property:
 `name` and `age` above need neither a field declaration nor a `this.name =
-name` assignment. Unmarked parameters remain local to the constructor. Gecko
-visibility is still controlled by `export`, so these modifiers are syntax sugar
-for field promotion. A parameter that is explicitly assigned to a differently
+name` assignment. Unmarked parameters remain local to the constructor. The
+modifiers only promote the parameter to a field; they do not enforce
+access — a `private` or `readonly` field can still be read and written
+from outside the class. Gecko visibility is still controlled by
+`export` (and PascalCase), so treat the modifier as documentation of
+intent, not a lock.
+
+Fields are declared by name and type before the constructor
+(`label: string`, no initializer — fields start at their zero value),
+by a promoted constructor parameter, or, in common mode, by the first
+`this.field = value` assignment in the constructor. Inside a method or
+constructor `this` is the instance: `this.name` reads the field,
+`this.greet()` calls a method, and dispatch stays virtual, so a parent
+method calling `this.speak()` runs the child's override. There is no
+`override` keyword: a child redeclares the method with the same name
+and signature, and `super.method()` reaches the parent implementation
+when that is what is meant. A parameter that is explicitly assigned to a differently
 named field (`this.fullName = name`) is not promoted a second time.
 
 Fields may still be declared before the constructor, or introduced by
@@ -1139,17 +1289,45 @@ type or use a join site.
 ## Types
 
 Gecko's primitive type names are lowercase: `string`, `number`, `int`,
-`boolean`, `byte` and `any`. `number` is a 64-bit floating-point value and
+`bool`, `byte` and `any`. `bool` is the only spelling of the truth
+type: writing `boolean` is a compile error whose diagnostic teaches
+`bool`. `number` is a 64-bit floating-point value and
 `any` accepts a value of any type.
 
-The uppercase aliases (`String`, `Number`, `Int`, `Boolean`, `Byte`, `Any`)
+The uppercase aliases (`String`, `Number`, `Int`, `Bool`, `Byte`, `Any`)
 are still accepted for compatibility, but lowercase Gecko names are the
 default style in all source and documentation. Spellings inherited from the
-backing representation (`float`, `float64`, `bool`, `interface{}`) are also
+backing representation (`float`, `float64`, `interface{}`) are also
 accepted where a type is expected; new Gecko code should not use them.
+(`bool` is not in that list: it is the Gecko name.)
 
 Composite and generic types keep their structure; only the element names
 follow the rules above.
+
+Numeric literals take their type from context, with fixed defaults when
+there is none: an integer literal (`42`) is an `int`, a fractional
+literal (`9.5`) is a `number`. In a typed position the literal adapts —
+`var score: number = 9` and `var count: int = 1.0` are both valid —
+but a fractional literal never silently truncates: `var count: int =
+1.5` is a compile error. `int` and `number` values do not mix in
+arithmetic; convert one side explicitly.
+
+Evaluation order is left to right: call arguments, composite literal
+elements and operands run in the order written. `&&` and `||`
+short-circuit. The ternary `cond ? a : b` is the exception: both
+branches are evaluated before the selection, so use `if`/`else` when a
+branch has side effects or must stay lazy. `??` is lazy: the fallback
+runs only when the value is null.
+
+`i++` and `i--` are statements, not expressions: `println(i++)` and
+`var j = i++ + 1` are compile errors. Increment on its own line (or in
+a `for` post clause), then use the value.
+
+A `switch` clause never falls through: there is no `fallthrough`
+statement (writing one is a compile error), and each clause ends at
+its closing brace. Code after `return` in the same block is
+unreachable and is not executed; the compiler still requires every
+path of a value-returning function to return.
 
 An `enum` is a nominal closed set of variants, in the
 Rust/Kotlin/Swift sense:
@@ -1269,7 +1447,7 @@ The optional `type` field accepts `"common"` or `"typed"`:
   parameters, untyped constructor/method/function parameters and omitted
   results on value-returning methods/functions during build and run. Write
   `var name: string = "gecko"`, `(v: int) => { ... }`,
-  `func auth(name: string, pass: string): boolean` and `greet(): string { ... }`
+  `func auth(name: string, pass: string): bool` and `greet(): string { ... }`
   instead.
 
 The optional `source` object accepts a relative `root`. When present, all
@@ -1279,6 +1457,13 @@ there, and project-local import specifiers become relative to it. The optional
 `source.root` when configured and the manifest directory otherwise. Both
 fields survive `gpm` rewrites. Absolute paths and `..` escapes are rejected
 with a manifest diagnostic.
+
+Dependencies are recorded with the version `gpm` resolved:
+`gpm add example.com/lib@latest` asks for the newest release on the
+command line, and `gecko.json` stores the concrete version that was
+installed — a manifest never contains a floating `latest`, so a build
+tomorrow resolves the same code as a build today. The same holds for a
+hand-written example manifest: write the resolved version.
 
 Invalid values fail with a manifest diagnostic naming the file and listing the
 valid choices. `gecko fmt` is mode-independent and never expands shorthand
@@ -1297,7 +1482,7 @@ main.gk:6:10: duplicate export "f": "f" is already exported in this file
 main.gk:3:13: cannot export "naoExiste": no declaration named "naoExiste" in this package
 main.gk:4:8: const cannot be a for loop variable: the loop variable is reassigned by the loop
 main.gk:4:8: for loop variable must be a name: use 'for (i in xs)' with a variable name, not a literal or expression
-main.gk:5:9: while condition must be boolean: "count" is int, use a comparison, as in while (count > 0)
+main.gk:5:9: while condition must be bool: "count" is int, use a comparison, as in while (count > 0)
 main.gk:4:11: range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)
 main.gk:4:2: typed mode requires explicit types: use '): Type'
 ```
