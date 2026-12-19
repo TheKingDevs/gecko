@@ -64,6 +64,7 @@ interface Parser {
 	geckoEnums: map[string]*GeckoEnumInfo // source enum -> enum info
 	geckoNoArrowResult: int // ':' after ')' belongs to the context, not an arrow result
 	geckoConstDecls: map[Decl]boolean // const declarations, lowered or not, for immutability checks
+	geckoExpected: Expr // expected type for shorthand literals
 	geckoClassInfo: map[string]*GeckoClassInfo // classes of this file, by source and lowered name
 	geckoMethodResults: map[string]string // class method -> inferred result type
 	geckoNameMap: map[string]string // source identifier -> lowered identifier
@@ -1471,16 +1472,25 @@ func (p: *Parser) varDecl(group: *Group): Decl {
 	if (p.gecko && p.got(_Colon)) {
 		d.Type = p.type_()
 		if (p.gotAssign()) {
+			var oldExpected = p.geckoExpected
+			p.geckoExpected = d.Type
 			d.Values = p.exprList()
+			p.geckoExpected = oldExpected
 		}
 		return d
 	}
 	if (p.gotAssign()) {
+		var oldExpected = p.geckoExpected
+		p.geckoExpected = null
 		d.Values = p.exprList()
+		p.geckoExpected = oldExpected
 	} else {
 		d.Type = p.type_()
 		if (p.gotAssign()) {
+			var oldExpected = p.geckoExpected
+			p.geckoExpected = d.Type
 			d.Values = p.exprList()
+			p.geckoExpected = oldExpected
 		}
 	}
 	return d
@@ -1801,6 +1811,11 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 		return lit
 	}
 	case _Lbrace: {
+		if (p.gecko) {
+			var pos = p.pos()
+			p.next()
+			return p.geckoBraceLiteral(pos)
+		}
 		return p.literalVal()
 	}
 	case _Lparen: {
@@ -2042,7 +2057,63 @@ func (p: *Parser) operand(keep_parens: boolean): Expr {
 		p.next()
 		return NewName(pos, "type")
 	}
-	case _Lbrack, _Chan, _Struct, _Interface: {
+	case _Lbrack: {
+		var pos = p.pos()
+		p.next()
+		if (!p.gecko) {
+			if (p.got(_Rbrack)) {
+				return p.sliceType(pos)
+			}
+			return p.arrayType(pos, null)
+		}
+		if (p.scanner.tok == _Rbrack) {
+			var rbrack = p.pos()
+			p.next()
+			switch (p.scanner.tok) {
+			case _Name, _Lbrack, _Map, _Struct, _Interface, _Chan, _Operator, _Star, _Func, _Lparen: {
+				// "[]T" slice type (or composite literal/conversion).
+				return p.sliceType(pos)
+			}
+			}
+			// "[]" alone in a value position is the empty slice
+			// literal; its element type comes from the expected
+			// type when known.
+			return geckoEmptyArrayLiteral(pos, rbrack, p.geckoExpected)
+		}
+		if (p.scanner.tok == _Literal && p.scanner.kind == IntLit) {
+			var length = p.oliteral()
+			if (p.scanner.tok == _Rbrack) {
+				var rbrack = p.pos()
+				p.next()
+				switch (p.scanner.tok) {
+				case _Name, _Lbrack, _Map, _Struct, _Interface, _Chan, _Operator: {
+					/**
+					 * "[N]T{...}" is an array composite literal type.
+					 * The closing bracket is already consumed, so
+					 * arrayType (which expects it) cannot be reused.
+					 */
+					var t = new(ArrayType)
+					t.expr.node.pos = pos
+					t.Len = length
+					t.Elem = p.type_()
+					return t
+				}
+				}
+				return geckoSingleArrayLiteral(pos, rbrack, length, p.geckoExpected)
+			}
+			return p.geckoArrayLiteral(pos, length)
+		}
+		if (p.scanner.tok == _DotDotDot) {
+			p.next()
+			p.want(_Rbrack)
+			var t = new(ArrayType)
+			t.expr.node.pos = pos
+			t.Elem = p.type_()
+			return t
+		}
+		return p.geckoArrayLiteral(pos, null)
+	}
+	case _Chan, _Struct, _Interface: {
 		return p.type_()
 	}
 	default {
@@ -5723,6 +5794,447 @@ func geckoStagedDir(filename: string): string {
 		dir = "."
 	}
 	return dir
+}
+
+// geckoDerefExpected unwraps a pointer expected type for shorthand
+// literals: *[]int types [1, 2] as &[]int{1, 2}.
+func geckoDerefExpected(typ: Expr): (_gkret0: Expr, _gkret1: boolean) {
+	if (typ == null) {
+		return null, false
+	}
+	if (var op, ok = typ.(*Operation); ok && op.Op == Mul && op.Y == null) {
+		return op.X, true
+	}
+	return typ, false
+}
+
+func geckoArrayElement(typ: Expr): Expr {
+	var base, _ = geckoDerefExpected(typ)
+	if (var t, ok = base.(*ArrayType); ok) {
+		return t.Elem
+	}
+	if (var t, ok = base.(*SliceType); ok) {
+		return t.Elem
+	}
+	return null
+}
+
+func geckoMapParts(typ: Expr): (_gkret0: Expr, _gkret1: Expr, _gkret2: boolean) {
+	var base, _ = geckoDerefExpected(typ)
+	if (var m, ok = base.(*MapType); ok) {
+		return m.Key, m.Value, true
+	}
+	return null, null, false
+}
+
+// geckoCtorLike reports whether x constructs a class of this file, in
+// either the resolved NewDog form or the _geckoNewDog placeholder form.
+func (p: *Parser) geckoCtorLike(x: Expr): boolean {
+	var call, ok = x.(*CallExpr)
+	if (!ok) {
+		return false
+	}
+	var name, isName = call.Fun.(*Name)
+	if (!isName) {
+		return false
+	}
+	if (strings.HasPrefix(name.Value, "_geckoNew")) {
+		return true
+	}
+	if (p != null) {
+		var info: *GeckoClassInfo
+		for (_, info = range p.geckoClassInfo) {
+			if (info != null && info.ctorName == name.Value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// geckoInferTypeExpr reads the type a shorthand literal element
+// carries on its own: literals, class constructions, enum variants
+// and composite literals. Anything else is any, never a guess.
+func (p: *Parser) geckoInferTypeExpr(x: Expr, pos: Pos): Expr {
+	if (var lit, ok = x.(*BasicLit); ok) {
+		switch (lit.Kind) {
+		case StringLit: {
+			return NewName(pos, "string")
+		}
+		case IntLit: {
+			return NewName(pos, "int")
+		}
+		case FloatLit: {
+			return NewName(pos, "float64")
+		}
+		case RuneLit: {
+			return NewName(pos, "rune")
+		}
+		case ImagLit: {
+			return NewName(pos, "complex128")
+		}
+		}
+	}
+	if (var name, ok = x.(*Name); ok) {
+		if (name.Value == "true" || name.Value == "false") {
+			return NewName(pos, "bool")
+		}
+	}
+	if (var op, ok = x.(*Operation); ok && op.Op == And && op.Y == null) {
+		return geckoUnaryNode(pos, Mul, p.geckoInferTypeExpr(op.X, pos))
+	}
+	if (var lit, ok = x.(*CompositeLit); ok && lit.Type != null) {
+		return lit.Type
+	}
+	if (var sel, ok = x.(*SelectorExpr); ok && p != null) {
+		if (var typ, isEnum = p.geckoEnumVariantTypes()[geckoTypeString(sel)]; isEnum) {
+			return geckoTypeExpr(pos, typ)
+		}
+	}
+	if (var call, ok = x.(*CallExpr); ok && p.geckoCtorLike(call)) {
+		var name, _ = call.Fun.(*Name)
+		if (strings.HasPrefix(name.Value, "_geckoNew")) {
+			return geckoUnaryNode(pos, Mul, NewName(pos, geckoLowerFirst(strings.TrimPrefix(name.Value, "_geckoNew"))))
+		}
+		var info: *GeckoClassInfo
+		for (_, info = range p.geckoClassInfo) {
+			if (info != null && info.ctorName == name.Value) {
+				return geckoUnaryNode(pos, Mul, NewName(pos, info.typeName))
+			}
+		}
+	}
+	return NewName(pos, "any")
+}
+
+func geckoCompositeLit(pos: Pos, typ: Expr, elts: []Expr, nkeys: int, rbrace: Pos): *CompositeLit {
+	var c = new(CompositeLit)
+	c.expr.node.pos = pos
+	c.Type = typ
+	c.ElemList = elts
+	c.NKeys = nkeys
+	c.Rbrace = rbrace
+	return c
+}
+
+func geckoStructTypeNode(pos: Pos, fields: []*Field): *StructType {
+	var st = new(StructType)
+	st.expr.node.pos = pos
+	st.FieldList = fields
+	return st
+}
+
+// geckoSingleArrayLiteral handles the unambiguous `[value]` form whose
+// closing bracket has already been consumed.
+func geckoSingleArrayLiteral(pos: Pos, rbrack: Pos, first: Expr, expected: Expr): Expr {
+	if (!geckoExpectedArray(expected)) {
+		expected = null
+	}
+	var typ, pointer = geckoDerefExpected(expected)
+	if (typ == null) {
+		var nilParser: *Parser
+		var elem = nilParser.geckoInferTypeExpr(first, pos)
+		var slice = new(SliceType)
+		slice.expr.node.pos = pos
+		slice.Elem = elem
+		typ = slice
+	}
+	var lit = geckoCompositeLit(pos, typ, []Expr{first}, 0, rbrack)
+	if (pointer) {
+		return geckoUnaryNode(pos, And, lit)
+	}
+	return lit
+}
+
+// geckoExpectedArray reports whether an expected type can type an
+// array shorthand literal. An expected type that is not an array or
+// slice (a call result type the literal merely feeds, say) must not
+// become the literal's type.
+func geckoExpectedArray(expected: Expr): boolean {
+	var typ, _ = geckoDerefExpected(expected)
+	if (var _, ok = typ.(*SliceType); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*ArrayType); ok) {
+		return true
+	}
+	return false
+}
+
+// geckoExpectedBrace reports whether an expected type can type a
+// brace shorthand literal: a map, a shape or a named type, never a
+// primitive the literal merely feeds.
+func geckoExpectedBrace(expected: Expr): boolean {
+	var typ, _ = geckoDerefExpected(expected)
+	if (var _, ok = typ.(*MapType); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*StructType); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*InterfaceType); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*SelectorExpr); ok) {
+		return true
+	}
+	if (var _, ok = typ.(*IndexExpr); ok) {
+		return true
+	}
+	if (var name, ok = typ.(*Name); ok) {
+		switch (name.Value) {
+		case "string", "int", "int8", "int16", "int32", "int64",
+			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+			"byte", "rune", "float32", "float64", "bool", "boolean",
+			"number", "any", "error", "complex64", "complex128": {
+			return false
+		}
+		}
+		return true
+	}
+	return false
+}
+
+// geckoEmptyArrayLiteral handles "[]" in a value position: the empty
+// slice literal, typed by the expected type when the declaration
+// supplies one.
+func geckoEmptyArrayLiteral(pos: Pos, rbrack: Pos, expected: Expr): Expr {
+	if (!geckoExpectedArray(expected)) {
+		expected = null
+	}
+	var typ, pointer = geckoDerefExpected(expected)
+	if (typ == null) {
+		var slice = new(SliceType)
+		slice.expr.node.pos = pos
+		slice.Elem = NewName(pos, "any")
+		typ = slice
+	}
+	var lit = geckoCompositeLit(pos, typ, []Expr{}, 0, rbrack)
+	if (pointer) {
+		return geckoUnaryNode(pos, And, lit)
+	}
+	return lit
+}
+
+// geckoArrayLiteral parses [a, b, ...] in a value position and emits
+// the backing slice or array composite literal.
+func (p: *Parser) geckoArrayLiteral(pos: Pos, first: Expr): Expr {
+	var expected = p.geckoExpected
+	if (!geckoExpectedArray(expected)) {
+		expected = null
+	}
+	var elemExpected = geckoArrayElement(expected)
+	var elems: []Expr = []Expr{}
+	if (first != null) {
+		elems = append(elems, first)
+	}
+	for (p.scanner.tok != _EOF && p.scanner.tok != _Rbrack) {
+		if (p.got(_Comma) || p.got(_Semi)) {
+			continue
+		}
+		var saved = p.geckoExpected
+		p.geckoExpected = elemExpected
+		var elem = p.expr()
+		p.geckoExpected = saved
+		elems = append(elems, elem)
+		if (p.scanner.tok != _Rbrack && !p.got(_Comma)) {
+			p.syntaxError("expected , in shortcut array literal")
+			p.advance(_Comma, _Rbrack)
+		}
+	}
+	var rbrack = p.pos()
+	p.want(_Rbrack)
+	var typ, pointer = geckoDerefExpected(expected)
+	if (typ == null) {
+		var elem: Expr
+		var ctorElem = false
+		var e: Expr
+		for (_, e = range elems) {
+			if (p.geckoCtorLike(e)) {
+				ctorElem = true
+			}
+		}
+		if (ctorElem) {
+			elem = NewName(pos, geckoInferredElem)
+		} else if (len(elems) > 0) {
+			elem = p.geckoInferTypeExpr(elems[0], pos)
+		} else {
+			elem = NewName(pos, "any")
+		}
+		var slice = new(SliceType)
+		slice.expr.node.pos = pos
+		slice.Elem = elem
+		typ = slice
+	}
+	var lit = geckoCompositeLit(pos, typ, elems, 0, rbrack)
+	if (pointer) {
+		return geckoUnaryNode(pos, And, lit)
+	}
+	return lit
+}
+
+/**
+ * geckoBraceLiteral parses {key: value, ...} in a value position.
+ * Literal and expression keys (parenthesized, selector, index, call,
+ * binary, unary) produce a map; identifier keys produce an anonymous
+ * struct unless the declaration supplies a named type. Every
+ * iteration consumes at least one token, including on error paths,
+ * so malformed input cannot loop forever: advance() alone is not
+ * enough for that, because it stops at follow tokens and statement
+ * keywords without consuming them.
+ */
+func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
+	var expected = p.geckoExpected
+	if (!geckoExpectedBrace(expected)) {
+		expected = null
+	}
+	var base, pointer = geckoDerefExpected(expected)
+	var keyExpected, valueExpected, expectedMap = geckoMapParts(base)
+	var isMap = expectedMap
+	var elems: []Expr = []Expr{}
+	var fields: []*Field = []*Field{}
+	var keyType: Expr
+	var valueType: Expr
+	var first = true
+	for (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
+		if (p.got(_Comma) || p.got(_Semi)) {
+			continue
+		}
+		var keyPos = p.pos()
+		var key: Expr
+		var ident: *Name
+		var keyName = ""
+		var wasName = false
+		switch (p.scanner.tok) {
+		case _Literal: {
+			key = p.oliteral()
+			if (p.scanner.tok != _Colon) {
+				// Expression key starting with a literal: {"a" + suffix: v}.
+				var saved = p.geckoExpected
+				p.geckoExpected = null
+				key = p.binaryExpr(key, 0)
+				p.geckoExpected = saved
+				isMap = true
+			}
+		}
+		case _Name: {
+			wasName = true
+			ident = p.name()
+			keyName = ident.Value
+			key = ident
+			if (p.scanner.tok != _Colon) {
+				/**
+				 * Expression key starting with a name: {obj.Field: v},
+				 * {keys[i]: v}, {name(): v}, {prefix + suffix: v}. A
+				 * bare name followed by ':' stays an identifier key.
+				 */
+				var saved = p.geckoExpected
+				p.geckoExpected = null
+				key = p.binaryExpr(p.pexpr(ident, true), 0)
+				p.geckoExpected = saved
+				wasName = false
+				ident = null
+				keyName = ""
+				isMap = true
+			}
+		}
+		case _Lparen, _Lbrack, _Lbrace, _Operator, _Star, _Arrow: {
+			// Expression key: {(key): v}, {-1: v}, {[2]int{...}: v}.
+			// The colon after a parenthesized key is the key colon,
+			// not an arrow result annotation.
+			var saved = p.geckoExpected
+			p.geckoExpected = null
+			p.geckoNoArrowResult++
+			key = p.expr()
+			p.geckoNoArrowResult--
+			p.geckoExpected = saved
+			isMap = true
+		}
+		default {
+			p.syntaxError("expected key in shortcut literal")
+			/**
+			 * Consume the offending token before recovering:
+			 * advance() stops at ':'/','/'}' and at statement
+			 * keywords without consuming them, so recovering with
+			 * advance() alone would revisit the same token forever.
+			 */
+			p.next()
+			p.advance(_Comma, _Rbrace)
+			continue
+		}
+		}
+		if (first && !expectedMap && !wasName) {
+			isMap = true
+		}
+		if (isMap && wasName && ident != null) {
+			key = geckoStringLit(ident.Value, ident.Pos())
+		}
+		if (!p.got(_Colon)) {
+			p.syntaxError("expected : after shortcut literal key")
+			p.advance(_Comma, _Rbrace)
+			continue
+		}
+		var saved = p.geckoExpected
+		if (isMap) {
+			p.geckoExpected = valueExpected
+		} else {
+			p.geckoExpected = null
+		}
+		var value = p.expr()
+		p.geckoExpected = saved
+		if (isMap) {
+			if (keyExpected != null) {
+				keyType = keyExpected
+			} else if (keyType == null) {
+				keyType = p.geckoInferTypeExpr(key, keyPos)
+			}
+			if (valueExpected != null) {
+				valueType = valueExpected
+			} else if (valueType == null) {
+				valueType = p.geckoInferTypeExpr(value, value.Pos())
+			}
+		} else if (base == null && keyName != "") {
+			fields = append(fields, geckoFieldExpr(keyPos, keyName, p.geckoInferTypeExpr(value, value.Pos())))
+		}
+		elems = append(elems, geckoEnumKeyValue(keyPos, key, value))
+		first = false
+		if (p.scanner.tok != _Rbrace && !p.got(_Comma) && !p.got(_Semi)) {
+			p.syntaxError("expected , in shortcut literal")
+			p.advance(_Comma, _Rbrace)
+		}
+	}
+	var rbrace = p.pos()
+	p.want(_Rbrace)
+	var typ = base
+	if (typ == null) {
+		if (isMap) {
+			if (keyType == null) {
+				keyType = NewName(pos, "string")
+			}
+			if (valueType == null) {
+				valueType = NewName(pos, "any")
+			}
+			if (valueExpected == null) {
+				var e: Expr
+				for (_, e = range elems) {
+					if (var kv, ok = e.(*KeyValueExpr); ok && p.geckoCtorLike(kv.Value)) {
+						valueType = NewName(pos, geckoInferredElem)
+					}
+				}
+			}
+			var mapType = new(MapType)
+			mapType.expr.node.pos = pos
+			mapType.Key = keyType
+			mapType.Value = valueType
+			typ = mapType
+		} else {
+			typ = geckoStructTypeNode(pos, fields)
+		}
+	}
+	var lit = geckoCompositeLit(pos, typ, elems, len(elems), rbrace)
+	if (pointer) {
+		return geckoUnaryNode(pos, And, lit)
+	}
+	return lit
 }
 
 /**

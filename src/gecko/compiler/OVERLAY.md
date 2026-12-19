@@ -42,6 +42,6 @@ migrated syntax package and compares both frontends over the same
 programs, including real cross-file and cross-package projects run
 through the migrated compile, so a slice only counts as moved when
 its fixtures reach parity there. Constructs whose lowering has not
-moved yet (shorthand array/map literals, manifest import
+moved yet (manifest import
 alias resolution) are rejected by the migrated frontend instead of
 being silently compiled differently.

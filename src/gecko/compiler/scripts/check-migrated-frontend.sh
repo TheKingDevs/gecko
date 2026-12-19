@@ -1570,6 +1570,47 @@ func main() {
 }
 EOF
 
+cat > "$fixtures/shorthand.gk" <<'EOF'
+package main
+
+enum Color {
+	Red
+	Blue
+}
+
+class Animal {
+	speak(): string {
+		return "som"
+	}
+}
+
+class Dog extends Animal {
+	speak(): string {
+		return "au"
+	}
+}
+
+class Cat extends Animal {
+	speak(): string {
+		return "miau"
+	}
+}
+
+func main() {
+	var xs: []int = [1, 2, 3]
+	var names = ["a", "b"]
+	var m: map[string]int = {"a": 1, "b": 2}
+	var inferred = {"x": 10}
+	var point = {x: 1, y: 2}
+	var empty: []string = []
+	var single = [42]
+	var colors = [Color.Red, Color.Blue]
+	var pets = [new Dog(), new Cat()]
+	var nested: [][]int = [[1, 2], [3]]
+	println(xs[2], names[0], m["b"], inferred["x"], point.x + point.y, len(empty), single[0], colors[1], pets[0].speak(), pets[1].speak(), nested[1][0])
+}
+EOF
+
 cat > "$fixtures/class-basic.gk" <<'EOF'
 package main
 
@@ -1966,6 +2007,7 @@ expect_parity range-builtin.gk
 expect_invalid range-invalid.gk 'range(...) takes 1 to 3 arguments'
 expect_parity const-runtime.gk
 expect_invalid const-invalid.gk 'cannot assign to const "double"'
+expect_parity shorthand.gk
 expect_invalid class-unknown-parent.gk 'is not declared in this package'
 expect_invalid class-shape-parent.gk 'is not declared in this package'
 expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'
