@@ -63,6 +63,7 @@ interface Parser {
 	geckoClasses: map[string]string // source class -> lowered type name
 	geckoEnums: map[string]*GeckoEnumInfo // source enum -> enum info
 	geckoNoArrowResult: int // ':' after ')' belongs to the context, not an arrow result
+	geckoConstDecls: map[Decl]boolean // const declarations, lowered or not, for immutability checks
 	geckoClassInfo: map[string]*GeckoClassInfo // classes of this file, by source and lowered name
 	geckoMethodResults: map[string]string // class method -> inferred result type
 	geckoNameMap: map[string]string // source identifier -> lowered identifier
@@ -625,6 +626,7 @@ func (p: *Parser) fileOrNil(): *File {
 	p.clearPragma()
 	f.EOF = p.pos()
 	if (p.gecko) {
+		p.geckoLowerConstBindings(f)
 		p.geckoResolveLoopScopes(f)
 		p.geckoLowerRangeCalls(f)
 		p.geckoInferCommonTypes(f)
@@ -5724,6 +5726,328 @@ func geckoStagedDir(filename: string): string {
 }
 
 /**
+ * Const bindings.
+ *
+ * A const whose initializer is a compile-time constant stays a
+ * constant: it can size an array, label a case and feed iota lists.
+ * A const whose initializer is a value — an arrow function, a call, a
+ * composite literal — is an immutable binding initialized once, the
+ * JavaScript meaning the spelling promises:
+ *
+ *	export const Tts = (voz: string, prompt) => { return voz + prompt }
+ *
+ * It lowers to a variable initialized at declaration, and assigning
+ * to it anywhere in the file is a compile error, so the name never
+ * lies about mutability.
+ */
+func (p: *Parser) geckoLowerConstBindings(f: *File) {
+	// Collect the names known to be variables in this file (plus the
+	// package's other files, supplied by the driver), so a const
+	// initialized from a variable becomes an immutable binding. A
+	// name that is neither a known variable nor a known constant is
+	// assumed constant: it may be a constant from another file, and
+	// if it is really a variable the type checker rejects the const
+	// declaration loudly, exactly as before this lowering existed.
+	var globalVars = make(map[string]boolean)
+	var globalName: string
+	for (globalName = range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_VARS"), p.file.Filename())) {
+		globalVars[globalName] = true
+	}
+	var decl: Decl
+	for (_, decl = range f.DeclList) {
+		if (var varDecl, ok = decl.(*VarDecl); ok) {
+			var name: *Name
+			for (_, name = range varDecl.NameList) {
+				globalVars[name.Value] = true
+			}
+		}
+	}
+	// Each const declaration is judged against the variables visible
+	// where it stands: top-level consts against package variables,
+	// local consts against their function's variables and parameters.
+	// A file-wide name set would misjudge a const that shares a name
+	// with an unrelated local elsewhere in the file.
+	var declVars = make(map[*ConstDecl]map[string]boolean)
+	var decls: []*ConstDecl = []*ConstDecl{}
+	for (_, decl = range f.DeclList) {
+		if (var constDecl, ok = decl.(*ConstDecl); ok) {
+			decls = append(decls, constDecl)
+			declVars[constDecl] = globalVars
+		}
+	}
+	Walk(f, &GeckoFuncConstCollector{decls: &decls, declVars: declVars, globalVars: globalVars})
+	// A group using iota stays constant as a whole: iota has no
+	// meaning in a variable group.
+	var groupIota = make(map[*Group]boolean)
+	var constDecl: *ConstDecl
+	for (_, constDecl = range decls) {
+		if (constDecl.Group != null && constDecl.Values != null && geckoExprMentionsName(constDecl.Values, "iota")) {
+			groupIota[constDecl.Group] = true
+		}
+	}
+	if (p.geckoConstDecls == null) {
+		p.geckoConstDecls = make(map[Decl]boolean)
+	}
+	// Replace non-constant const declarations with variable
+	// declarations in place, at the top level and inside bodies.
+	f.DeclList = p.geckoReplaceConstDecls(f.DeclList, declVars, groupIota)
+	Walk(f, &GeckoConstStmtReplacer{p: p, declVars: declVars, groupIota: groupIota})
+}
+
+func (p: *Parser) geckoReplaceConstDecls(list: []Decl, declVars: map[*ConstDecl]map[string]boolean, groupIota: map[*Group]boolean): []Decl {
+	var i: int
+	var decl: Decl
+	for (i, decl = range list) {
+		var constDecl, ok = decl.(*ConstDecl)
+		if (!ok) {
+			continue
+		}
+		if (constDecl.Values == null || groupIota[constDecl.Group] ||
+			geckoConstExpr(constDecl.Values, declVars[constDecl])) {
+			p.geckoConstDecls[constDecl] = true
+			continue
+		}
+		var varDecl = new(VarDecl)
+		varDecl.decl.node.pos = constDecl.Pos()
+		varDecl.Group = constDecl.Group
+		varDecl.Pragma = constDecl.Pragma
+		varDecl.NameList = constDecl.NameList
+		varDecl.Type = constDecl.Type
+		varDecl.Values = constDecl.Values
+		list[i] = varDecl
+		p.geckoConstDecls[varDecl] = true
+	}
+	return list
+}
+
+// GeckoFuncConstCollector finds const declarations inside function
+// bodies and records the variable names visible in each function.
+interface GeckoFuncConstCollector {
+	decls: *[]*ConstDecl
+	declVars: map[*ConstDecl]map[string]boolean
+	globalVars: map[string]boolean
+}
+
+func (v: *GeckoFuncConstCollector) Visit(n: Node): Visitor {
+	var body: *BlockStmt
+	var typ: *FuncType
+	if (var d, ok = n.(*FuncDecl); ok) {
+		body = d.Body
+		typ = d.Type
+	} else if (var d, ok = n.(*FuncLit); ok) {
+		body = d.Body
+		typ = d.Type
+	} else {
+		return v
+	}
+	if (body == null) {
+		return v
+	}
+	var varNames = make(map[string]boolean)
+	var name: string
+	for (name = range v.globalVars) {
+		varNames[name] = true
+	}
+	if (typ != null) {
+		var field: *Field
+		for (_, field = range typ.ParamList) {
+			if (field != null && field.Name != null) {
+				varNames[field.Name.Value] = true
+			}
+		}
+	}
+	var local: []*ConstDecl = []*ConstDecl{}
+	Walk(body, &GeckoLocalNameCollector{decls: &local, varNames: varNames})
+	var decl: *ConstDecl
+	for (_, decl = range local) {
+		if (var _, seen = v.declVars[decl]; !seen) {
+			(*v.decls) = append(*v.decls, decl)
+			v.declVars[decl] = varNames
+		}
+	}
+	return v
+}
+
+interface GeckoLocalNameCollector {
+	decls: *[]*ConstDecl
+	varNames: map[string]boolean
+}
+
+func (v: *GeckoLocalNameCollector) Visit(n: Node): Visitor {
+	if (var d, ok = n.(*ConstDecl); ok) {
+		(*v.decls) = append(*v.decls, d)
+	}
+	if (var d, ok = n.(*VarDecl); ok) {
+		var name: *Name
+		for (_, name = range d.NameList) {
+			v.varNames[name.Value] = true
+		}
+	}
+	if (var d, ok = n.(*AssignStmt); ok && d.Op == Def) {
+		var name: *Name
+		for (_, name = range geckoLhsNames(d.Lhs)) {
+			v.varNames[name.Value] = true
+		}
+	}
+	if (var d, ok = n.(*RangeClause); ok && d.Def) {
+		var name: *Name
+		for (_, name = range geckoLhsNames(d.Lhs)) {
+			v.varNames[name.Value] = true
+		}
+	}
+	if (var d, ok = n.(*FuncLit); ok && d.Type != null) {
+		var field: *Field
+		for (_, field = range d.Type.ParamList) {
+			if (field != null && field.Name != null) {
+				v.varNames[field.Name.Value] = true
+			}
+		}
+	}
+	return v
+}
+
+interface GeckoConstStmtReplacer {
+	p: *Parser
+	declVars: map[*ConstDecl]map[string]boolean
+	groupIota: map[*Group]boolean
+}
+
+func (v: *GeckoConstStmtReplacer) Visit(n: Node): Visitor {
+	if (var stmt, ok = n.(*DeclStmt); ok) {
+		stmt.DeclList = v.p.geckoReplaceConstDecls(stmt.DeclList, v.declVars, v.groupIota)
+	}
+	return v
+}
+
+// geckoExprMentionsName reports whether x mentions the given name.
+func geckoExprMentionsName(x: Expr, name: string): boolean {
+	var found = false
+	Walk(x, &GeckoNameFinder{name: name, found: &found})
+	return found
+}
+
+interface GeckoNameFinder {
+	name: string
+	found: *boolean
+}
+
+func (v: *GeckoNameFinder) Visit(n: Node): Visitor {
+	if (var name, ok = n.(*Name); ok && name.Value == v.name) {
+		(*v.found) = true
+	}
+	return v
+}
+
+/**
+ * geckoConstExpr reports whether x is a compile-time constant
+ * expression. A name that is a known variable makes it a runtime
+ * value; any other name is assumed constant (it may come from
+ * another file of the package), and the type checker stays the
+ * authority that rejects a variable in a constant declaration.
+ * Calls, arrows, composite literals, indexing and field access on a
+ * variable are runtime values, so a const holding one becomes an
+ * immutable binding instead of a constant.
+ */
+func geckoConstExpr(x: Expr, varNames: map[string]boolean): boolean {
+	if (var _, ok = x.(*BasicLit); ok) {
+		return true
+	}
+	if (var name, ok = x.(*Name); ok) {
+		switch (name.Value) {
+		case "true", "false", "nil", "iota": {
+			return true
+		}
+		}
+		return !varNames[name.Value]
+	}
+	if (var paren, ok = x.(*ParenExpr); ok) {
+		return geckoConstExpr(paren.X, varNames)
+	}
+	if (var op, ok = x.(*Operation); ok) {
+		if (!geckoConstExpr(op.X, varNames)) {
+			return false
+		}
+		return op.Y == null || geckoConstExpr(op.Y, varNames)
+	}
+	if (var sel, ok = x.(*SelectorExpr); ok) {
+		// pkg.Name may be a constant from another package; a field
+		// of a known variable is a runtime value.
+		if (var name, ok = sel.X.(*Name); ok) {
+			return !varNames[name.Value]
+		}
+		return false
+	}
+	if (var call, ok = x.(*CallExpr); ok) {
+		if (var sel, ok = call.Fun.(*SelectorExpr); ok) {
+			// unsafe.Sizeof, unsafe.Alignof and unsafe.Offsetof are
+			// compile-time constants.
+			if (var pkg, ok = sel.X.(*Name); ok && pkg.Value == "unsafe") {
+				switch (sel.Sel.Value) {
+				case "Sizeof", "Alignof", "Offsetof": {
+					return true
+				}
+				}
+			}
+			if (len(call.ArgList) == 1 && sel.Sel.Value != "" &&
+				sel.Sel.Value[0] >= 'A' && sel.Sel.Value[0] <= 'Z') {
+				// A conversion to a qualified named type
+				// (big.Word(0)) is a constant when its argument
+				// is; a real function call is rejected by the
+				// type checker in a const declaration.
+				return geckoConstExpr(call.ArgList[0], varNames)
+			}
+			return false
+		}
+		var name, ok = call.Fun.(*Name)
+		if (!ok) {
+			return false
+		}
+		if (len(call.ArgList) == 1 && name.Value != "" &&
+			name.Value[0] >= 'A' && name.Value[0] <= 'Z') {
+			// A conversion to a named type (Errno(0x55)) is a
+			// constant when its argument is; if the name is really
+			// a function, the type checker rejects the const
+			// declaration loudly.
+			return geckoConstExpr(call.ArgList[0], varNames)
+		}
+		switch (name.Value) {
+		case "len", "cap": {
+			// The length of an array is a constant and of a slice
+			// is not; only the type checker knows which, so this
+			// stays a constant declaration and it decides loudly.
+			return true
+		}
+		case "min", "max", "real", "imag", "complex",
+			"bool", "byte", "rune", "string", "int", "int8", "int16",
+			"int32", "int64", "uint", "uint8", "uint16", "uint32",
+			"uint64", "uintptr", "float32", "float64", "complex64",
+			"complex128": {
+		}
+		default {
+			return false
+		}
+		}
+		var arg: Expr
+		for (_, arg = range call.ArgList) {
+			if (!geckoConstExpr(arg, varNames)) {
+				return false
+			}
+		}
+		return true
+	}
+	if (var list, ok = x.(*ListExpr); ok) {
+		var elem: Expr
+		for (_, elem = range list.ElemList) {
+			if (!geckoConstExpr(elem, varNames)) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+/**
  * geckoEnvNamesForFile reads a driver-supplied name set scoped by
  * package directory: entries are "dir=name1,name2" separated by ';',
  * with dir relative to the staged work module ('.' for the root
@@ -5768,7 +6092,7 @@ func (p: *Parser) geckoResolveLoopScopes(f: *File) {
 	}
 	var decl: Decl
 	for (_, decl = range f.DeclList) {
-		var _, isConst = decl.(*ConstDecl)
+		var isConst = p.geckoConstDecls[decl]
 		var name: string
 		for (_, name = range geckoTopDeclNames(decl)) {
 			if (isConst) {
@@ -5916,7 +6240,7 @@ func (p: *Parser) geckoResolveStmt(stmt: Stmt, scope: *GeckoScope) {
 		var decl: Decl
 		for (_, decl = range declStmt.DeclList) {
 			p.geckoResolveDecl(decl, scope)
-			var _, isConst = decl.(*ConstDecl)
+			var isConst = p.geckoConstDecls[decl]
 			var name: string
 			for (_, name = range geckoTopDeclNames(decl)) {
 				if (isConst) {

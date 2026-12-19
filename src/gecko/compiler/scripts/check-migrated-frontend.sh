@@ -1543,6 +1543,33 @@ package main
 var xs: []int = range()
 EOF
 
+cat > "$fixtures/const-runtime.gk" <<'EOF'
+package main
+
+const double = (n: int): int => { return n * 2 }
+const names: []string = []string{"a", "b"}
+const limit: int = 10
+const doubledLimit: int = limit * 2
+
+var counter: int = 1
+const snapshot: int = counter
+
+func main() {
+	const local = (s: string): string => { return s + "!" }
+	println(double(3), names[1], doubledLimit, snapshot, local("oi"))
+}
+EOF
+
+cat > "$fixtures/const-invalid.gk" <<'EOF'
+package main
+
+const double = (n: int): int => { return n * 2 }
+
+func main() {
+	double = (n: int): int => { return n }
+}
+EOF
+
 cat > "$fixtures/class-basic.gk" <<'EOF'
 package main
 
@@ -1937,6 +1964,8 @@ expect_invalid arrow-invalid.gk 'expected => after arrow parameters'
 expect_parity ctor-field.gk
 expect_parity range-builtin.gk
 expect_invalid range-invalid.gk 'range(...) takes 1 to 3 arguments'
+expect_parity const-runtime.gk
+expect_invalid const-invalid.gk 'cannot assign to const "double"'
 expect_invalid class-unknown-parent.gk 'is not declared in this package'
 expect_invalid class-shape-parent.gk 'is not declared in this package'
 expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'
