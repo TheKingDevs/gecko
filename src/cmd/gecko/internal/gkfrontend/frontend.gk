@@ -11024,16 +11024,33 @@ func (p: *GkParser) parseSwitch(): (_gkret0: *GkSwitch, _gkret1: error) {
 }
 
 // --- Printer -------------------------------------------------------------
+
+/**
+ * gkFmtIndent is the one indentation unit `gecko fmt` writes: two
+ * spaces per level, for blocks, switch clauses and the continuation
+ * lines of token regions alike.
+ */
+const gkFmtIndent = "  "
+
 interface GkPrinter {
 	src: []byte
 	out: *strings.Builder
+	// indent is the indentation of the declaration or statement whose
+	// token region is being printed; continuation lines of a region
+	// are reindented relative to it.
+	indent: string
 }
 
 /**
- * Print formats a parsed Gecko file back to Gecko source. Token regions
- * keep their original Gecko spelling; only declaration spacing and block
- * indentation are normalized. Compilation never goes through here: .gk
- * sources go to the bundled compiler unchanged.
+ * Print formats a parsed Gecko file back to Gecko source. The standard
+ * form is two spaces per indentation level (switch clauses sit one
+ * level inside the switch, their bodies one more), an empty interface
+ * or class collapses to `interface {}` / `class Box {}`, and the
+ * `boolean` type spelling is normalized to `bool`. Token regions keep
+ * their spelling otherwise; visibility is never rewritten: `export`
+ * stays where it was written and no name changes case. Compilation
+ * never goes through here: .gk sources go to the bundled compiler
+ * unchanged.
  */
 func Print(src: []byte, file: *File): []byte {
 	var p: *GkPrinter = &GkPrinter{src: src, out: &strings.Builder{}}
@@ -11044,6 +11061,7 @@ func Print(src: []byte, file: *File): []byte {
 			p.out.WriteString("\n\n")
 		}
 		wrote = true
+		p.indent = ""
 		p.writeDoc(decl.doc)
 		if (decl.exported && decl.kind != gkDeclRaw) {
 			p.out.WriteString("export ")
@@ -11064,7 +11082,9 @@ func Print(src: []byte, file: *File): []byte {
 			}
 		}
 		case gkDeclExport, gkDeclInterface, gkDeclClass, gkDeclEnum: {
-			p.raw(decl.raw)
+			if (decl.kind == gkDeclExport || !p.rawEmptyDecl(decl.raw)) {
+				p.raw(decl.raw)
+			}
 		}
 		}
 	}
@@ -11074,6 +11094,41 @@ func Print(src: []byte, file: *File): []byte {
 
 func (p: *GkPrinter) raw(tokens: []GkToken) {
 	p.out.Write(p.rawRegion(tokens))
+}
+
+/**
+ * rawEmptyDecl prints an empty interface, class or enum declaration in
+ * its collapsed form (`class Box {}`) and reports whether it did. A
+ * body holding only a comment is not empty: the comment is content
+ * the author placed there, so the declaration prints as written.
+ */
+func (p: *GkPrinter) rawEmptyDecl(tokens: []GkToken): bool {
+	var brace: int = -1
+	var last: int = -1
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		if (gkIsTriviaToken(tokens[i])) {
+			if (tokens[i].kind == gkTokenComment && brace >= 0) {
+				return false
+			}
+			continue
+		}
+		if (brace < 0 && tokens[i].text == "{") {
+			brace = i
+		}
+		last = i
+	}
+	if (brace < 0 || last <= brace || tokens[last].text != "}") {
+		return false
+	}
+	for (i = brace + 1; i < last; i++) {
+		if (!gkIsTriviaToken(tokens[i])) {
+			return false
+		}
+	}
+	p.out.Write(p.rawRegion(tokens[:brace]))
+	p.out.WriteString(" {}")
+	return true
 }
 
 /**
@@ -11101,9 +11156,15 @@ func (p: *GkPrinter) writeDoc(tokens: []GkToken) {
 }
 
 /**
- * rawRegion returns the original source bytes covered by a token region,
- * trimmed of surrounding space. Formatting never rewrites Gecko spelling
- * inside a region.
+ * rawRegion returns the source bytes covered by a token region, trimmed
+ * of surrounding space, with the standard form applied inside it:
+ * continuation lines are reindented to two spaces per bracket level
+ * relative to the enclosing declaration or statement, `boolean` in
+ * type position becomes `bool`, and an empty interface type is spelled
+ * `interface {}`. Lines inside a multiline string or template are
+ * never touched (their bytes are the value); lines inside a block
+ * comment shift with the comment's first line. Spelling inside a line
+ * is otherwise preserved, so alignment the author wrote stays.
  */
 func (p: *GkPrinter) rawRegion(tokens: []GkToken): []byte {
 	if (len(tokens) == 0) {
@@ -11114,7 +11175,242 @@ func (p: *GkPrinter) rawRegion(tokens: []GkToken): []byte {
 	if (start < 0 || end > len(p.src) || start > end) {
 		return null
 	}
-	return bytesTrimSpace(p.src[start:end])
+	for (start < end && (p.src[start] == ' ' || p.src[start] == '\t' || p.src[start] == '\n' || p.src[start] == '\r')) {
+		start++
+	}
+	for (end > start && (p.src[end-1] == ' ' || p.src[end-1] == '\t' || p.src[end-1] == '\n' || p.src[end-1] == '\r')) {
+		end--
+	}
+	return p.formatRegion(tokens, start, end)
+}
+
+// GkFmtEdit replaces src[from:to] with text in a formatted region.
+interface GkFmtEdit {
+	from: int
+	to: int
+	text: string
+}
+
+func (p: *GkPrinter) formatRegion(tokens: []GkToken, start: int, end: int): []byte {
+	var edits: []GkFmtEdit = []GkFmtEdit{}
+	// Spelling edits: boolean -> bool in type position, interface{}.
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		var prev: int = gkPrevSignificantToken(tokens, i)
+		var next: int = gkNextSignificantToken(tokens, i+1)
+		if (tok.text == "boolean" && prev >= 0 && gkFmtTypePosition(tokens[prev]) &&
+			(next < 0 || (tokens[next].text != ":" && tokens[next].text != "." && tokens[next].text != "("))) {
+			edits = append(edits, GkFmtEdit{from: tok.offset, to: tok.end, text: "bool"})
+			continue
+		}
+		if (tok.text == "interface" && next >= 0 && tokens[next].text == "{") {
+			var close: int = gkNextSignificantToken(tokens, next+1)
+			if (close >= 0 && tokens[close].text == "}" && gkFmtOnlyNewlines(tokens, next+1, close)) {
+				edits = append(edits, GkFmtEdit{from: tok.end, to: tokens[close].end, text: " {}"})
+			}
+		}
+	}
+	// Indentation edits for continuation lines.
+	var baseLevel: int = len(p.indent) / len(gkFmtIndent)
+	var depth: int = 0
+	var tokIndex: int = 0
+	var lineStart: int = start
+	var firstLine: bool = true
+	// A block comment whose first line moved: its interior lines shift
+	// by the same prefix swap. commentFrom is the original indentation
+	// of the comment's first line, commentTo the formatted one.
+	var commentFrom: string = ""
+	var commentTo: string = ""
+	var commentEnd: int = -1
+	if (len(tokens) > 0 && tokens[0].kind == gkTokenComment && tokens[0].end > start) {
+		// The region itself opens with a block comment: its interior
+		// lines shift from the comment's original indentation to the
+		// indentation the printer writes for this statement.
+		var lineBegin: int = start
+		for (lineBegin > 0 && p.src[lineBegin-1] != '\n') {
+			lineBegin--
+		}
+		commentFrom = string(p.src[lineBegin:start])
+		commentTo = p.indent
+		commentEnd = tokens[0].end
+	}
+	for (lineStart <= end) {
+		var lineEnd: int = lineStart
+		for (lineEnd < end && p.src[lineEnd] != '\n') {
+			lineEnd++
+		}
+		// Advance the bracket depth over tokens ending on earlier lines,
+		// and find the first significant token of this line.
+		var firstTok: int = -1
+		var firstComment: int = -1
+		for (tokIndex < len(tokens) && tokens[tokIndex].offset < lineEnd) {
+			if (tokens[tokIndex].offset >= lineStart && firstComment < 0 &&
+				tokens[tokIndex].kind == gkTokenComment) {
+				firstComment = tokIndex
+			}
+			if (tokens[tokIndex].offset >= lineStart && firstTok < 0 &&
+				!gkIsTriviaToken(tokens[tokIndex])) {
+				firstTok = tokIndex
+			}
+			if (tokens[tokIndex].end <= lineStart) {
+				depth += gkFmtDepthDelta(tokens[tokIndex])
+			}
+			tokIndex++
+		}
+		if (!firstLine && lineStart < end) {
+			var inside: GkToken
+			var insideKind: gkTokenKind
+			inside, insideKind = gkFmtInsideToken(tokens, lineStart)
+			if (insideKind == gkTokenString || insideKind == gkTokenChar) {
+				// String bytes are the value; never reindent them.
+			} else if (insideKind == gkTokenComment) {
+				if (commentEnd == inside.end && commentFrom != "" &&
+					strings.HasPrefix(string(p.src[lineStart:lineEnd]), commentFrom)) {
+					edits = append(edits, GkFmtEdit{
+						from: lineStart, to: lineStart + len(commentFrom), text: commentTo,
+					})
+				}
+			} else {
+				var level: int = baseLevel + depth
+				if (firstTok >= 0 && gkFmtIsCloser(tokens[firstTok])) {
+					level--
+				}
+				if (firstTok >= 0 && tokens[firstTok].text == ".") {
+					level++
+				}
+				if (level < 0) {
+					level = 0
+				}
+				var indent: string = strings.Repeat(gkFmtIndent, level)
+				var content: int = lineStart
+				for (content < lineEnd && (p.src[content] == ' ' || p.src[content] == '\t' || p.src[content] == '\r')) {
+					content++
+				}
+				if (content >= lineEnd) {
+					indent = ""
+				}
+				if (string(p.src[lineStart:content]) != indent) {
+					edits = append(edits, GkFmtEdit{from: lineStart, to: content, text: indent})
+				}
+				if (firstComment >= 0 && tokens[firstComment].end > lineEnd) {
+					commentFrom = string(p.src[lineStart:content])
+					commentTo = indent
+					commentEnd = tokens[firstComment].end
+				}
+			}
+		}
+		firstLine = false
+		if (lineEnd >= end) {
+			break
+		}
+		lineStart = lineEnd + 1
+		// Tokens before the new line start now count toward depth on
+		// the next pass; rewind to the first token not yet counted.
+		tokIndex = 0
+		depth = 0
+	}
+	if (len(edits) == 0) {
+		return p.src[start:end]
+	}
+	sort.Slice(edits, func(a: int, b: int): bool {
+		return edits[a].from < edits[b].from
+	})
+	var out: strings.Builder
+	var pos: int = start
+	var edit: GkFmtEdit
+	for (edit of edits) {
+		if (edit.from < pos || edit.from < start || edit.to > end) {
+			continue
+		}
+		out.Write(p.src[pos:edit.from])
+		out.WriteString(edit.text)
+		pos = edit.to
+	}
+	out.Write(p.src[pos:end])
+	return []byte(out.String())
+}
+
+// gkPrevSignificantToken is gkNextSignificantToken backwards, or -1.
+func gkPrevSignificantToken(tokens: []GkToken, from: int): int {
+	var i: int
+	for (i = from - 1; i >= 0; i--) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+/**
+ * gkFmtTypePosition reports whether the token before a `boolean` puts
+ * it in type position (`: boolean`, `[]boolean`, `map[string]boolean`,
+ * `(boolean, error)`, `*boolean`, `Box<boolean>`, `chan boolean`), as
+ * opposed to a value, field or variable that happens to share the name.
+ */
+func gkFmtTypePosition(prev: GkToken): bool {
+	switch (prev.text) {
+	case ":", ",", "(", "[", "]", "*", "<", "chan": {
+		return true
+	}
+	}
+	return false
+}
+
+// gkFmtOnlyNewlines reports whether tokens[from:to] holds no comment.
+func gkFmtOnlyNewlines(tokens: []GkToken, from: int, to: int): bool {
+	var i: int
+	for (i = from; i < to; i++) {
+		if (tokens[i].kind == gkTokenComment) {
+			return false
+		}
+	}
+	return true
+}
+
+// gkFmtDepthDelta is the bracket depth change one token contributes.
+func gkFmtDepthDelta(tok: GkToken): int {
+	if (tok.kind != gkTokenPunct) {
+		return 0
+	}
+	switch (tok.text) {
+	case "{", "(", "[": {
+		return 1
+	}
+	case "}", ")", "]": {
+		return -1
+	}
+	}
+	return 0
+}
+
+func gkFmtIsCloser(tok: GkToken): bool {
+	return tok.kind == gkTokenPunct &&
+		(tok.text == "}" || tok.text == ")" || tok.text == "]")
+}
+
+/**
+ * gkFmtInsideToken returns the multiline string or comment token a
+ * line start falls inside, if any. A line that starts exactly at a
+ * token is not inside it.
+ */
+func gkFmtInsideToken(tokens: []GkToken, offset: int): (tok: GkToken, kind: gkTokenKind) {
+	var candidate: GkToken
+	for (candidate of tokens) {
+		if (candidate.offset >= offset) {
+			break
+		}
+		if (candidate.end > offset &&
+			(candidate.kind == gkTokenString || candidate.kind == gkTokenChar ||
+				candidate.kind == gkTokenComment)) {
+			return candidate, candidate.kind
+		}
+	}
+	return GkToken{}, gkTokenEOF
 }
 
 func bytesTrimSpace(data: []byte): []byte {
@@ -11380,7 +11676,7 @@ func (p: *GkPrinter) stmts(list: []gkStmt, indent: string) {
 
 func (p: *GkPrinter) block(block: *GkBlock, indent: string) {
 	p.out.WriteString("{\n")
-	p.stmts(block.stmts, indent+"\t")
+	p.stmts(block.stmts, indent+gkFmtIndent)
 	p.out.WriteString(indent)
 	p.out.WriteByte('}')
 	if (len(block.term) > 0) {
@@ -11389,6 +11685,7 @@ func (p: *GkPrinter) block(block: *GkBlock, indent: string) {
 }
 
 func (p: *GkPrinter) stmt(stmt: gkStmt, indent: string) {
+	p.indent = indent
 	switch (stmt.(type)) {
 	case *GkBlock: {
 		var node = stmt.(*GkBlock)
@@ -11462,18 +11759,25 @@ func (p: *GkPrinter) stmt(stmt: gkStmt, indent: string) {
 			p.out.WriteByte(')')
 		}
 		p.out.WriteString(" {\n")
+		/**
+		 * Clauses sit one level inside the switch and their bodies
+		 * one more, like every other block: a case is not aligned
+		 * with the switch that contains it.
+		 */
+		var inner: string = indent + gkFmtIndent
 		if (len(node__gk8_.shared) > 0) {
-			p.stmts(node__gk8_.shared, indent)
+			p.stmts(node__gk8_.shared, inner)
 		}
 		var clause: *GkCase
 		for (clause of node__gk8_.cases) {
 			var comment: GkToken
 			for (comment of clause.leading) {
-				p.out.WriteString(indent)
+				p.out.WriteString(inner)
 				p.raw([]GkToken{comment})
 				p.out.WriteByte('\n')
 			}
-			p.out.WriteString(indent)
+			p.out.WriteString(inner)
+			p.indent = inner
 			if (clause.def) {
 				p.out.WriteString("default ")
 			} else {
@@ -11481,7 +11785,7 @@ func (p: *GkPrinter) stmt(stmt: gkStmt, indent: string) {
 				p.raw(clause.label)
 				p.out.WriteString(": ")
 			}
-			p.block(clause.body, indent)
+			p.block(clause.body, inner)
 			p.out.WriteByte('\n')
 		}
 		p.out.WriteString(indent)
