@@ -155,11 +155,12 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 	if !inStd && (strings.HasSuffix(filename, ".gk.go") || strings.HasSuffix(filename, ".gk")) && f != nil {
 		/**
 		 * The patched compiler injects fmt for native print/println/template
-		 * lowering and bufio/os/reflect/strings for the runtime helpers
-		 * (input, null safety). Tell cmd/go about them so importcfg
-		 * contains the packages. This applies only to Gecko files.
+		 * lowering, os/reflect/strings for the runtime helpers (null
+		 * safety) and io/os/gecko/input for the native input family.
+		 * Tell cmd/go about them so importcfg contains the packages.
+		 * This applies only to Gecko files.
 		 */
-		for _, path := range []string{`"bufio"`, `"fmt"`, `"os"`, `"reflect"`, `"strings"`} {
+		for _, path := range []string{`"fmt"`, `"gecko/input"`, `"io"`, `"os"`, `"reflect"`, `"strings"`} {
 			spec := &ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING, Value: path}}
 			f.Imports = append(f.Imports, spec)
 			f.Decls = append(f.Decls, &ast.GenDecl{Tok: token.IMPORT, Specs: []ast.Spec{spec}})

@@ -1,0 +1,170 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * Package input is the shared line reader behind the native
+ * `input`, `readLine` and `inputInt` calls. It owns the one buffered
+ * reader per input source, so lines are never lost between files or
+ * calls the way a per-file buffer would lose them, and it defines the
+ * line contract every entry point shares:
+ *
+ * - a line ends at `\n`; a `\r` immediately before it is part of the
+ *   terminator and is removed with it;
+ * - every other byte is preserved, including leading and trailing
+ *   spaces the user typed;
+ * - a final line without a terminator is still a line;
+ * - end of input before any byte is `io.EOF`, never an empty string,
+ *   so EOF and an empty Enter are always distinguishable;
+ * - a read failure is returned as the error it is, with any partial
+ *   line read before it.
+ *
+ * Declarations are spelled with a capital here, like the rest of the
+ * shipped library; the native calls are the usual spelling.
+ */
+package input
+
+import bufio from "bufio"
+import fmt from "fmt"
+import io from "io"
+import reflect from "reflect"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
+
+/**
+ * readers caches the buffered reader for each source. Buffering is
+ * what makes line input fast on pipes, and sharing the buffer is what
+ * makes it correct: bytes read ahead belong to the next line, whoever
+ * asks for it. mu serializes line reads so concurrent callers each
+ * get whole lines.
+ */
+var mu: sync.Mutex
+var readers: map[io.Reader]*bufio.Reader = map[io.Reader]*bufio.Reader{}
+
+/**
+ * ReadLine reads one line from reader under the package contract.
+ * Passing the same reader on every call (os.Stdin, a strings.Reader
+ * in a test, a network connection) continues where the last line
+ * ended; that is how input is mocked without rewriting the program.
+ * @param { io.Reader } reader - the source to read one line from.
+ * @returns { (string, error) } - the line without its terminator, or
+ *   an error: io.EOF when no byte was read, the read failure
+ *   otherwise (with the partial line, when there is one).
+ */
+func ReadLine(reader: io.Reader): (string, error) {
+	if (reader == null) {
+		return "", error("input: reader is null")
+	}
+	var value: reflect.Value = reflect.ValueOf(reader)
+	switch (value.Kind()) {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice: {
+		if (value.IsNil()) {
+			return "", error("input: reader is null")
+		}
+	}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var buffered: *bufio.Reader = bufferedReader(reader)
+	var line: string
+	var err: error
+	if (buffered != null) {
+		line, err = buffered.ReadString('\n')
+	} else {
+		line, err = readLineUnbuffered(reader)
+	}
+	return finishLine(line, err)
+}
+
+/**
+ * bufferedReader returns the shared buffered reader for a source, or
+ * null for a reader value that cannot be a map key (a struct holding
+ * a slice, say): those read unbuffered, byte by byte, which is slow
+ * and always correct.
+ */
+func bufferedReader(reader: io.Reader): *bufio.Reader {
+	var typ: reflect.Type = reflect.TypeOf(reader)
+	if (typ == null || !typ.Comparable()) {
+		return null
+	}
+	var buffered: *bufio.Reader
+	var ok: bool
+	if (buffered, ok = readers[reader]; ok) {
+		return buffered
+	}
+	buffered = bufio.NewReader(reader)
+	readers[reader] = buffered
+	return buffered
+}
+
+func readLineUnbuffered(reader: io.Reader): (string, error) {
+	var out: strings.Builder
+	var one: []byte = make([]byte, 1)
+	for () {
+		var n: int
+		var err: error
+		n, err = reader.Read(one)
+		if (n > 0) {
+			out.WriteByte(one[0])
+			if (one[0] == '\n') {
+				return out.String(), null
+			}
+		}
+		if (err != null) {
+			return out.String(), err
+		}
+		if (n == 0) {
+			// A reader returning (0, null) forever would spin here;
+			// treat it as the broken reader it is.
+			return out.String(), io.ErrNoProgress
+		}
+	}
+}
+
+/**
+ * finishLine applies the terminator rule and the EOF rule to a raw
+ * read: `\n` and a `\r` before it are stripped, a partial final line
+ * is a line, and EOF with no bytes stays io.EOF.
+ */
+func finishLine(line: string, err: error): (string, error) {
+	if (strings.HasSuffix(line, "\n")) {
+		line = line[:len(line)-1]
+		line = strings.TrimSuffix(line, "\r")
+		return line, null
+	}
+	if (err == io.EOF) {
+		if (line == "") {
+			return "", io.EOF
+		}
+		return line, null
+	}
+	if (err != null) {
+		return line, err
+	}
+	return line, null
+}
+
+/**
+ * ParseInt parses a whole decimal integer, the conversion `inputInt`
+ * applies to a line: surrounding spaces are ignored, an optional sign
+ * is accepted, and anything else — empty text, a fraction, trailing
+ * letters, a value out of int range — is an error naming the text.
+ * @param { string } text - the text to parse.
+ * @returns { (int, error) } - the value, or why it is not an integer.
+ */
+func ParseInt(text: string): (int, error) {
+	var trimmed: string = strings.TrimSpace(text)
+	if (trimmed == "") {
+		return 0, fmt.Errorf("invalid integer %s: the text is empty", strconv.Quote(text))
+	}
+	var value: int64
+	var err: error
+	value, err = strconv.ParseInt(trimmed, 10, 0)
+	if (err != null) {
+		return 0, fmt.Errorf("invalid integer %s: %w", strconv.Quote(text), err)
+	}
+	return int(value), null
+}
+
+export { ParseInt, ReadLine }

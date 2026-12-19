@@ -162,7 +162,7 @@ func (v *geckoPrintVisitor) Visit(n Node) Visitor {
 			parents := make([]Node, len(v.stack))
 			copy(parents, v.stack)
 			switch id.Value {
-			case "print", "println", "quote", "input":
+			case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt":
 				v.calls = append(v.calls, geckoPrintCall{call: node, parents: parents})
 			case "error":
 				v.errorCalls = append(v.errorCalls, geckoPrintCall{call: node, parents: parents})
@@ -401,6 +401,9 @@ func geckoLiteralType(x Expr) string {
 		if id, ok := x.Fun.(*Name); ok && (id.Value == "quote" || id.Value == "input") {
 			return "string"
 		}
+		if id, ok := x.Fun.(*Name); ok && id.Value == "inputInt" {
+			return "int"
+		}
 		if id, ok := x.Fun.(*Name); ok && id.Value == "error" {
 			// var errBase = error("base") declares an error, so a
 			// later error("wrap", errBase) reads it as a cause.
@@ -479,6 +482,8 @@ func (v *geckoPrintVisitor) geckoStaticType(x Expr, parents []Node, pos Pos) str
 				}
 			case "quote", "input", "print", "println":
 				return "string"
+			case "inputInt":
+				return "int"
 			case "error":
 				return "error"
 			case "len", "cap":
@@ -3363,7 +3368,7 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc *geckoPrintCall) geckoPrintRole 
 				pc.reject = "panic(" + name + "(...)) is not supported: " + name +
 					" does not build an error; use panic(error(...)) or throw a template string instead"
 				return geckoPrintErrorContext
-			case "print", "println", "quote", "input", "string", "error":
+			case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt", "string", "error":
 				// Nested formatting, a string conversion, or the
 				// message of the error constructor: format to text.
 				return geckoPrintString
@@ -3805,15 +3810,45 @@ func geckoLowerPrints(p *parser, f *File) (lowered, needsFmt bool) {
 			continue
 		}
 		switch id.Value {
-		case "print", "println", "quote", "input":
+		case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt":
 			lowered = true
 		default:
 			// Already consumed by throw lowering.
 			continue
 		}
-		if id.Value == "input" {
-			// input(prompt?) reads one line from stdin; see _geckoInput.
-			call.Fun = NewName(id.Pos(), "_geckoInput")
+		switch id.Value {
+		case "input", "readLine", "inputInt", "parseInt":
+			/**
+			 * The native input family: input(prompt?) is a line or a
+			 * thrown EOF, readLine(prompt?) is the (string, error)
+			 * pair, inputInt(prompt?) is an integer or a thrown EOF
+			 * or invalid integer, and parseInt(text) is the
+			 * (int, error) conversion. A declaration with one of
+			 * these names in this file shadows the native, like
+			 * quote. See _geckoInput and the gecko/input package.
+			 */
+			if v.shadowed(id.Value, pc.parents, id.Pos()) {
+				continue
+			}
+			if id.Value == "parseInt" && len(call.ArgList) != 1 {
+				p.errorAt(id.Pos(), "parseInt(...) requires exactly one argument: use parseInt(text)")
+				if len(call.ArgList) == 0 {
+					call.ArgList = []Expr{geckoStringLit("", id.Pos())}
+				} else {
+					call.ArgList = call.ArgList[:1]
+				}
+			}
+			helper := "_geckoInput"
+			switch id.Value {
+			case "readLine":
+				helper = "_geckoReadLine"
+			case "inputInt":
+				helper = "_geckoInputInt"
+			case "parseInt":
+				helper = "_geckoParseInt"
+			}
+			call.Fun = NewName(id.Pos(), helper)
+			p.geckoUseInput = true
 			geckoWrapEvalArgs(call)
 			continue
 		}
@@ -4855,6 +4890,86 @@ func geckoTernary(pos Pos, cond, thenExpr, elseExpr Expr) Expr {
 }
 
 /**
+ * geckoInputHelpers is the native input family, injected only into
+ * files that call it (see geckoEnsureRuntimeHelpers). The line
+ * contract itself lives in the gecko/input package, which owns the
+ * shared buffered reader per source; these helpers add the prompt,
+ * the reader-first-argument rule and the throwing forms.
+ */
+const geckoInputHelpers = `
+// _geckoInputReader splits the native input arguments: a first
+// argument implementing Read([]byte) (int, error) is the source
+// (os.Stdin, a strings.Reader in a test, a connection) and the rest
+// is the prompt, mirroring the print writer rule. Without one, the
+// source is stdin, so input(reader) is how a test or a pipeline
+// feeds a program without rewriting it.
+func _geckoInputReader(args []any) (_geckoIO.Reader, []any) {
+	if len(args) > 0 {
+		if reader, ok := args[0].(_geckoIO.Reader); ok {
+			return reader, args[1:]
+		}
+	}
+	return _geckoOS.Stdin, args
+}
+
+// _geckoInputPrompt prints the prompt to stdout, formatted like print.
+func _geckoInputPrompt(args []any) {
+	for _, part := range args {
+		_geckoOS.Stdout.WriteString(_geckoSprint(part))
+	}
+}
+
+// _geckoReadLine is readLine(reader?, prompt?): the (string, error)
+// pair. End of input before any byte is io.EOF, an empty Enter is
+// ("", nil), and a read failure is returned as it is.
+func _geckoReadLine(args ...any) (string, error) {
+	reader, prompt := _geckoInputReader(args)
+	_geckoInputPrompt(prompt)
+	return _geckoInputPkg.ReadLine(reader)
+}
+
+// _geckoThrowInput raises a read failure as a thrown error: EOF
+// wraps io.EOF so errors.Is tells it from a real read failure, and
+// neither is ever a silent empty string.
+func _geckoThrowInput(name string, err error) {
+	if err == _geckoIO.EOF {
+		panic(_geckoWrapError(name+": end of input", []error{err}))
+	}
+	panic(_geckoWrapError(name+": read failed", []error{err}))
+}
+
+// _geckoInput is input(reader?, prompt?): one line as a string, with
+// only its terminator removed. EOF and read failures throw.
+func _geckoInput(args ...any) string {
+	line, err := _geckoReadLine(args...)
+	if err != nil {
+		_geckoThrowInput("input", err)
+	}
+	return line
+}
+
+// _geckoParseInt is parseInt(text): the (int, error) conversion.
+func _geckoParseInt(text string) (int, error) {
+	return _geckoInputPkg.ParseInt(text)
+}
+
+// _geckoInputInt is inputInt(reader?, prompt?): one line parsed as a
+// decimal integer. EOF, a read failure and a line that is not an
+// integer all throw, each saying which it was.
+func _geckoInputInt(args ...any) int {
+	line, err := _geckoReadLine(args...)
+	if err != nil {
+		_geckoThrowInput("inputInt", err)
+	}
+	value, err := _geckoInputPkg.ParseInt(line)
+	if err != nil {
+		panic(_geckoWrapError("inputInt", []error{err}))
+	}
+	return value
+}
+`
+
+/**
  * geckoEnsureRuntimeHelpers injects the reflection helpers used by lowered
  * null-safety expressions. They come from a small auxiliary parser so the
  * compiler never needs a generated Go file on disk.
@@ -4873,8 +4988,10 @@ func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 	suffix := "_" + strconv.FormatUint(uint64(hash), 16)
 	rewrites := make(map[string]string)
 	for _, helper := range []string{
-		"_geckoTernary", "_geckoIsNil", "_geckoUnwrap", "_geckoStdin",
-		"_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg",
+		"_geckoTernary", "_geckoIsNil", "_geckoUnwrap",
+		"_geckoInput", "_geckoReadLine", "_geckoInputInt", "_geckoParseInt",
+		"_geckoInputReader", "_geckoInputPrompt", "_geckoThrowInput",
+		"_geckoSprint", "_geckoEvalArg", "_geckoPrintArg",
 		"_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs",
 		"_geckoPrint", "_geckoPrintln", "_geckoSprintln",
 		"_geckoWrappedError", "_geckoWrapError", "_geckoMakeError",
@@ -4894,13 +5011,22 @@ func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 	 * a real file base. //go:noinline keeps them out of unified export data,
 	 * which otherwise loses the synthetic position base during inlining.
 	 */
-	const helpers = `package geckohelpers
-
-import _geckoBufio "bufio"
-import _geckoHelperFmt "fmt"
-import _geckoOS "os"
-import _geckoReflect "reflect"
-import _geckoStrings "strings"
+	/**
+	 * The input helpers import gecko/input, so they are only injected
+	 * into files that call the native input family: a standard library
+	 * file using print must not gain an import that could cycle back
+	 * into the packages gecko/input itself uses.
+	 */
+	helpers := "package geckohelpers\n\n" +
+		"import _geckoHelperFmt \"fmt\"\n" +
+		"import _geckoReflect \"reflect\"\n" +
+		"import _geckoStrings \"strings\"\n"
+	if p.geckoUseInput {
+		helpers += "import _geckoIO \"io\"\n" +
+			"import _geckoOS \"os\"\n" +
+			"import _geckoInputPkg \"gecko/input\"\n"
+	}
+	helpers += `
 
 //go:noinline
 func _geckoTernary(cond bool, thenValue any, elseValue any) any {
@@ -4933,17 +5059,6 @@ func _geckoUnwrap(v any) any {
 		return rv.Elem().Interface()
 	}
 	return v
-}
-
-var _geckoStdin = _geckoBufio.NewReader(_geckoOS.Stdin)
-
-//go:noinline
-func _geckoInput(prompt ...any) string {
-	for _, part := range prompt {
-		_geckoOS.Stdout.WriteString(_geckoSprint(part))
-	}
-	line, _ := _geckoStdin.ReadString('\n')
-	return _geckoStrings.TrimSpace(line)
 }
 
 // _geckoSprint is print in a string context: it formats exactly like
@@ -5164,6 +5279,9 @@ func _geckoRange(args ...int) []int {
 	return values
 }
 `
+	if p.geckoUseInput {
+		helpers += geckoInputHelpers
+	}
 	var q parser
 	helperSrc := strings.Repeat("\n", int(f.EOF.Line())+2) + helpers
 	q.init(f.PkgName.Pos().Base(), strings.NewReader(helperSrc), func(error) {}, p.pragh, 0)
@@ -5184,8 +5302,10 @@ func _geckoRange(args ...int) []int {
 			continue
 		}
 		switch imp.LocalPkgName.Value {
-		case "_geckoBufio":
-			imp.Path.Value = `"bufio"`
+		case "_geckoIO":
+			imp.Path.Value = `"io"`
+		case "_geckoInputPkg":
+			imp.Path.Value = `"gecko/input"`
 		case "_geckoHelperFmt":
 			imp.Path.Value = `"fmt"`
 		case "_geckoOS":
@@ -5516,6 +5636,9 @@ func (p *parser) geckoTemplateExpr(src string, pos Pos) Expr {
 	x := q.expr()
 	if q.geckoUseRuntime {
 		p.geckoUseRuntime = true
+	}
+	if q.geckoUseInput {
+		p.geckoUseInput = true
 	}
 	if q.geckoUseFmt {
 		p.geckoUseFmt = true

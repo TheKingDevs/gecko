@@ -39,6 +39,7 @@ type parser struct {
 
 	geckoUseFmt           bool                      // gecko templates/print calls need fmt
 	geckoUseRuntime       bool                      // gecko null-safety helpers are needed
+	geckoUseInput         bool                      // native input calls need the gecko/input helpers
 	geckoNamedImports     map[string]string         // source name -> backing selector
 	geckoClasses          map[string]string         // source class -> lowered type name
 	geckoEnums            map[string]*geckoEnumInfo // source enum -> enum info

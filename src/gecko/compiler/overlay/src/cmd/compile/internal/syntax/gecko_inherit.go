@@ -1738,6 +1738,8 @@ func (h *geckoInherit) exprType(x Expr) string {
 				return "error"
 			case "print", "println", "quote", "input":
 				return "string"
+			case "inputInt":
+				return "int"
 			}
 			if h.declared[name.Value] && h.funcs[name.Value] == nil {
 				return name.Value // a conversion to a declared type
