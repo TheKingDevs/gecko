@@ -119,11 +119,13 @@ func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo,
 	if (err = json.NewDecoder(io.LimitReader(response.Body, 1048576)).Decode(&info); err != null) {
 		return domain.RegistryInfo{}, err
 	}
-	if (info.Version == "") {
+	if (info.Version == "" && version != "" && version != "latest") {
 		info.Version = version
 	}
-	if (info.Version == "") {
-		return domain.RegistryInfo{}, error("registry did not return a version")
+	if (info.Version == "" || info.Version == "latest") {
+		// `latest` must resolve to a concrete version here; recording
+		// it unresolved would move the package on every install.
+		return domain.RegistryInfo{}, error("registry did not return a concrete version")
 	}
 	return info, null
 }
@@ -304,6 +306,7 @@ interface IndexEntry {
 
 interface PackageMeta {
 	Description: string `json:"description"`
+	Type: string `json:"type"`
 }
 
 func vulnerabilityClient(): *http.Client {
@@ -941,6 +944,49 @@ func PackageDescription(path: string): string {
 	return meta.Description
 }
 
+/**
+ * PackageType reports the type mode an installed package declares:
+ * "typed" or "common" for a Gecko package (a gecko.json, or .gk
+ * sources with no manifest, which default to common), and "" for a
+ * non-Gecko package. The mode is what a typed project crosses when it
+ * imports the package, so gpm records it in the lockfile.
+ */
+func PackageType(path: string): string {
+	if (path == "") {
+		return ""
+	}
+	var data: []byte
+	var err: error
+	data, err = os.ReadFile(filepath.Join(path, "gecko.json"))
+	if (err == null) {
+		var meta: PackageMeta
+		if (err = json.Unmarshal(data, &meta); err == null && meta.Type == "typed") {
+			return "typed"
+		}
+		return "common"
+	}
+	var found: boolean = false
+	var seen: int = 0
+	filepath.WalkDir(path, func(entryPath: string, entry: os.DirEntry, walkErr: error): error {
+		if (walkErr != null || found) {
+			return null
+		}
+		seen++
+		if (seen > 4096) {
+			return filepath.SkipAll
+		}
+		if (!entry.IsDir() && strings.HasSuffix(entry.Name(), ".gk")) {
+			found = true
+			return filepath.SkipAll
+		}
+		return null
+	})
+	if (found) {
+		return "common"
+	}
+	return ""
+}
+
 func ResultName(result: domain.SearchResult): string {
 	if (result.Name != "") {
 		return result.Name
@@ -1235,6 +1281,7 @@ export {
 	FetchSearch,
 	FetchVulnerabilities,
 	PackageDescription,
+	PackageType,
 	PrintSearchResults,
 	RegistryBase,
 	ResolveModuleName,

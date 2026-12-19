@@ -517,17 +517,41 @@ func addDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev
 			return null, error(`resolve ${name}`, errResolve)
 		}
 		report.Resolve(cache, name, dep)
+		if (source == "" && (dep.Version == "" || dep.Version == "latest")) {
+			return null, error(`resolve ${name}: registry did not return a concrete version for ${quote(spec)}; 'latest' is resolved at add time and is never recorded in gecko.json`)
+		}
 		var errInstall: error
 		if (errInstall = installDependency(cache, name, &dep, ctx); errInstall != null) {
 			return null, error(`install ${name}`, errInstall)
 		}
+		noteDependencyMode(cfg, cache, name, &dep)
 		moveDependency(cfg, lock, name, dev)
-		configDeps[name] = domain.ConfigSpecValue(requested, source)
+		configDeps[name] = domain.ConfigSpecValue(requested, dep.Version, source)
 		lockDeps[name] = dep
 		added = append(added, name)
 		report.Installed(name, dep, dev)
 	}
 	return added, null
+}
+
+/**
+ * noteDependencyMode records the installed package's type mode in the
+ * lockfile entry and warns when a typed project takes a common
+ * package: its untyped signatures cross into typed code as `any`
+ * unless the package annotates them, and there is no signature
+ * boundary to check that against yet. The warning is the boundary
+ * gpm can enforce today; blocking would also refuse common packages
+ * whose exports are fully annotated.
+ */
+func noteDependencyMode(cfg: *domain.Config, cache: string, name: string, dep: *domain.Dependency) {
+	var dir: string = dep.Path
+	if (dir == "") {
+		dir = store.CachePath(cache, name, dep.Version)
+	}
+	dep.Type = registry.PackageType(dir)
+	if (cfg != null && cfg.Type == "typed" && dep.Type == "common") {
+		println(os.Stderr, `gpm: warning: ${name}@${dep.Version} is a common package in a typed project; untyped exports will be seen as any in typed code`)
+	}
 }
 
 /**
@@ -804,10 +828,31 @@ func runInstall(args: []string): error {
 		if (errInstallMissing = installDependency(cache, nameMissing, &depMissing, projectContext(configPath)); errInstallMissing != null) {
 			return error(`install ${nameMissing}`, errInstallMissing)
 		}
+		noteDependencyMode(cfg, cache, nameMissing, &depMissing)
 		domain.SetLockedDependency(&lock, nameMissing, depMissing, desired.Dev)
 		report.Installed(nameMissing, depMissing, desired.Dev)
 		handled[nameMissing] = true
 		changed = true
+	}
+	/**
+	 * A manifest that already records `latest` (or an empty version)
+	 * is normalized to the locked concrete version: `latest` is a
+	 * request spelling for add/update, never a recorded version, so
+	 * install must not leave it behind to move on the next machine.
+	 */
+	var nameDeclared: string
+	for (nameDeclared of domain.SortedDesiredNames(declared)) {
+		var desiredDeclared = declared[nameDeclared]
+		var _, declaredVersion, declaredSource = domain.DependencySpec(nameDeclared, desiredDeclared.Spec)
+		if (declaredSource != "" || (declaredVersion != "" && declaredVersion != "latest")) {
+			continue
+		}
+		var depDeclared, _, okDeclared = domain.LockedDependencyInfo(&lock, nameDeclared)
+		if (okDeclared && depDeclared.Version != "" && depDeclared.Version != "latest" && depDeclared.Version != "v0.0.0") {
+			domain.SetConfigSpec(cfg, nameDeclared, depDeclared.Version, desiredDeclared.Dev)
+			changed = true
+			current = false
+		}
 	}
 	var parsed = make([]InstallSpec, 0, len(specs))
 	var names = domain.AllLockedNames(&lock)
@@ -865,6 +910,7 @@ func runInstall(args: []string): error {
 		if (errInstallLocked = installDependency(cache, nameInstall, &depLocked, lockedLocalContext(configPath, cfg, nameInstall, depLocked)); errInstallLocked != null) {
 			return error(`install ${nameInstall}`, errInstallLocked)
 		}
+		noteDependencyMode(cfg, cache, nameInstall, &depLocked)
 		domain.SetLockedDependency(&lock, nameInstall, depLocked, depDev)
 		report.Installed(nameInstall, depLocked, depDev)
 		changed = true
@@ -949,6 +995,7 @@ func runUpdate(args: []string): error {
 		if (errInstall = installDependency(cache, name, &dep, lockedLocalContext(configPath, cfg, name, old)); errInstall != null) {
 			return error(`install ${name}`, errInstall)
 		}
+		noteDependencyMode(cfg, cache, name, &dep)
 		domain.SetLockedDependency(&lock, name, dep, dev)
 		var spec: string
 		var found: boolean
@@ -1687,6 +1734,7 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
 			var cfgDeps = domain.ConfigDependencies(cfg, depDev)
 			cfgDeps[name] = fix
 		}
+		noteDependencyMode(cfg, cache, name, &newDep)
 		domain.SetLockedDependency(lock, name, newDep, depDev)
 		changed = true
 		progress.Fixed(name, fix)
@@ -1814,6 +1862,7 @@ func addGlobalDependencies(specs: []string): error {
 		if (errInstall = installDependency(cache, name, &dep, explicitContext()); errInstall != null) {
 			return error(`install ${name}`, errInstall)
 		}
+		noteDependencyMode(null, cache, name, &dep)
 		delete(lock.DevDependencies, name)
 		lock.Dependencies[name] = dep
 		report.Installed(name, dep, false)
@@ -1874,6 +1923,7 @@ func installGlobalDependencies(specs: []string): error {
 		if (err = installDependency(cache, name, &dep, explicitContext()); err != null) {
 			return error(`install ${name}`, err)
 		}
+		noteDependencyMode(null, cache, name, &dep)
 		delete(lock.DevDependencies, name)
 		lock.Dependencies[name] = dep
 		report.Installed(name, dep, false)
@@ -2209,6 +2259,9 @@ func resolvePackage(name: string, version: string, source: string): (dep: domain
 		return domain.Dependency{}, error(`registry returned ${info.Version} for ${name}, want ${version}`)
 	}
 	applyRegistryInfo(&dep, info)
+	if (dep.Version == "" || dep.Version == "latest") {
+		return domain.Dependency{}, error(`registry did not return a concrete version for ${name}; 'latest' must resolve before it is recorded`)
+	}
 	if (dep.Sum == "" || dep.ManifestSum == "") {
 		var sum: string
 		var modSum: string
