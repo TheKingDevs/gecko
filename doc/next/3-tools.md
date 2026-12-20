@@ -57,8 +57,16 @@ functions; inside them, `describe`, `it`, `expect`, `beforeEach` and
 `afterEach` from the new `gecko/test` package group cases and assert,
 with `toBe`, `toContain`, `toBeNull`, `toThrow` and `.not` matchers.
 `gecko test [paths...]` limits discovery, `-name` filters cases by
-substring and `-timeout` bounds each test function. Failures report the
-expected and actual values with the original file and line, and the
+substring and `-timeout` bounds each test function.
+
+`gecko run -fast` and `gecko test -fast` select the dev-only fast tier:
+every package compiles without optimization or inlining, measured at
+about a third off cold and incremental builds on a real program, at
+roughly a sixth slower runtime. Semantics and unwinding are unchanged.
+`gecko build` rejects `-fast` and always produces the optimized binary,
+so the fast tier cannot be shipped by accident.
+
+Failures report the expected and actual values with the original file and line, and the
 exit code is non-zero on any failure, throw, timeout or empty match.
 Test files no longer enter normal builds. See `doc/gecko-testing.md`.
 

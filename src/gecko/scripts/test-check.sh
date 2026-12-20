@@ -6,7 +6,8 @@
 # test-check.sh
 #
 # Fixtures for `gecko test`: a passing suite, a failing expectation, a
-# throw, name filtering, timeout, no-tests honesty, test files staying
+# throw, name filtering, timeout, no-tests honesty, the dev-only fast
+# tier unwinding identically, test files staying
 # out of normal builds, and a typed project. Everything runs through
 # the built distribution with no Go on PATH; exit codes are asserted,
 # not just output. Run via `make test-check` after `make dist`.
@@ -339,7 +340,129 @@ out="$(run_gecko "$proj" test 2>&1)"
 code=$?
 check "wrong test shape reported" 1 "$code" "takes no parameters" "$out"
 
-# 11. Help lists the command and its details.
+# 11. The dev-only fast tier (-fast on run/test) unwinds identically:
+# try/catch/finally, throw in finally, defer+recover, rethrow and a
+# goroutine panic must produce the same output as the optimized tier,
+# and `gecko build -fast` is rejected so it can never ship.
+proj="$tmp/fast"
+new_project "$proj"
+cat >"$proj/main.gk" <<'EOF'
+package main
+
+func withReturn(n) {
+	try {
+		if (n == 0) {
+			throw error("zero")
+		}
+		return "ok"
+	} catch (e) {
+		println(`catch ${e}`)
+		return "caught"
+	} finally {
+		println("finally-return")
+	}
+}
+
+func throwInFinally() {
+	try {
+		try {
+			return "inner"
+		} finally {
+			throw error("from-finally")
+		}
+	} catch (e) {
+		println(`caught ${e}`)
+		return "recovered"
+	}
+}
+
+func deferRecover() {
+	defer println("defer-1")
+	defer func() {
+		var r = recover()
+		println(`recover ${r}`)
+	}()
+	defer println("defer-3")
+	panic("boom")
+}
+
+func goroutinePanic() {
+	var ch = make(chan string, 1)
+	go func() {
+		defer func() {
+			var r = recover()
+			ch <- `goroutine recover ${r}`
+		}()
+		panic("gboom")
+	}()
+	println(<-ch)
+}
+
+func unwind() {
+	println(withReturn(1))
+	println(withReturn(0))
+	println(throwInFinally())
+	deferRecover()
+	println("after-defer")
+	goroutinePanic()
+	println("done")
+}
+
+func main() {
+	unwind()
+}
+EOF
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import { expect } from "gecko/test"
+
+func TestUnwind() {
+	expect(withReturn(1)).toBe("ok")
+	expect(withReturn(0)).toBe("caught")
+	expect(throwInFinally()).toBe("recovered")
+}
+EOF
+expected="finally-return
+ok
+catch zero
+finally-return
+caught
+caught from-finally
+recovered
+defer-3
+recover boom
+defer-1
+after-defer
+goroutine recover gboom
+done"
+out="$(run_gecko "$proj" run 2>&1)"
+code=$?
+check "unwind optimized" 0 "$code" "done" "$out"
+if [[ "$out" != "$expected" ]]; then
+	echo "FAIL: unwind optimized output differs" >&2
+	echo "$out" >&2
+	fail=1
+fi
+out="$(run_gecko "$proj" run -fast 2>&1)"
+code=$?
+check "unwind fast" 0 "$code" "done" "$out"
+if [[ "$out" != "$expected" ]]; then
+	echo "FAIL: unwind fast output differs from optimized" >&2
+	echo "$out" >&2
+	fail=1
+else
+	echo "ok: fast tier unwinds identically"
+fi
+out="$(run_gecko "$proj" test -fast 2>&1)"
+code=$?
+check "fast test" 0 "$code" "Tests: 1 passed, 0 failed" "$out"
+out="$(run_gecko "$proj" build -fast 2>&1)"
+code=$?
+check "build rejects -fast" 1 "$code" "-fast is dev-only" "$out"
+
+
+# 12. Help lists the command and its details.
 out="$(run_gecko "$tmp" help 2>&1)"
 code=$?
 check "help lists test" 0 "$code" "Run the project tests" "$out"

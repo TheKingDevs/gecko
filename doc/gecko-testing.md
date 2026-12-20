@@ -102,7 +102,20 @@ gecko test pricing                  # one package directory
 gecko test pricing/pricing.test.gk  # one test file
 gecko test -name "empty cart"       # cases whose name contains the text
 gecko test -timeout 30s             # per Test<Name> function (default 10s)
+gecko test -fast                    # dev-only fast tier (see below)
+gecko run -fast                     # same tier for running the program
 ```
+
+`-fast` is the dev-only fast tier: every package compiles without
+optimization or inlining. On a real program (a dozen local packages over
+`net/http`, `database/sql`, `encoding/json` and friends) it measured
+about a third off cold and incremental builds, at roughly a sixth
+slower runtime. Semantics do not change — bounds checks, panic/recover
+and try/catch/finally unwinding behave exactly as in the optimized
+tier, so a fast run that passes means the same program. It exists only
+on `gecko run` and `gecko test`: `gecko build` rejects `-fast` and
+always produces the optimized binary, so the fast tier can never be
+shipped by accident.
 
 Cases run sequentially, package by package, in declaration order, each
 package in its own native binary with the package directory as working
