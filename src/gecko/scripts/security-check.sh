@@ -278,6 +278,53 @@ done
 echo "ok: compiler crash scrubbed"
 
 
+# 18. A registry dependency builds: its lockfile sum is the module
+#     dirhash (what gpm records and `gpm verify` recomputes), and the
+#     build must recompute that same algorithm — it once used the
+#     local-package framing for every dependency, so every registry
+#     package failed the build checksum. The package also requires a
+#     second module, recorded indirect in the lockfile, which the
+#     generated module graph must select at its locked version.
+mkdir -p "$tmp/regdep/.gecko/packages/example.com_alpha@v1.2.0" "$tmp/regdep/.gecko/packages/example.com_beta@v1.0.0"
+printf 'module example.com/alpha\n\ngo 1.26.0\n\nrequire example.com/beta v1.0.0\n' > "$tmp/regdep/.gecko/packages/example.com_alpha@v1.2.0/go.mod"
+printf 'package alpha\n\nimport "example.com/beta"\n\nfunc Hello() string { return beta.Word() }\n' > "$tmp/regdep/.gecko/packages/example.com_alpha@v1.2.0/alpha.go"
+printf 'module example.com/beta\n\ngo 1.26.0\n' > "$tmp/regdep/.gecko/packages/example.com_beta@v1.0.0/go.mod"
+printf 'package beta\n\nfunc Word() string { return "registry-ok" }\n' > "$tmp/regdep/.gecko/packages/example.com_beta@v1.0.0/beta.go"
+printf 'package main\n\nimport alpha from "example.com/alpha"\n\nfunc main() {\n\tprintln(alpha.Hello())\n}\n' > "$tmp/regdep/main.gk"
+printf '{"name":"regdep","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/alpha":"v1.2.0"}}' > "$tmp/regdep/gecko.json"
+python3 - "$tmp/regdep" <<'PYEOF'
+import base64, hashlib, json, os, sys
+root = sys.argv[1]
+def dirhash(module, version, path):
+    lines = []
+    for dirpath, _, files in os.walk(path):
+        for name in files:
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, path)
+            digest = hashlib.sha256(open(full, "rb").read()).hexdigest()
+            lines.append((f"{module}@{version}/{rel}", f"{digest}  {module}@{version}/{rel}\n"))
+    lines.sort()
+    return "h1:" + base64.b64encode(hashlib.sha256("".join(line for _, line in lines).encode()).digest()).decode()
+def manifest_sum(path):
+    digest = hashlib.sha256(open(os.path.join(path, "go.mod"), "rb").read()).hexdigest()
+    return "h1:" + base64.b64encode(hashlib.sha256(f"{digest}  go.mod\n".encode()).digest()).decode()
+deps = {}
+for module, version, indirect in [("example.com/alpha", "v1.2.0", False), ("example.com/beta", "v1.0.0", True)]:
+    rel = ".gecko/packages/" + module.replace("/", "_") + "@" + version
+    entry = {"version": version, "sum": dirhash(module, version, os.path.join(root, rel)),
+             "manifestSum": manifest_sum(os.path.join(root, rel)), "path": rel}
+    if indirect:
+        entry["indirect"] = True
+    deps[module] = entry
+lock = {"name": "regdep", "lockfileVersion": 2, "generatedFrom": [], "dependencies": deps}
+json.dump(lock, open(os.path.join(root, "gecko-lock.json"), "w"))
+PYEOF
+out="$(cd "$tmp/regdep" && "$gecko" run . 2>&1 || true)"
+check "registry dependency with indirect requirement builds and runs" "registry-ok" "$out"
+printf '\n// tampered\n' >> "$tmp/regdep/.gecko/packages/example.com_beta@v1.0.0/beta.go"
+out="$(cd "$tmp/regdep" && "$gecko" build . 2>&1 || true)"
+check "tampered indirect registry cache fails build checksum" "checksum mismatch for dependency example.com/beta" "$out"
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1

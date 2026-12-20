@@ -1505,6 +1505,19 @@ installed — a manifest never contains a floating `latest`, so a build
 tomorrow resolves the same code as a build today. The same holds for a
 hand-written example manifest: write the resolved version.
 
+A registry package may itself require other modules. `gpm add`,
+`gpm install` and `gpm update` close the lockfile over those
+requirements recursively: transitive packages are recorded in
+`gecko-lock.json` only, marked `"indirect": true`, each with its own
+checksum, while `gecko.json` keeps only the dependencies the operator
+declared. Selection is minimal version selection — a locked version
+at or above every requirement stands, a higher requirement upgrades
+the entry. `gpm remove` prunes indirect entries nothing requires any
+more. Before compiling, `gecko build` recomputes every locked
+checksum with the same algorithm `gpm` recorded it with (module
+dirhash for registry packages, framed tree hash for source packages)
+and refuses a tampered cache copy or lockfile sum.
+
 Invalid values fail with a manifest diagnostic naming the file and listing the
 valid choices. `gecko fmt` is mode-independent and never expands shorthand
 literals, so formatted files remain byte-for-byte idempotent.

@@ -959,6 +959,16 @@ gpm update example.com/lib             # move to latest
 
 When `gpm verify` reports vulnerabilities, run `gpm audit` to auto-apply available fixes. If no fix is available, assess/replace/remove/mitigate and re-run `gpm verify`.
 
+Registry packages may require other modules: `gpm add`/`install`/`update`
+close the lockfile over those requirements recursively. Transitive
+packages live in `gecko-lock.json` only, marked `"indirect": true`, each
+with its own checksum; `gecko.json` keeps only declared dependencies.
+Selection is minimal version selection (a locked version at or above
+every requirement stands), and `gpm remove` prunes indirect entries
+nothing requires any more. `gecko build` recomputes every locked
+checksum with the algorithm `gpm` recorded it with and refuses a
+tampered cache copy or lockfile sum.
+
 ### After a diagnostic
 
 1. Read the **first** headline and follow its location pointer to the

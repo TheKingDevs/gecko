@@ -310,6 +310,16 @@ gpm add example.com/lib=https://host/pkg.tgz
 specs restores what is already declared, which is the command to run after
 cloning a project or `gpm clean`.
 
+Registry packages may require other modules: `gpm add`/`install`/`update`
+close the lockfile over those requirements recursively. Transitive
+packages live in `gecko-lock.json` only, marked `"indirect": true`, each
+with its own checksum; `gecko.json` keeps only declared dependencies.
+Selection is minimal version selection (a locked version at or above
+every requirement stands), and `gpm remove` prunes indirect entries
+nothing requires any more. `gecko build` recomputes every locked
+checksum with the algorithm `gpm` recorded it with and refuses a
+tampered cache copy or lockfile sum.
+
 ### Local package workflow
 
 ```sh

@@ -10,7 +10,6 @@
 package sourcefs
 
 import sha256 from "crypto/sha256"
-import base64 from "encoding/base64"
 import errors from "errors"
 import io from "io"
 import net from "net"
@@ -280,11 +279,16 @@ go ${goVersion}
 		var name: string
 		for (name of names) {
 			var dep: project.Dependency = lock.Dependencies[name]
+			/**
+			 * Keep the locked version even though a replace below
+			 * points at the staged copy: module graph pruning
+			 * requires every indirect requirement to be recorded
+			 * at the selected version, so flattening local copies
+			 * to v0.0.0 made any package with its own requirements
+			 * fail with "updates to go.mod needed". The replace
+			 * still wins over the version, so nothing is fetched.
+			 */
 			var version: string = project.NormalizeDependencyVersion(dep.Version)
-			var local: bool
-			if (_, local = dependencyDirs[name]; local) {
-				version = "v0.0.0"
-			}
 			print(&mod, `	${name} ${version}
 `)
 		}
@@ -468,72 +472,6 @@ func sensitiveName(name: string): bool {
 		}
 	}
 	return false
-}
-
-/**
- * HashPackageDir hashes an installed package tree exactly as the package
- * manager did when it recorded dep.Sum (name + NUL + size + NUL + content
- * per file, walk order), so `gecko build` can verify the cache copy it is
- * about to compile instead of trusting the lockfile blindly. Keep the
- * framing in sync with the package manager.
- */
-func HashPackageDir(root: string): (digest: string, err: error) {
-	var hash = sha256.New()
-	var files: int = 0
-	var total: int64 = 0
-	err = (filepath.WalkDir(root, func(path: string, entry: fs.DirEntry, walkErr: error): error {
-		if (walkErr != null) {
-			return walkErr
-		}
-		if (entry.IsDir()) {
-			return null
-		}
-		if (!entry.Type().IsRegular()) {
-			return error(`non-regular file in package: ${path}`)
-		}
-		var rel: string
-		rel, walkErr = filepath.Rel(root, path)
-		if (walkErr != null) {
-			return walkErr
-		}
-		if (strings.Count(rel, string(os.PathSeparator)) > 64) {
-			return error(`package is nested too deeply at ${quote(rel)}`)
-		}
-		var info: os.FileInfo
-		info, walkErr = entry.Info()
-		if (walkErr != null) {
-			return walkErr
-		}
-		files++
-		total = total + info.Size()
-		if (files > 100000 || info.Size() > 268435456 || total > 1073741824) {
-			return error("package is too large to verify (file count, file size or total size limit exceeded)")
-		}
-		var file: *os.File
-		file, walkErr = os.Open(path)
-		if (walkErr != null) {
-			return walkErr
-		}
-		hash.Write([]byte(filepath.ToSlash(rel)))
-		hash.Write([]byte{0})
-		hash.Write([]byte(`${info.Size()}`))
-		hash.Write([]byte{0})
-		var written: int64
-		written, walkErr = io.Copy(hash, io.LimitReader(file, 268435456))
-		file.Close()
-		if (walkErr != null) {
-			return walkErr
-		}
-		if (written != info.Size()) {
-			return error(`package file ${quote(rel)} changed while hashing`)
-		}
-		hash.Write([]byte{0})
-		return null
-	}))
-	if (err != null) {
-		return "", err
-	}
-	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
 }
 
 /**
@@ -804,7 +742,6 @@ func privateRegistryHost(name: string): bool {
 export {
 	CopyEmbedAssets,
 	EmbedPatterns,
-	HashPackageDir,
 	ResolveDependencyPath,
 	CollectSources,
 	FindMainDirs,

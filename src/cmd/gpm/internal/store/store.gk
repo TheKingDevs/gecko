@@ -14,7 +14,6 @@ import gzip from "compress/gzip"
 import sha256 from "crypto/sha256"
 import base64 from "encoding/base64"
 import hex from "encoding/hex"
-import sort from "sort"
 import strconv from "strconv"
 import json from "encoding/json"
 import errors from "errors"
@@ -28,6 +27,7 @@ import filepath from "path/filepath"
 import strings from "strings"
 import time from "time"
 import domain from "gecko/cmd/gpm/internal/domain"
+import gkmanifest from "gecko/cmd/internal/gkmanifest"
 
 const internalCacheDir = ".gecko/packages"
 const internalGlobalLock = "global-lock.json"
@@ -703,142 +703,22 @@ func DownloadArchive(archiveURL: string, destination: string, allowPrivate: bool
 }
 
 /**
- * HashDir hashes a package tree as name + NUL + size + NUL + content per
- * file, in walk order. The framing keeps the digest unambiguous, symlinks
- * and other non-regular entries are an error, and count/size/depth caps
- * keep a hostile cache tree from exhausting memory while it is verified.
+ * HashDir hashes a package tree with the framed tree hash owned by
+ * gkmanifest, the same checksum `gecko build` recomputes before
+ * compiling a source dependency. The algorithm lives in one place so
+ * the recorder and the verifier can never diverge again.
  */
 func HashDir(path: string): (digest: string, err: error) {
-  var hash = sha256.New()
-  var files: int = 0
-  var total: int64 = 0
-  err = (filepath.WalkDir(path, (p: string, entry: fs.DirEntry, err: error): error => {
-        if (err != null) {
-          return err
-        }
-        if (entry.IsDir()) {
-          return null
-        }
-        if (!entry.Type().IsRegular()) {
-          return error(`non-regular file in package: ${p}`)
-        }
-        var rel: string
-        rel, err = filepath.Rel(path, p)
-        if (err != null) {
-          return err
-        }
-        if (strings.Count(rel, string(os.PathSeparator)) > 64) {
-          return error(`package is nested too deeply at ${quote(rel)}`)
-        }
-        var info: os.FileInfo
-        info, err = entry.Info()
-        if (err != null) {
-          return err
-        }
-        files++
-        total = total + info.Size()
-        if (files > 100000 || info.Size() > 268435456 || total > 1073741824) {
-          return error("package is too large to verify (file count, file size or total size limit exceeded)")
-        }
-        var file: *os.File
-        file, err = os.Open(p)
-        if (err != null) {
-          return err
-        }
-        hash.Write([]byte(filepath.ToSlash(rel)))
-        hash.Write([]byte{0})
-        hash.Write([]byte(`${info.Size()}`))
-        hash.Write([]byte{0})
-        var written: int64
-        written, err = io.Copy(hash, io.LimitReader(file, 268435456))
-        file.Close()
-        if (err != null) {
-          return err
-        }
-        if (written != info.Size()) {
-          return error(`package file ${quote(rel)} changed while hashing`)
-        }
-        hash.Write([]byte{0})
-        return null
-      }))
-  if (err != null) {
-    return "", err
-  }
-  return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+  return gkmanifest.HashPackageDir(path)
 }
 
 /**
- * ModuleHashDir computes the Go module checksum (dirhash Hash1) of an
- * extracted module cache directory: sha256 of sorted
- * "<sha256(file)>  <module>@<version>/<rel>" lines, files only, as in the module zip. This is the value recorded as dep.Sum for registry packages, so
- * install and verify can finally compare content against the lockfile.
+ * ModuleHashDir computes the module checksum (dirhash Hash1) of an
+ * extracted registry package, owned by gkmanifest for the same
+ * reason as HashDir: it is the dep.Sum `gecko build` verifies.
  */
 func ModuleHashDir(path: string, module: string, version: string): (digest: string, err: error) {
-  var prefix: string = module + "@" + version + "/"
-  var names: []string = []
-  var contents: map[string]string = {}
-  var total: int64 = 0
-  err = (filepath.WalkDir(path, (p: string, entry: fs.DirEntry, err: error): error => {
-        if (err != null) {
-          return err
-        }
-        var rel: string
-        rel, err = filepath.Rel(path, p)
-        if (err != null) {
-          return err
-        }
-        if (rel == ".") {
-          return null
-        }
-        var name: string = prefix + filepath.ToSlash(rel)
-        if (entry.IsDir()) {
-          /**
-           * Module zips contain only file entries, so directories are
-           * not part of the checksum.
-           */
-          return null
-        }
-        if (!entry.Type().IsRegular()) {
-          return error(`non-regular file in package: ${p}`)
-        }
-        var info: os.FileInfo
-        info, err = entry.Info()
-        if (err != null) {
-          return err
-        }
-        total = total + info.Size()
-        if (len(names) > 100000 || info.Size() > 268435456 || total > 1073741824) {
-          return error("package is too large to verify (file count, file size or total size limit exceeded)")
-        }
-        var file: *os.File
-        file, err = os.Open(p)
-        if (err != null) {
-          return err
-        }
-        var fileHash = sha256.New()
-        var written: int64
-        written, err = io.Copy(fileHash, io.LimitReader(file, 268435456))
-        file.Close()
-        if (err != null) {
-          return err
-        }
-        if (written != info.Size()) {
-          return error(`package file ${quote(rel)} changed while hashing`)
-        }
-        names = append(names, name)
-        contents[name] = hex.EncodeToString(fileHash.Sum(null))
-        return null
-      }))
-  if (err != null) {
-    return "", err
-  }
-  sort.Strings(names)
-  var hash = sha256.New()
-  var name: string
-  for (name of names) {
-    hash.Write([]byte(contents[name] + "  " + name + "\n"))
-  }
-  return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+  return gkmanifest.HashModuleDir(path, module, version)
 }
 
 func HashFile(path: string): (digest: string, err: error) {
@@ -877,24 +757,13 @@ func FindCachedPackage(cache: string, name: string): string {
 }
 
 /**
- * ManifestSumFor computes the package manifest checksum (dirhash over the single
- * "go.mod" entry) of an extracted module, matching the value recorded as
- * dep.ManifestSum for registry packages and published by the checksum
- * database. The module and version parameters are kept for call-site
- * clarity; the dirhash entry name is literally "go.mod".
+ * ManifestSumFor computes the package manifest checksum of an
+ * extracted registry package (see gkmanifest.HashManifestFile). The
+ * module and version parameters are kept for call-site clarity.
  */
 func ManifestSumFor(path: string, module: string, version: string): (digest: string, err: error) {
-  var data: []byte
-  data, err = os.ReadFile(filepath.Join(path, "go.mod"))
-  if (err != null) {
-    return "", err
-  }
-  var fileHash: [32]byte = sha256.Sum256(data)
-  var hash = sha256.New()
-  hash.Write([]byte(hex.EncodeToString(fileHash[:]) + "  go.mod\n"))
-  _ = module
   _ = version
-  return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+  return gkmanifest.HashManifestFile(path, module)
 }
 
 /**

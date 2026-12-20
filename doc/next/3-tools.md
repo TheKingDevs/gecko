@@ -32,6 +32,18 @@ of printing its endpoint, and registry/search/checksum/download errors
 report the failure without the internal service URL. `GKPROXY=default`
 and `GKSUMDB=default` select the built-in defaults explicitly.
 
+Registry dependencies now build. `gecko build` recomputes every locked
+checksum with the same algorithm `gpm` recorded it with — the module
+dirhash for registry packages, the framed tree hash for source packages —
+where it previously used the source framing for all of them and refused
+every registry package with a checksum mismatch that `gpm verify` did
+not reproduce. `gpm add`, `gpm install` and `gpm update` also close the
+lockfile over the requirements of registry packages, recursively:
+transitive packages are recorded in `gecko-lock.json` only, marked
+`"indirect": true`, with minimal version selection, and `gpm remove`
+prunes indirect entries nothing requires any more. A tampered cache
+copy or lockfile sum is still refused at build time.
+
 `gpm verify` verifies cached package checksums and shows the OSV vulnerability
 report card. `gpm audit` audits locked registry versions against the OSV
 advisory database and automatically applies available fixes, updating

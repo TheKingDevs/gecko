@@ -531,7 +531,191 @@ func addDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev
     added = append(added, name)
     report.Installed(name, dep, dev)
   }
+  var _, errTransitive = installTransitiveDependencies(cfg, lock, cache, dev, report, ctx, added)
+  if (errTransitive != null) {
+    return added, errTransitive
+  }
   return added, null
+}
+
+interface ModuleRequirement {
+  name: string
+  version: string
+}
+
+/**
+ * ModuleRequirements reads the require directives of an installed
+ * registry package: the modules its code may import. A package
+ * without a readable go.mod simply has no requirements to follow;
+ * malformed lines are ignored here and refused later by the build's
+ * module validation if they ever reach it. Module paths may be
+ * quoted in a go.mod (gopkg.in/yaml.v3 quotes its requirements), so
+ * quotes are stripped before the name is used.
+ */
+func ModuleRequirements(dir: string): []ModuleRequirement {
+  var data, err = os.ReadFile(filepath.Join(dir, "go.mod"))
+  if (err != null) {
+    return null
+  }
+  var requirements: []ModuleRequirement = make([]ModuleRequirement, 0)
+  var inBlock: bool = false
+  var line: string
+  for (line of strings.Split(string(data), "\n")) {
+    var trimmed: string = strings.TrimSpace(line)
+    var comment: int = strings.Index(trimmed, "//")
+    if (comment >= 0) {
+      trimmed = strings.TrimSpace(trimmed[:comment])
+    }
+    if (trimmed == "") {
+      continue
+    }
+    if (inBlock) {
+      if (trimmed == ")") {
+        inBlock = false
+        continue
+      }
+      var fields: []string = strings.Fields(trimmed)
+      if (len(fields) >= 2 && strings.HasPrefix(fields[1], "v")) {
+        requirements = append(requirements, ModuleRequirement{name: strings.Trim(fields[0], "\""), version: fields[1]})
+      }
+      continue
+    }
+    if (trimmed == "require (") {
+      inBlock = true
+      continue
+    }
+    if (strings.HasPrefix(trimmed, "require ")) {
+      var fields: []string = strings.Fields(strings.TrimPrefix(trimmed, "require "))
+      if (len(fields) >= 2 && strings.HasPrefix(fields[1], "v")) {
+        requirements = append(requirements, ModuleRequirement{name: strings.Trim(fields[0], "\""), version: fields[1]})
+      }
+    }
+  }
+  return requirements
+}
+
+/**
+ * installTransitiveDependencies closes the lockfile over the
+ * requirements of the named registry packages, recursively. Without
+ * this a package that imports another module (golang.org/x/term
+ * importing golang.org/x/sys is the smallest real case) installed
+ * and verified fine, then failed the build for a missing module.
+ * Transitive entries are recorded in the lockfile only, marked
+ * indirect, with their own registry checksums; gecko.json keeps
+ * only what the operator declared. Selection is minimal version
+ * selection: a locked version at or above every requirement stands,
+ * a requirement above the locked version upgrades the entry (and
+ * the manifest spec too when the package is also declared directly,
+ * so manifest and lockfile never disagree about the version).
+ * Returns whether the lockfile changed.
+ */
+func installTransitiveDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev: bool, report: *report.InstallReport, ctx: InstallContext, roots: []string): (changed: bool, err: error) {
+  var queue: []string = append([]string{}, roots...)
+  var visited: map[string]bool = {}
+  for (len(queue) > 0) {
+    var name: string = queue[0]
+    queue = queue[1:]
+    var dep, _, ok = domain.LockedDependencyInfo(lock, name)
+    if (!ok || dep.Source != "" || dep.Path == "") {
+      continue
+    }
+    var visitKey: string = name + "@" + dep.Version
+    if (visited[visitKey]) {
+      continue
+    }
+    visited[visitKey] = true
+    var requirement: ModuleRequirement
+    for (requirement of ModuleRequirements(dep.Path)) {
+      if (requirement.name == name) {
+        continue
+      }
+      var existing, existingDev, found = domain.LockedDependencyInfo(lock, requirement.name)
+      if (found && existing.Source != "") {
+        // A source dependency satisfies the requirement by name,
+        // like a replace directive would.
+        continue
+      }
+      if (found && domain.CompareVersions(existing.Version, requirement.version) >= 0) {
+        queue = append(queue, requirement.name)
+        continue
+      }
+      var resolved, errResolve = resolvePackage(requirement.name, requirement.version, "")
+      if (errResolve != null) {
+        return changed, error(`resolve ${requirement.name} required by ${name}`, errResolve)
+      }
+      report.Resolve(cache, requirement.name, resolved)
+      var errInstall: error
+      if (errInstall = installDependency(cache, requirement.name, &resolved, ctx); errInstall != null) {
+        return changed, error(`install ${requirement.name} required by ${name}`, errInstall)
+      }
+      noteDependencyMode(cfg, cache, requirement.name, &resolved)
+      var section: bool = dev
+      if (found) {
+        section = existingDev
+      }
+      resolved.Indirect = true
+      if (cfg != null) {
+        var spec: string
+        var specDev: bool
+        var declared: bool
+        spec, specDev, declared = domain.FindConfigSpec(cfg, requirement.name)
+        if (declared) {
+          resolved.Indirect = false
+          section = specDev
+          if (!domain.IsSourceSpec(spec) && !strings.Contains(spec, "=")) {
+            domain.SetConfigSpec(cfg, requirement.name, resolved.Version, specDev)
+          }
+        }
+      }
+      domain.SetLockedDependency(lock, requirement.name, resolved, section)
+      report.Installed(requirement.name, resolved, section)
+      changed = true
+      queue = append(queue, requirement.name)
+    }
+  }
+  return changed, null
+}
+
+/**
+ * pruneIndirectDependencies drops indirect lockfile entries that no
+ * remaining dependency requires, after a removal. Reachability is
+ * read from the installed packages' own requirements; an entry
+ * whose requirements cannot be read keeps its requirements alive
+ * rather than pruning on a guess.
+ */
+func pruneIndirectDependencies(lock: *domain.Lock) {
+  var reachable: map[string]bool = {}
+  var queue: []string = []
+  var name: string
+  for (name of domain.AllLockedNames(lock)) {
+    var dep, _, ok = domain.LockedDependencyInfo(lock, name)
+    if (ok && !dep.Indirect) {
+      reachable[name] = true
+      queue = append(queue, name)
+    }
+  }
+  for (len(queue) > 0) {
+    var current: string = queue[0]
+    queue = queue[1:]
+    var dep, _, ok = domain.LockedDependencyInfo(lock, current)
+    if (!ok || dep.Path == "") {
+      continue
+    }
+    var requirement: ModuleRequirement
+    for (requirement of ModuleRequirements(dep.Path)) {
+      if (!reachable[requirement.name]) {
+        reachable[requirement.name] = true
+        queue = append(queue, requirement.name)
+      }
+    }
+  }
+  for (name of domain.AllLockedNames(lock)) {
+    var dep, depDev, ok = domain.LockedDependencyInfo(lock, name)
+    if (ok && dep.Indirect && !reachable[name]) {
+      delete(domain.LockDependencies(lock, depDev), name)
+      println(`gpm: removed ${name} (no longer required)`)
+    }
+  }
 }
 
 /**
@@ -714,6 +898,7 @@ func runRemove(args: []string): error {
     delete(lockDeps, name)
     println(`gpm: removed ${name}`)
   }
+  pruneIndirectDependencies(&lock)
   if (len(cfg.Dependencies) == 0) {
     cfg.Dependencies = null
   }
@@ -915,6 +1100,14 @@ func runInstall(args: []string): error {
     report.Installed(nameInstall, depLocked, depDev)
     changed = true
   }
+  var transitiveChanged, errTransitive = installTransitiveDependencies(cfg, &lock, cache, dev, report, projectContext(configPath), domain.AllLockedNames(&lock))
+  if (errTransitive != null) {
+    return errTransitive
+  }
+  if (transitiveChanged) {
+    changed = true
+    current = false
+  }
   if (devSet) {
     var itemDev: InstallSpec
     for (itemDev of parsed) {
@@ -975,6 +1168,7 @@ func runUpdate(args: []string): error {
   }
   domain.EnsureLockMaps(&lock)
   var cache = store.CacheRoot(configPath)
+  var updated: []string = []
   var rawName: string
   for (rawName of args) {
     var name = rawName
@@ -1003,7 +1197,15 @@ func runUpdate(args: []string): error {
       domain.SetConfigSpec(cfg, name, dep.Version, dev)
     }
     println(`gpm: updated ${name}@${dep.Version}`)
+    updated = append(updated, name)
   }
+  var report = report.NewInstallReport(0, false)
+  defer report.Stop()
+  var _, errTransitive = installTransitiveDependencies(cfg, &lock, cache, false, report, projectContext(configPath), updated)
+  if (errTransitive != null) {
+    return errTransitive
+  }
+  pruneIndirectDependencies(&lock)
   var errWriteConfig: error
   if (errWriteConfig = domain.WriteJSON(configPath, cfg); errWriteConfig != null) {
     return errWriteConfig
@@ -1855,6 +2057,7 @@ func addGlobalDependencies(specs: []string): error {
   }
   var report = report.NewInstallReport(len(specs), true)
   defer report.Stop()
+  var addedGlobal: []string = []
   var spec: string
   for (spec of specs) {
     var name, dep, errResolveSpec = resolveGlobalSpec(&lock, spec)
@@ -1870,6 +2073,11 @@ func addGlobalDependencies(specs: []string): error {
     delete(lock.DevDependencies, name)
     lock.Dependencies[name] = dep
     report.Installed(name, dep, false)
+    addedGlobal = append(addedGlobal, name)
+  }
+  var _, errTransitive = installTransitiveDependencies(null, &lock, cache, false, report, explicitContext(), addedGlobal)
+  if (errTransitive != null) {
+    return errTransitive
   }
   report.Finish()
   return store.WriteGlobalLock(lock)

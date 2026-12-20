@@ -11,15 +11,18 @@
  */
 package gkmanifest
 
+import base64 from "encoding/base64"
 import bytes from "bytes"
 import sha256 from "crypto/sha256"
 import hex from "encoding/hex"
 import json from "encoding/json"
 import errors from "errors"
 import io from "io"
+import fs from "io/fs"
 import os from "os"
 import filepath from "path/filepath"
 import sort from "sort"
+import strconv from "strconv"
 import strings from "strings"
 
 const (
@@ -73,6 +76,11 @@ interface Dependency {
 	// ManifestSum. It is read for migration and never written.
 	LegacyGoModSum: string `json:"goModSum,omitempty"`
 	Source: string `json:"source,omitempty"`
+	// Indirect marks a lockfile entry pulled in only because another
+	// dependency requires it. Indirect entries live in the lockfile
+	// alone, never in gecko.json, and are pruned when no remaining
+	// dependency requires them.
+	Indirect: bool `json:"indirect,omitempty"`
 	Path: string `json:"path,omitempty"`
 	// Type is the package's declared type mode ("typed" or "common")
 	// recorded at install time; empty for non-Gecko packages and for
@@ -637,15 +645,337 @@ func WriteJSON(path: string, value: any): error {
 	return null
 }
 
+/**
+ * CompareVersions orders two module versions the way minimal version
+ * selection needs: numeric core segments first, a release above its
+ * prereleases, prerelease segments numerically when both are numeric
+ * and lexically otherwise, build metadata ignored. It returns a
+ * negative number, zero or a positive number.
+ */
+func CompareVersions(a: string, b: string): int {
+	if (a == b) {
+		return 0
+	}
+	var coreA, preA = splitVersion(a)
+	var coreB, preB = splitVersion(b)
+	var segA: []string = strings.Split(coreA, ".")
+	var segB: []string = strings.Split(coreB, ".")
+	var n: int = len(segA)
+	if (len(segB) > n) {
+		n = len(segB)
+	}
+	var i: int
+	for (i = 0; i < n; i++) {
+		var x: int = versionSegment(segA, i)
+		var y: int = versionSegment(segB, i)
+		if (x != y) {
+			if (x < y) {
+				return -1
+			}
+			return 1
+		}
+	}
+	if (preA == preB) {
+		return 0
+	}
+	if (preA == "") {
+		return 1
+	}
+	if (preB == "") {
+		return -1
+	}
+	var partsA: []string = strings.Split(preA, ".")
+	var partsB: []string = strings.Split(preB, ".")
+	var m: int = len(partsA)
+	if (len(partsB) < m) {
+		m = len(partsB)
+	}
+	for (i = 0; i < m; i++) {
+		var numA, errA = strconv.Atoi(partsA[i])
+		var numB, errB = strconv.Atoi(partsB[i])
+		if (errA == null && errB == null) {
+			if (numA != numB) {
+				if (numA < numB) {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if (partsA[i] != partsB[i]) {
+			if (partsA[i] < partsB[i]) {
+				return -1
+			}
+			return 1
+		}
+	}
+	if (len(partsA) != len(partsB)) {
+		if (len(partsA) < len(partsB)) {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func splitVersion(version: string): (core: string, prerelease: string) {
+	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	var plus: int = strings.Index(version, "+")
+	if (plus >= 0) {
+		version = version[:plus]
+	}
+	var dash: int = strings.Index(version, "-")
+	if (dash < 0) {
+		return version, ""
+	}
+	return version[:dash], version[dash+1:]
+}
+
+func versionSegment(segments: []string, index: int): int {
+	if (index >= len(segments)) {
+		return 0
+	}
+	var value, err = strconv.Atoi(segments[index])
+	if (err != null) {
+		return 0
+	}
+	return value
+}
+
+/**
+ * Package checksums have exactly one owner: this package. gpm records
+ * dep.Sum when it installs a package and `gecko build` recomputes it
+ * before compiling the cache copy; when each side kept its own copy of
+ * the algorithm they diverged (registry packages are recorded with the
+ * module dirhash, local/source packages with the framed tree hash), so
+ * every registry dependency failed the build checksum while
+ * `gpm verify` passed. Both commands now call these functions, and the
+ * selection rule lives here too: a dependency with no Source came from
+ * the registry and hashes as a module; anything with a Source (local
+ * directory, git or archive) hashes as a plain package tree.
+ */
+
+// HashPackageDir hashes a package tree as name + NUL + size + NUL +
+// content per file, in walk order. Symlinks and other non-regular
+// entries are an error, and count/size/depth caps keep a hostile cache
+// tree from exhausting memory while it is verified.
+func HashPackageDir(root: string): (digest: string, err: error) {
+	var hash = sha256.New()
+	var files: int = 0
+	var total: int64 = 0
+	err = (filepath.WalkDir(root, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (entry.IsDir()) {
+			return null
+		}
+		if (!entry.Type().IsRegular()) {
+			return error(`non-regular file in package: ${path}`)
+		}
+		var rel: string
+		rel, walkErr = filepath.Rel(root, path)
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (strings.Count(rel, string(os.PathSeparator)) > 64) {
+			return error(`package is nested too deeply at ${quote(rel)}`)
+		}
+		var info: os.FileInfo
+		info, walkErr = entry.Info()
+		if (walkErr != null) {
+			return walkErr
+		}
+		files++
+		total = total + info.Size()
+		if (files > 100000 || info.Size() > 268435456 || total > 1073741824) {
+			return error("package is too large to verify (file count, file size or total size limit exceeded)")
+		}
+		var file: *os.File
+		file, walkErr = os.Open(path)
+		if (walkErr != null) {
+			return walkErr
+		}
+		hash.Write([]byte(filepath.ToSlash(rel)))
+		hash.Write([]byte{0})
+		hash.Write([]byte(`${info.Size()}`))
+		hash.Write([]byte{0})
+		var written: int64
+		written, walkErr = io.Copy(hash, io.LimitReader(file, 268435456))
+		file.Close()
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (written != info.Size()) {
+			return error(`package file ${quote(rel)} changed while hashing`)
+		}
+		hash.Write([]byte{0})
+		return null
+	}))
+	if (err != null) {
+		return "", err
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+}
+
+/**
+ * HashModuleDir computes the module checksum (dirhash Hash1) of an
+ * extracted registry package: sha256 of sorted
+ * "<sha256(file)>  <module>@<version>/<rel>" lines, files only, as in
+ * the module zip. This is the value recorded as dep.Sum for registry
+ * packages and published by the checksum database.
+ */
+func HashModuleDir(root: string, module: string, version: string): (digest: string, err: error) {
+	var prefix: string = module + "@" + version + "/"
+	var names: []string = []
+	var contents: map[string]string = {}
+	var total: int64 = 0
+	err = (filepath.WalkDir(root, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+		if (walkErr != null) {
+			return walkErr
+		}
+		var rel: string
+		rel, walkErr = filepath.Rel(root, path)
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (rel == ".") {
+			return null
+		}
+		var name: string = prefix + filepath.ToSlash(rel)
+		if (entry.IsDir()) {
+			// Module zips contain only file entries, so directories
+			// are not part of the checksum.
+			return null
+		}
+		if (!entry.Type().IsRegular()) {
+			return error(`non-regular file in package: ${path}`)
+		}
+		var info: os.FileInfo
+		info, walkErr = entry.Info()
+		if (walkErr != null) {
+			return walkErr
+		}
+		total = total + info.Size()
+		if (len(names) > 100000 || info.Size() > 268435456 || total > 1073741824) {
+			return error("package is too large to verify (file count, file size or total size limit exceeded)")
+		}
+		var file: *os.File
+		file, walkErr = os.Open(path)
+		if (walkErr != null) {
+			return walkErr
+		}
+		var fileHash = sha256.New()
+		var written: int64
+		written, walkErr = io.Copy(fileHash, io.LimitReader(file, 268435456))
+		file.Close()
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (written != info.Size()) {
+			return error(`package file ${quote(rel)} changed while hashing`)
+		}
+		names = append(names, name)
+		contents[name] = hex.EncodeToString(fileHash.Sum(null))
+		return null
+	}))
+	if (err != null) {
+		return "", err
+	}
+	sort.Strings(names)
+	var hash = sha256.New()
+	var name: string
+	for (name of names) {
+		hash.Write([]byte(contents[name] + "  " + name + "\n"))
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+}
+
+/**
+ * HashManifestFile computes the package manifest checksum (dirhash
+ * over the single "go.mod" entry) of an extracted registry package,
+ * matching dep.ManifestSum and the checksum database.
+ */
+func HashManifestFile(root: string, module: string): (digest: string, err: error) {
+	var data: []byte
+	data, err = os.ReadFile(filepath.Join(root, "go.mod"))
+	if (err != null) {
+		if (!errors.Is(err, os.ErrNotExist)) {
+			return "", err
+		}
+		/**
+		 * A pre-modules package ships no go.mod; the checksum
+		 * database records the manifest sum of the synthetic
+		 * one-line manifest the module system generates for it.
+		 */
+		data = []byte("module " + module + "\n")
+		err = null
+	}
+	var fileHash: [32]byte = sha256.Sum256(data)
+	var hash = sha256.New()
+	hash.Write([]byte(hex.EncodeToString(fileHash[:]) + "  go.mod\n"))
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+}
+
+// HashDependencyDir hashes an installed dependency tree with the
+// algorithm its lockfile sum was recorded with (see the package
+// checksum note above): registry packages by module dirhash,
+// source packages by framed tree hash.
+func HashDependencyDir(root: string, name: string, dep: Dependency): (digest: string, err: error) {
+	if (dep.Source == "") {
+		return HashModuleDir(root, name, dep.Version)
+	}
+	return HashPackageDir(root)
+}
+
+/**
+ * VerifyDependencyDir recomputes the checksum of an installed
+ * dependency tree and compares it with the lockfile, including the
+ * manifest checksum of registry packages when one is recorded. A
+ * tampered cache copy or lockfile sum is refused, never repaired
+ * silently.
+ */
+func VerifyDependencyDir(root: string, name: string, dep: Dependency): error {
+	if (dep.Sum == "") {
+		return error(`dependency ${name} has no checksum recorded; run 'gpm install' to refresh the lockfile`)
+	}
+	var sum: string
+	var err: error
+	sum, err = HashDependencyDir(root, name, dep)
+	if (err != null) {
+		return error(`dependency ${name}`, err)
+	}
+	if (sum != dep.Sum) {
+		return error(`checksum mismatch for dependency ${name}: got ${sum}, want ${dep.Sum}; run 'gpm install' to reinstall`)
+	}
+	if (dep.Source == "" && dep.ManifestSum != "") {
+		var manifestSum: string
+		manifestSum, err = HashManifestFile(root, name)
+		if (err != null) {
+			return error(`dependency ${name}`, err)
+		}
+		if (manifestSum != dep.ManifestSum) {
+			return error(`manifest checksum mismatch for dependency ${name}: got ${manifestSum}, want ${dep.ManifestSum}; run 'gpm install' to reinstall`)
+		}
+	}
+	return null
+}
+
+
 export {
 	AliasDirs,
 	ChooseModule,
+	CompareVersions,
 	Config,
 	DefaultBuildOutput,
 	DefaultVersion,
 	Dependency,
 	DependencyKey,
 	EnsureLockMaps,
+	HashDependencyDir,
+	HashManifestFile,
+	HashModuleDir,
+	HashPackageDir,
 	FindConfig,
 	LoadLock,
 	Lock,
@@ -667,5 +997,6 @@ export {
 	SourceRoot,
 	SourceRootAbs,
 	ValidateModulePath,
+	VerifyDependencyDir,
 	WriteJSON,
 }
