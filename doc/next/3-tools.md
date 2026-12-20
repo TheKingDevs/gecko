@@ -68,11 +68,20 @@ fails to compile is reported in its position and the rest still run.
 with a diagnostic naming `GKFLAGS`.
 
 `gecko run -fast` and `gecko test -fast` select the dev-only fast tier:
-every package compiles without optimization or inlining, measured at
-about a third off cold and incremental builds on a real program, at
-roughly a sixth slower runtime. Semantics and unwinding are unchanged.
-`gecko build` rejects `-fast` and always produces the optimized binary,
-so the fast tier cannot be shipped by accident.
+most of the standard library compiles without inlining (`-l`), while
+user code, the runtime, internal and vendored packages and a maintained
+set of hot standard packages stay fully optimized — optimization is
+never turned off. Measured on a real program (13 local packages over
+`net/http`, `database/sql`, `encoding/json`, sha256 and gzip): 14.3%
+less cold-build CPU (115.6s to 99.1s), runtime unchanged within noise.
+`-l` everywhere built 24.3% cheaper cold but ran +69% slower on a
+std-heavy workload and +43% on user code. Incremental leaf/core
+changes can cost more than under `-l` everywhere, and a hot loop in a
+standard package outside the hot set (for example `net/http` or
+`regexp`) still pays `-l` there. Semantics, bounds checks, checkptr
+and unwinding are unchanged. `gecko build` rejects `-fast` and always
+produces the optimized binary, so the fast tier cannot be shipped by
+accident.
 
 Failures report the expected and actual values with the original file and line, and the
 exit code is non-zero on any failure, throw, timeout or empty match.
