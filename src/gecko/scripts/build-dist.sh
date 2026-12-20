@@ -27,11 +27,59 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-dist="${GECKO_DIST_DIR:-$root/dist/gecko}"
+dist_final="${GECKO_DIST_DIR:-$root/dist/gecko}"
+
+# Preflight, before touching anything: the overlay only applies to the
+# pinned reference tree, so a stable Go on PATH can never build the
+# distribution. Say that first, with the exact way out, instead of
+# copying a whole tree and failing inside apply-overlay.sh — and never
+# delete a previous distribution to find out.
+pinned="$(tr -d '[:space:]' < "$root/src/gecko/compiler/BOOTSTRAP_GO_VERSION")"
+if ! command -v go >/dev/null; then
+	cat >&2 <<EOF
+gecko: no Go on PATH, and building the distribution from a clean
+checkout needs the pinned reference tree ($pinned) once.
+End users never need this: a Gecko distribution runs without Go.
+To build from this checkout, either:
+  1. make bootstrap
+     export PATH="\$PWD/.bootstrap/go-tip/bin:\$PATH"
+     make build        # or: make dist
+     (needs a stable Go, git and network, once)
+  2. GKBOOTSTRAP=/path/to/previous/gecko-distribution make build
+EOF
+	exit 2
+fi
+actual_go="$(go version | awk '{print $3}')"
+if [[ "$actual_go" != "$pinned" ]]; then
+	cat >&2 <<EOF
+gecko: this checkout builds its toolchain from the pinned reference
+tree $pinned, but the Go on PATH is $actual_go. A stable Go cannot
+build the distribution; it is only the bootstrap for the pinned tree.
+End users never need this: a Gecko distribution runs without Go.
+To build from this checkout, either:
+  1. make bootstrap
+     export PATH="\$PWD/.bootstrap/go-tip/bin:\$PATH"
+     make build        # or: make dist
+     (uses your $actual_go plus git and network, once)
+  2. GKBOOTSTRAP=/path/to/previous/gecko-distribution make build
+EOF
+	exit 2
+fi
+
+# Build into a staging sibling and swap only on success: a failed build
+# must not destroy a working distribution or leave a half-copied tree
+# with an empty bin/ behind.
+case "$dist_final" in
+	/|"$HOME"|"$root")
+		echo "gecko: refusing GECKO_DIST_DIR=$dist_final" >&2
+		exit 2
+		;;
+esac
+mkdir -p "$(dirname "$dist_final")"
+dist="$(dirname "$dist_final")/.gecko-dist-staging.$$"
+trap 'rm -rf "$dist"' EXIT
 libexec="$dist/libexec/gecko"
 toolchain="$libexec"
-
-command -v go >/dev/null || { echo "gecko: internal bootstrap Go toolchain not found on PATH" >&2; exit 1; }
 
 base_goroot="$(go env GOROOT)"
 host_os="$(go env GOHOSTOS)"
@@ -280,5 +328,10 @@ else sha256_cmd=(shasum -a 256); fi
 		| xargs -0 "${sha256_cmd[@]}" > SHA256SUMS
 )
 
-echo "gecko: distribution built in $dist ($target_os/$target_arch)"
-du -sh "$dist"
+# Success: swap the staging tree into place, replacing any previous
+# distribution (or partial tree from an older failed build) at once.
+rm -rf "$dist_final"
+mv "$dist" "$dist_final"
+trap - EXIT
+echo "gecko: distribution built in $dist_final ($target_os/$target_arch)"
+du -sh "$dist_final"

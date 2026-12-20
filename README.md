@@ -59,7 +59,10 @@ func main() {
 
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
-cd gecko && make dist          # self-contained distribution in dist/gecko
+cd gecko
+make bootstrap                 # once: pinned reference tree (stable Go + git + network)
+export PATH="$PWD/.bootstrap/go-tip/bin:$PATH"
+make dist                      # self-contained distribution in dist/gecko
 export PATH="$PWD/dist/gecko/bin:$PATH"
 
 mkdir hello && cd hello
@@ -71,8 +74,11 @@ gecko build -o hello           # native binary, no Go on the machine
 GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
 
-`make dist` é o único passo que usa Go (bootstrap interno, árvore de
-referência pinada). Quem recebe a distribuição — `bin/gecko`, `bin/gpm`,
+`make dist` é o único passo que usa Go, e só a árvore de referência
+pinada que o `make bootstrap` constrói: um Go estável sozinho não
+builda a distribuição (o preflight diz isso antes de tocar em
+qualquer arquivo). Com uma distribuição Gecko anterior, `make build`
+dispensa até isso: `GKBOOTSTRAP=/caminho/da/distribuicao make build`. Quem recebe a distribuição — `bin/gecko`, `bin/gpm`,
 `bin/gecko-lsp` (highlighting via semantic tokens no editor) e
 `libexec/gecko` — não precisa de Go, Python nem bash para buildar.
 

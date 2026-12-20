@@ -43,6 +43,12 @@ database, and
 accept `module`, `module@version` and `module@latest`. Dependencies are locked in
 `gecko-lock.json` after the first one of those commands.
 
+From a clean checkout, build once with `make bootstrap`, put
+`.bootstrap/go-tip/bin` on `PATH`, then `make dist` (a stable Go alone
+cannot build the distribution; the preflight explains). With a
+previous Gecko distribution, `GKBOOTSTRAP=/path/to/distribution make
+build` skips the bootstrap entirely.
+
 Run `make test` before submitting a change and `make build-cross` when the
 change affects portability. Toolchain/stdlib changes should also pass
 `make dist`, `make check-direct`, `make security-check`, `make env-check`,

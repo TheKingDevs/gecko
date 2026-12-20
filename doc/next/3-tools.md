@@ -108,3 +108,11 @@ the same package. Migrated standard packages with cgo files (`net`,
 `plugin`, and now `os/user`, which ships in the distribution) work with
 cgo on and off. Builds still default to `CGO_ENABLED=0`, so no C
 compiler is required unless a package opts in.
+
+Building from a clean checkout now fails fast with the way out named:
+when the Go on PATH is not the pinned reference tree, `make build` /
+`make dist` stop at a preflight that prints the `make bootstrap` and
+`GKBOOTSTRAP` paths, before copying or deleting anything. The
+distribution is also built in a staging directory and swapped into
+`dist/gecko` only on success, so a failed build no longer destroys a
+working distribution or leaves a partial tree with an empty `bin/`.

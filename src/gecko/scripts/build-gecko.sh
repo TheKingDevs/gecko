@@ -66,6 +66,9 @@ if [[ -z "$bootstrap" ]]; then
     echo "gecko: no bootstrap toolchain available and distribution build is already running" >&2
     exit 1
   fi
+  if [[ -d "$project_root/dist/gecko" ]]; then
+    echo "gecko: dist/gecko is incomplete (no bundled driver; left by a failed build) and is ignored" >&2
+  fi
   echo "gecko: no bootstrap Gecko found; building the distribution toolchain first" >&2
   GK_BOOTSTRAP_BUILDING_DIST=1 bash "$project_root/src/gecko/scripts/build-dist.sh" >&2
   bootstrap="$project_root/dist/gecko"
