@@ -105,6 +105,23 @@ func BuildEnvironment(toolchainRoot: string, targetOS: string, targetArch: strin
 			env = setEnv(env, gkToGoEnv[name__gk2], value)
 		}
 	}
+	/**
+	 * GKFLAGS is parsed here, in Gecko terms, so a compound value such
+	 * as -ldflags="-s -w" stays one flag and a malformed value fails
+	 * naming GKFLAGS, never the backing variable it is mapped to. The
+	 * normalized form re-quotes each entry whole for the driver.
+	 */
+	var rawFlags: string
+	var hasFlags: bool
+	if (rawFlags, hasFlags = os.LookupEnv("GKFLAGS"); hasFlags) {
+		var parsedFlags: []string
+		var flagsErr: error
+		parsedFlags, flagsErr = ParseGKFLAGS(rawFlags)
+		if (flagsErr != null) {
+			return null, flagsErr
+		}
+		env = setEnv(env, gkToGoEnv["GKFLAGS"], joinGKFLAGS(parsedFlags))
+	}
 	// "default" names the built-in registry/checksum defaults without
 	// exposing their endpoints; translate it before the driver sees it.
 	var configName: string
@@ -166,6 +183,118 @@ func BuildEnvironment(toolchainRoot: string, targetOS: string, targetArch: strin
 		env = setEnv(env, "CGO_ENABLED", "0")
 	}
 	return env, null
+}
+
+/**
+ * ParseGKFLAGS splits a GKFLAGS value into one entry per flag.
+ * Entries are separated by whitespace; single or double quotes group
+ * a value containing spaces and may appear anywhere in an entry, so
+ * -ldflags="-s -w", -ldflags='-s -w' and -tags="a b" each stay a
+ * single entry with the quotes removed. Quoted text is literal:
+ * there is no escaping inside either quote form, so a value holding
+ * one quote character is wrapped in the other.
+ * @param { string } value - the raw GKFLAGS value.
+ * @returns { []string } - one string per flag entry.
+ */
+func ParseGKFLAGS(value: string): (_gkret0: []string, _gkret1: error) {
+	var flags: []string
+	var current: []byte
+	var started: bool = false
+	var openQuote: byte = 0
+	var i: int
+	for (i = 0; i < len(value); i++) {
+		var c: byte = value[i]
+		if (openQuote != 0) {
+			if (c == openQuote) {
+				openQuote = 0
+			} else {
+				current = append(current, c)
+			}
+			continue
+		}
+		if (c == '\'' || c == '"') {
+			openQuote = c
+			started = true
+			continue
+		}
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+			if (started) {
+				flags = append(flags, string(current))
+				current = null
+				started = false
+			}
+			continue
+		}
+		started = true
+		current = append(current, c)
+	}
+	if (openQuote != 0) {
+		var kind: string = "single"
+		if (openQuote == '"') {
+			kind = "double"
+		}
+		return null, error(`parsing GKFLAGS: unterminated ${kind} quote in ${quote(value)}: close the quote so the whole flag value stays one entry, as in -ldflags="-s -w"`)
+	}
+	if (started) {
+		flags = append(flags, string(current))
+	}
+	return flags, null
+}
+
+/**
+ * joinGKFLAGS renders parsed GKFLAGS entries back into one string the
+ * driver splits into exactly the same entries: an entry holding
+ * whitespace or a quote is quoted whole, segmenting around quote
+ * characters when it holds both forms.
+ */
+func joinGKFLAGS(flags: []string): string {
+	var parts: []string
+	var flag: string
+	for (flag of flags) {
+		parts = append(parts, quoteGKFlag(flag))
+	}
+	return strings.Join(parts, " ")
+}
+
+func quoteGKFlag(flag: string): string {
+	var needsQuote: bool = flag == ""
+	var i: int
+	for (i = 0; i < len(flag); i++) {
+		var c: byte = flag[i]
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\'' || c == '"') {
+			needsQuote = true
+			break
+		}
+	}
+	if (!needsQuote) {
+		return flag
+	}
+	if (!strings.Contains(flag, "'")) {
+		return "'" + flag + "'"
+	}
+	if (!strings.Contains(flag, "\"")) {
+		return "\"" + flag + "\""
+	}
+	var out: []byte
+	i = 0
+	while (i < len(flag)) {
+		if (flag[i] == '\'') {
+			out = append(out, '"')
+			while (i < len(flag) && flag[i] == '\'') {
+				out = append(out, flag[i])
+				i++
+			}
+			out = append(out, '"')
+			continue
+		}
+		out = append(out, '\'')
+		while (i < len(flag) && flag[i] != '\'') {
+			out = append(out, flag[i])
+			i++
+		}
+		out = append(out, '\'')
+	}
+	return string(out)
 }
 
 func envValue(env: []string, key: string): string {
@@ -495,6 +624,7 @@ export {
 	BuildEnvironment,
 	DefaultGKEnvironment,
 	FindToolchain,
+	ParseGKFLAGS,
 	SetEnvValue,
 	Toolchain,
 	RunBinary,

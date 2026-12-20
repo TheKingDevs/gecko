@@ -470,6 +470,53 @@ out="$(run_gecko "$tmp" test --help 2>&1)"
 code=$?
 check "test help" 0 "$code" "gecko test — run the project tests" "$out"
 
+# 13. Many packages: binaries compile in parallel, then run
+# sequentially in package order. A package that does not compile and
+# a package whose test fails are reported in their sorted positions,
+# the packages around them still run, and labels whose sanitized
+# binary names would collide (a-b and a/b) do not race. The same
+# holds under -fast.
+proj="$tmp/multi"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+for pkg in a-b a/b aaa ddd; do
+	mkdir -p "$proj/$pkg"
+	name="$(basename "$pkg" | tr -d -)"
+	printf 'package %s\n\nfunc value() {\n\treturn 1\n}\n' "$name" >"$proj/$pkg/$name.gk"
+	printf 'package %s\n\nimport { expect } from "gecko/test"\n\nfunc TestValue() {\n\texpect(value()).toBe(1)\n}\n' "$name" >"$proj/$pkg/$name.test.gk"
+done
+mkdir -p "$proj/bbb" "$proj/ccc"
+printf 'package bbb\n\nfunc broken() {\n\treturn missingSymbol()\n}\n' >"$proj/bbb/bbb.gk"
+printf 'package bbb\n\nimport { expect } from "gecko/test"\n\nfunc TestBroken() {\n\texpect(broken()).toBe(1)\n}\n' >"$proj/bbb/bbb.test.gk"
+printf 'package ccc\n\nfunc value() {\n\treturn 2\n}\n' >"$proj/ccc/ccc.gk"
+printf 'package ccc\n\nimport { expect } from "gecko/test"\n\nfunc TestValue() {\n\texpect(value()).toBe(1)\n}\n' >"$proj/ccc/ccc.test.gk"
+for mode in "" "-fast"; do
+	out="$(run_gecko "$proj" test $mode 2>&1)"
+	code=$?
+	check "multi-package counts $mode" 1 "$code" "Tests: 4 passed, 2 failed, 0 filtered" "$out"
+	check "multi-package compile failure in place $mode" 1 "$code" "bbb: test package does not compile" "$out"
+	# Label lines appear in sorted package order, whatever order
+	# compilation finished in.
+	positions=""
+	for label in "a-b" "a/b" "aaa" "bbb" "ccc" "ddd"; do
+		line="$(grep -n "^$label\$" <<<"$out" | head -1 | cut -d: -f1)"
+		positions="$positions ${line:-0}"
+	done
+	ordered=1
+	prev=0
+	for line in $positions; do
+		[[ "$line" -gt "$prev" ]] || ordered=0
+		prev="$line"
+	done
+	if [[ "$ordered" == 1 ]]; then
+		echo "ok: multi-package output order $mode"
+	else
+		echo "FAIL: multi-package output order $mode (label lines:$positions)" >&2
+		echo "$out" >&2
+		fail=1
+	fi
+done
+
 if [[ "$fail" != 0 ]]; then
 	echo "test-check: FAILED" >&2
 	exit 1

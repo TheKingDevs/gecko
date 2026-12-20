@@ -109,6 +109,27 @@ run_build "GKVCS=git:all" ok GKVCS=git:all
 # --- flags / experiment / debug reach the driver ---
 run_build "GKFLAGS=-trimpath" ok GKFLAGS=-trimpath
 run_build "GKFLAGS invalid fails" fail GKFLAGS=-no-such-flag-xyz
+# compound values: quotes group a value with spaces into one entry,
+# in either quote form, alone or beside other entries
+run_build "GKFLAGS compound double quotes" ok 'GKFLAGS=-ldflags="-s -w"'
+run_build "GKFLAGS compound single quotes" ok "GKFLAGS=-ldflags='-s -w'"
+run_build "GKFLAGS compound gcflags" ok 'GKFLAGS=-gcflags="-N -l"'
+run_build "GKFLAGS compound beside other flags" ok "GKFLAGS=-trimpath -ldflags='-s -w'"
+# diagnostics name GKFLAGS, never the backing variable or driver usage
+gkflags_diag() { # gkflags_diag <name> <GKFLAGS value> <substring>
+	local out
+	out="$(cd "$proj" && timeout 180 env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKFLAGS="$2" "$gecko" build -o app 2>&1)"
+	if [[ "$out" == *"$3"* && "$out" != *"GOFLAGS"* && "$out" != *"usage: go"* ]]; then
+		ok "$1"
+	else
+		bad "$1"
+		printf '%s\n' "$out" >&2
+	fi
+}
+gkflags_diag "GKFLAGS unknown flag diagnostic" "-no-such-flag-xyz" "parsing GKFLAGS: unknown flag -no-such-flag-xyz"
+gkflags_diag "GKFLAGS non-flag diagnostic" "notflag" "parsing GKFLAGS:"
+gkflags_diag "GKFLAGS unterminated quote diagnostic" '-ldflags="-s' "parsing GKFLAGS: unterminated double quote"
+gkflags_diag "GKFLAGS invalid value diagnostic" "-ldflags=broken" "parsing GKFLAGS: invalid value"
 run_build "GKEXPERIMENT invalid fails" fail GKEXPERIMENT=no-such-experiment-xyz
 run_build "GKDEBUG=http2client=0" ok GKDEBUG=http2client=0
 

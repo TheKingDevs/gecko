@@ -57,7 +57,15 @@ functions; inside them, `describe`, `it`, `expect`, `beforeEach` and
 `afterEach` from the new `gecko/test` package group cases and assert,
 with `toBe`, `toContain`, `toBeNull`, `toThrow` and `.not` matchers.
 `gecko test [paths...]` limits discovery, `-name` filters cases by
-substring and `-timeout` bounds each test function.
+substring and `-timeout` bounds each test function. Test binaries
+compile in parallel (bounded by `GKMAXPROCS`, else the machine width)
+and then run sequentially in package order, so output and exit codes
+are unchanged while multi-package suites build faster. A package that
+fails to compile is reported in its position and the rest still run.
+
+`GKFLAGS` accepts quoted compound values: `-ldflags="-s -w"` and
+`-ldflags='-s -w'` each stay one entry, and a malformed value fails
+with a diagnostic naming `GKFLAGS`.
 
 `gecko run -fast` and `gecko test -fast` select the dev-only fast tier:
 every package compiles without optimization or inlining, measured at

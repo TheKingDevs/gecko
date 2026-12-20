@@ -4,9 +4,10 @@
 
 /**
  * The `gecko test` command: discovers `*.test.gk` files, stages the
- * project exactly like a build, then compiles and runs one test binary
- * per package with the bundled toolchain. No Go installation is
- * involved at any point.
+ * project exactly like a build, compiles one test binary per package
+ * in parallel with the bundled toolchain, then runs the binaries
+ * sequentially in package order. No Go installation is involved at
+ * any point.
  */
 package build
 
@@ -104,13 +105,47 @@ func (s: *Service) Test(args: []string): error {
 		runEnv = toolchain.SetEnvValue(runEnv, "GECKO_TEST_COLOR", "always")
 	}
 	var start: time.Time = time.Now()
+	/**
+	 * Packages are prepared in sorted order, their test binaries are
+	 * compiled in parallel by one driver invocation, and the
+	 * binaries then run sequentially in the same sorted order.
+	 * Compilation is the slow, independent part; execution stays
+	 * sequential so output, isolation between packages and exit
+	 * codes are exactly what a package-by-package run produced. A
+	 * package that fails to compile is reported in its sorted
+	 * position and the packages that did compile still run, as they
+	 * did when compilation and execution interleaved.
+	 */
+	var prepared: []*PreparedTestPackage
+	var index: int
+	var dir: string
+	for (index, dir of packages) {
+		var pkg: *PreparedTestPackage
+		pkg, err = s.prepareTestPackage(staged, dir, byDir[dir], index)
+		if (err != null) {
+			/**
+			 * A hard staging error stops preparation, but is only
+			 * reported after the packages before it have run, in
+			 * the position it would have failed in sequentially.
+			 */
+			prepared = append(prepared, &PreparedTestPackage{hardErr: err})
+			break
+		}
+		prepared = append(prepared, pkg)
+	}
+	if (err = compileTestPackages(staged, prepared, *fastFlag); err != null) {
+		return err
+	}
 	var totalPassed: int = 0
 	var totalFailed: int = 0
 	var totalFiltered: int = 0
-	var dir: string
-	for (dir of packages) {
+	var pkg: *PreparedTestPackage
+	for (pkg of prepared) {
+		if (pkg.hardErr != null) {
+			return pkg.hardErr
+		}
 		var outcome: TestOutcome
-		outcome, err = s.runTestPackage(staged, dir, byDir[dir], runEnv, *nameFlag, timeout, *fastFlag)
+		outcome, err = runPreparedTestPackage(staged, pkg, runEnv, *nameFlag, timeout)
 		if (err != null) {
 			return err
 		}
@@ -138,21 +173,181 @@ interface TestOutcome {
 }
 
 /**
- * runTestPackage compiles and runs the tests of one package directory:
- * the package sources and test files are copied into the staged module
- * under _geckotest (a `package main` copy is renamed, since a main
- * package cannot be imported), a generated file exports the discovered
- * `Test<Name>` functions, and a generated runner drives them through
- * "gecko/test". The binary runs with the package directory as its
- * working directory, so testdata paths resolve as written.
+ * PreparedTestPackage is one package ready for the compile phase:
+ * either an early outcome already rendered as output (bad test
+ * shape, duplicate, no test functions), a hard error to report in
+ * position, or a generated runner to build. Compile results land
+ * here and are only printed by the sequential run phase, in
+ * package order.
  */
-func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits: []SourceUnit, runEnv: []string, nameFilter: string, timeout: time.Duration, fast: bool): (_gkret0: TestOutcome, _gkret1: error) {
+interface PreparedTestPackage {
+	dir: string
+	label: string
+	binary: string
+	runnerRel: string
+	copyImportPath: string
+	runnerImportPath: string
+	earlyOutput: string
+	earlyOutcome: TestOutcome
+	hasEarly: bool
+	hardErr: error
+	compileOutput: string
+	compileFailed: bool
+}
+
+/**
+ * compileTestPackages builds every prepared test binary in one
+ * driver invocation, which compiles and links the packages in
+ * parallel under its own bound (GKMAXPROCS, else the machine
+ * width) and compiles shared dependencies once. One invocation per
+ * package measured slower both ways: cold, concurrent drivers
+ * stampede the build cache compiling the same standard packages;
+ * warm, they contend on linking while each reloads the package
+ * graph. A package whose binary was not produced failed to
+ * compile; its diagnostics are attributed from the driver output
+ * sections and reported later, in package order. A GKFLAGS failure
+ * is a configuration error, not a package failure, so it returns
+ * at once as the single diagnostic it is.
+ */
+func compileTestPackages(staged: *StagedProject, prepared: []*PreparedTestPackage, fast: bool): error {
+	var compilable: []*PreparedTestPackage
+	var pkg: *PreparedTestPackage
+	for (pkg of prepared) {
+		if (!pkg.hasEarly && pkg.hardErr == null) {
+			compilable = append(compilable, pkg)
+		}
+	}
+	if (len(compilable) == 0) {
+		return null
+	}
+	var binDir: string = filepath.Join(staged.work, "_geckotest-bin")
+	var err: error
+	if (err = os.MkdirAll(binDir, 0o755); err != null) {
+		return err
+	}
+	var buildArgs: []string = []string{"build"}
+	if (fast) {
+		buildArgs = append(buildArgs, fastDriverArgs()...)
+	}
+	buildArgs = append(buildArgs, "-o", binDir+string(filepath.Separator))
+	for (pkg of compilable) {
+		buildArgs = append(buildArgs, "./"+pkg.runnerRel)
+	}
+	var output: string
+	var code: int
+	output, code, err = toolchain.RunCapture(staged.tc.Driver, staged.buildEnv, staged.work, buildArgs...)
+	if (err != null) {
+		return err
+	}
+	if (code == 0) {
+		return null
+	}
+	var diag: string = gkflagsDiagnostic(output)
+	if (diag != "") {
+		return error(diag)
+	}
+	attributeCompileOutput(output, compilable)
+	for (pkg of compilable) {
+		var statErr: error
+		_, statErr = os.Stat(pkg.binary)
+		if (statErr != null) {
+			var exeErr: error
+			_, exeErr = os.Stat(pkg.binary + ".exe")
+			if (exeErr == null) {
+				pkg.binary = pkg.binary + ".exe"
+				continue
+			}
+			pkg.compileFailed = true
+		}
+	}
+	/**
+	 * Diagnostics that belong to no prepared package (a shared
+	 * dependency, the linker) are shown under every package that
+	 * produced no binary and has no diagnostics of its own, the
+	 * repetition a package-by-package run produced.
+	 */
+	var unattributed: string = unattributedCompileOutput(output, compilable)
+	if (unattributed != "") {
+		for (pkg of compilable) {
+			if (pkg.compileFailed && pkg.compileOutput == "") {
+				pkg.compileOutput = unattributed
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * attributeCompileOutput assigns each driver diagnostic section to
+ * the prepared package it names: the copied package or its runner.
+ * Sections naming anything else are left for
+ * unattributedCompileOutput.
+ */
+func attributeCompileOutput(output: string, compilable: []*PreparedTestPackage) {
+	var byImportPath: map[string]*PreparedTestPackage = map[string]*PreparedTestPackage{}
+	var pkg: *PreparedTestPackage
+	for (pkg of compilable) {
+		byImportPath[pkg.copyImportPath] = pkg
+		byImportPath[pkg.runnerImportPath] = pkg
+	}
+	var current: *PreparedTestPackage = null
+	var line: string
+	for (line of strings.Split(output, "\n")) {
+		if (strings.HasPrefix(line, "# ")) {
+			var path: string = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+			path = strings.Trim(path, "[]")
+			current = byImportPath[path]
+			continue
+		}
+		if (current != null && strings.TrimSpace(line) != "") {
+			current.compileOutput = current.compileOutput + line + "\n"
+		}
+	}
+}
+
+// unattributedCompileOutput returns the diagnostic sections that
+// name no prepared package, headers dropped.
+func unattributedCompileOutput(output: string, compilable: []*PreparedTestPackage): string {
+	var known: map[string]bool = map[string]bool{}
+	var pkg: *PreparedTestPackage
+	for (pkg of compilable) {
+		known[pkg.copyImportPath] = true
+		known[pkg.runnerImportPath] = true
+	}
+	var out: string
+	var keep: bool = true
+	var line: string
+	for (line of strings.Split(output, "\n")) {
+		if (strings.HasPrefix(line, "# ")) {
+			var path: string = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+			path = strings.Trim(path, "[]")
+			keep = !known[path]
+			continue
+		}
+		if (keep && strings.TrimSpace(line) != "") {
+			out = out + line + "\n"
+		}
+	}
+	return out
+}
+
+/**
+ * prepareTestPackage stages one package directory for testing: the
+ * package sources and test files are copied into the staged module
+ * under _geckotest (a `package main` copy is renamed, since a main
+ * package cannot be imported), a generated file exports the
+ * discovered `Test<Name>` functions, and a generated runner drives
+ * them through "gecko/test". A package whose tests cannot run at
+ * all comes back as an early outcome with its output rendered, to
+ * be printed in package order by the run phase.
+ */
+func (s: *Service) prepareTestPackage(staged: *StagedProject, dir: string, testUnits: []SourceUnit, index: int): (_gkret0: *PreparedTestPackage, _gkret1: error) {
 	var load: *ProjectLoad = staged.load
 	var rel: string
 	var err: error
 	rel, err = filepath.Rel(load.sourceBase, dir)
 	if (err != null || project.PathEscapes(rel)) {
-		return TestOutcome{}, error(`test package ${quote(dir)} is outside the project`)
+		return null, error(`test package ${quote(dir)} is outside the project`)
 	}
 	var label: string = filepath.ToSlash(rel)
 	var pkgName: string = ""
@@ -162,7 +357,7 @@ func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits
 		if (pkgName == "") {
 			pkgName = name
 		} else if (name != pkgName) {
-			return TestOutcome{}, error(`${unit.path}: package ${name} does not match package ${pkgName} of the other test files in ${label}`)
+			return null, error(`${unit.path}: package ${name} does not match package ${pkgName} of the other test files in ${label}`)
 		}
 	}
 	var pkgUnits: []SourceUnit
@@ -170,7 +365,7 @@ func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits
 		if (filepath.Dir(unit.path) == dir) {
 			var name: string = frontend.PackageName(unit.file)
 			if (name != pkgName) {
-				return TestOutcome{}, error(`${testUnits[0].path}: package ${pkgName} does not match package ${name} in ${label}; Gecko tests live in the package they test, so declare package ${name}`)
+				return null, error(`${testUnits[0].path}: package ${pkgName} does not match package ${name} in ${label}; Gecko tests live in the package they test, so declare package ${name}`)
 			}
 			pkgUnits = append(pkgUnits, unit)
 		}
@@ -184,30 +379,37 @@ func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits
 				continue
 			}
 			if (decl.Receiver || decl.Params > 0 || decl.Results) {
-				println(label)
-				println(`  ✗ ${decl.Name} (${unit.path}:${decl.Line})`)
-				println(`    a test function takes no parameters and returns nothing: use func ${decl.Name}() { ... }`)
-				return TestOutcome{failed: 1}, null
+				return &PreparedTestPackage{
+					dir: dir, label: label, hasEarly: true,
+					earlyOutcome: TestOutcome{failed: 1},
+					earlyOutput: label + "\n" +
+						`  ✗ ${decl.Name} (${unit.path}:${decl.Line})` + "\n" +
+						`    a test function takes no parameters and returns nothing: use func ${decl.Name}() { ... }` + "\n",
+				}, null
 			}
 			if (seen[decl.Name] != "") {
-				println(label)
-				println(`  ✗ ${decl.Name} (${unit.path}:${decl.Line})`)
-				println(`    duplicate test function, already declared in ${seen[decl.Name]}`)
-				return TestOutcome{failed: 1}, null
+				return &PreparedTestPackage{
+					dir: dir, label: label, hasEarly: true,
+					earlyOutcome: TestOutcome{failed: 1},
+					earlyOutput: label + "\n" +
+						`  ✗ ${decl.Name} (${unit.path}:${decl.Line})` + "\n" +
+						`    duplicate test function, already declared in ${seen[decl.Name]}` + "\n",
+				}, null
 			}
 			seen[decl.Name] = unit.path
 			testNames = append(testNames, decl.Name)
 		}
 	}
 	if (len(testNames) == 0) {
-		println(label)
-		println(`  ✗ no Test<Name> functions in ${label}`)
+		var hint: string = `    declare func TestSomething() { ... } in a *.test.gk file`
 		if (hasTopLevelTestCall(testUnits)) {
-			println(`    describe/it/expect belong inside a test function: wrap them in func TestSomething() { ... }`)
-		} else {
-			println(`    declare func TestSomething() { ... } in a *.test.gk file`)
+			hint = `    describe/it/expect belong inside a test function: wrap them in func TestSomething() { ... }`
 		}
-		return TestOutcome{failed: 1}, null
+		return &PreparedTestPackage{
+			dir: dir, label: label, hasEarly: true,
+			earlyOutcome: TestOutcome{failed: 1},
+			earlyOutput:  label + "\n" + `  ✗ no Test<Name> functions in ${label}` + "\n" + hint + "\n",
+		}, null
 	}
 	var copyRel: string = label
 	if (copyRel == ".") {
@@ -226,15 +428,15 @@ func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits
 		}
 		var destination: string = filepath.Join(copyDir, filepath.Base(unit.path))
 		if (err = os.MkdirAll(filepath.Dir(destination), 0o755); err != null) {
-			return TestOutcome{}, err
+			return null, err
 		}
 		if (err = os.WriteFile(destination, append(lineDirective(unit.path), data...), 0o644); err != null) {
-			return TestOutcome{}, err
+			return null, err
 		}
 		var pattern: string
 		for (pattern of sourcefs.EmbedPatterns(unit.data)) {
 			if (err = sourcefs.CopyEmbedAssets(filepath.Join(staged.work, "_geckotest"), load.sourceBase, unit.path, pattern); err != null) {
-				return TestOutcome{}, err
+				return null, err
 			}
 		}
 	}
@@ -252,7 +454,7 @@ func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits
 export { ${strings.Join(toExport, ", ")} }
 `
 		if (err = os.WriteFile(filepath.Join(copyDir, "gecko_test_exports.gk"), []byte(exports), 0o644); err != null) {
-			return TestOutcome{}, err
+			return null, err
 		}
 	}
 	var importPath: string = staged.modulePath + "/_geckotest"
@@ -274,44 +476,54 @@ ${strings.Join(cases, "\n")}
 	})
 }
 `
-	var runnerDir: string = filepath.Join(copyDir, "gecko-test-runner")
+	/**
+	 * The runner directory carries the package index: one driver
+	 * invocation builds every runner into one output directory, so
+	 * runner names must be unique even when package labels sanitize
+	 * to the same name (a/b and a-b, the root package and a root
+	 * directory). The binary takes the runner directory name.
+	 */
+	var runnerName: string = "gecko-test-runner-" + strconv.Itoa(index)
+	var runnerDir: string = filepath.Join(copyDir, runnerName)
 	if (err = os.MkdirAll(runnerDir, 0o755); err != null) {
-		return TestOutcome{}, err
+		return null, err
 	}
 	if (err = os.WriteFile(filepath.Join(runnerDir, "main.gk"), []byte(runner), 0o644); err != null) {
-		return TestOutcome{}, err
-	}
-	var binDir: string = filepath.Join(staged.work, "_geckotest-bin")
-	if (err = os.MkdirAll(binDir, 0o755); err != null) {
-		return TestOutcome{}, err
-	}
-	var binary: string = filepath.Join(binDir, project.Sanitize(label))
-	if (label == ".") {
-		binary = filepath.Join(binDir, "root")
+		return null, err
 	}
 	var runnerRel: string = "_geckotest"
 	if (copyRel != "") {
 		runnerRel = runnerRel + "/" + copyRel
 	}
-	runnerRel = runnerRel + "/gecko-test-runner"
-	var output: string
-	var code: int
-	var buildArgs: []string = []string{"build"}
-	if (fast) {
-		buildArgs = append(buildArgs, fastDriverArgs()...)
+	runnerRel = runnerRel + "/" + runnerName
+	return &PreparedTestPackage{
+		dir:              dir,
+		label:            label,
+		binary:           filepath.Join(staged.work, "_geckotest-bin", runnerName),
+		runnerRel:        runnerRel,
+		copyImportPath:   importPath,
+		runnerImportPath: importPath + "/" + runnerName,
+	}, null
+}
+
+/**
+ * runPreparedTestPackage reports one prepared package in package
+ * order: its early outcome, its compile failure, or its test binary
+ * run with the package directory as working directory, so testdata
+ * paths resolve as written.
+ */
+func runPreparedTestPackage(staged: *StagedProject, pkg: *PreparedTestPackage, runEnv: []string, nameFilter: string, timeout: time.Duration): (_gkret0: TestOutcome, _gkret1: error) {
+	if (pkg.hasEarly) {
+		print(pkg.earlyOutput)
+		return pkg.earlyOutcome, null
 	}
-	buildArgs = append(buildArgs, "-o", binary, "./"+runnerRel)
-	output, code, err = toolchain.RunCapture(staged.tc.Driver, staged.buildEnv, staged.work, buildArgs...)
-	if (err != null) {
-		return TestOutcome{}, err
-	}
-	if (code != 0) {
-		println(label)
-		print(frontend.TranslateDiagnostics(output, staged.diag))
-		if (!strings.HasSuffix(output, "\n")) {
+	if (pkg.compileFailed) {
+		println(pkg.label)
+		print(translateDriverOutput(pkg.compileOutput, staged.diag))
+		if (!strings.HasSuffix(pkg.compileOutput, "\n")) {
 			println()
 		}
-		println(`  ✗ ${label}: test package does not compile`)
+		println(`  ✗ ${pkg.label}: test package does not compile`)
 		return TestOutcome{failed: 1}, null
 	}
 	var runArgs: []string
@@ -319,7 +531,10 @@ ${strings.Join(cases, "\n")}
 		runArgs = append(runArgs, "-name", nameFilter)
 	}
 	runArgs = append(runArgs, "-timeout", timeout.String())
-	output, code, err = toolchain.RunCapture(binary, runEnv, dir, runArgs...)
+	var output: string
+	var code: int
+	var err: error
+	output, code, err = toolchain.RunCapture(pkg.binary, runEnv, pkg.dir, runArgs...)
 	if (err != null) {
 		return TestOutcome{}, err
 	}
@@ -327,20 +542,20 @@ ${strings.Join(cases, "\n")}
 	var summaryFound: bool
 	output, outcome, summaryFound = parseTestSummary(output)
 	if (strings.TrimSpace(output) != "") {
-		println(label)
+		println(pkg.label)
 		print(output)
 		if (!strings.HasSuffix(output, "\n")) {
 			println()
 		}
 	}
 	if (!summaryFound) {
-		println(label)
-		println(`  ✗ ${label}: test binary exited with code ${code} before reporting`)
+		println(pkg.label)
+		println(`  ✗ ${pkg.label}: test binary exited with code ${code} before reporting`)
 		outcome.failed = outcome.failed + 1
 		return outcome, null
 	}
 	if (code != 0 && code != 1 && code != 3 && outcome.failed == 0) {
-		println(`  ✗ ${label}: test binary exited with code ${code}`)
+		println(`  ✗ ${pkg.label}: test binary exited with code ${code}`)
 		outcome.failed = outcome.failed + 1
 	}
 	return outcome, null

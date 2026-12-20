@@ -117,11 +117,15 @@ on `gecko run` and `gecko test`: `gecko build` rejects `-fast` and
 always produces the optimized binary, so the fast tier can never be
 shipped by accident.
 
-Cases run sequentially, package by package, in declaration order, each
-package in its own native binary with the package directory as working
-directory (so `testdata/…` paths resolve as written). Sequential is a
-choice, not a missing feature: the binary is native and fast, and a run
-that always executes in the same order cannot flake on shared state.
+The test binaries compile in parallel (bounded by `GKMAXPROCS`, else
+the machine width), then cases run sequentially, package by package,
+in declaration order, each package in its own native binary with the
+package directory as working directory (so `testdata/…` paths resolve
+as written). Sequential execution is a choice, not a missing feature:
+the binary is native and fast, and a run that always executes and
+reports in the same order cannot flake on shared state. A package
+that fails to compile is reported in its position in that order and
+the packages that did compile still run.
 Concurrency inside a case is ordinary Gecko — start goroutines, wait on
 channels, then assert on the test goroutine.
 

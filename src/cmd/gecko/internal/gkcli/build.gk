@@ -569,11 +569,55 @@ func stagedPackageNames(units: []SourceUnit): string {
 }
 
 /**
+ * gkflagsDiagnostic renders a driver GKFLAGS failure as one Gecko
+ * line. The user set GKFLAGS; the backing variable name, the driver
+ * prefix and the usage dump that follows a bad value are internal
+ * and never reach them. Empty when output is not a GKFLAGS failure,
+ * which is decided before any compilation, so the diagnostic is
+ * always the whole output.
+ */
+func gkflagsDiagnostic(output: string): string {
+	var line: string
+	for (line of strings.Split(output, "\n")) {
+		line = strings.TrimSpace(line)
+		var marker: string
+		for (marker of []string{"parsing $GOFLAGS: ", "parsing %GOFLAGS%: "}) {
+			var at: int = strings.Index(line, marker)
+			if (at < 0) {
+				continue
+			}
+			var rest: string = line[at+len(marker):]
+			if (strings.HasPrefix(rest, "non-flag ")) {
+				var entry: string = strings.TrimPrefix(rest, "non-flag ")
+				return `parsing GKFLAGS: ${entry} is not a flag: each GKFLAGS entry must be a standalone flag, as in -trimpath or -ldflags="-s -w"`
+			}
+			return "parsing GKFLAGS: " + rest
+		}
+		if (strings.Contains(line, "(from $GOFLAGS)") || strings.Contains(line, "(from %GOFLAGS%)")) {
+			var message: string = strings.TrimPrefix(line, "go: ")
+			message = strings.ReplaceAll(message, " (from $GOFLAGS)", "")
+			message = strings.ReplaceAll(message, " (from %GOFLAGS%)", "")
+			if (strings.HasPrefix(message, "flag needs an argument: ")) {
+				var name: string = strings.TrimPrefix(message, "flag needs an argument: ")
+				return `parsing GKFLAGS: flag ${name} needs a value: use ${name}=value`
+			}
+			return "parsing GKFLAGS: " + message
+		}
+	}
+	return ""
+}
+
+/**
  * translateDriverOutput renders driver diagnostics in Gecko terms:
- * GKOS/GKARCH instead of the backing GOOS/GOARCH spelling, no raw
- * driver prefix, and no runtime symbol for a missing func main.
+ * GKOS/GKARCH instead of the backing GOOS/GOARCH spelling, GKFLAGS
+ * instead of its backing name, no raw driver prefix, and no runtime
+ * symbol for a missing func main.
  */
 func translateDriverOutput(output: string, ctx: frontend.DiagContext): string {
+	var gkflags: string = gkflagsDiagnostic(output)
+	if (gkflags != "") {
+		return gkflags
+	}
 	if (strings.Contains(output, "usage: cgo --")) {
 		/**
 		 * The cgo tool rejected its invocation (usually a bad #cgo
