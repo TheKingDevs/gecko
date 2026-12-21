@@ -13,7 +13,7 @@ repeated below the frame. Frontend errors add a numbered source frame with
 carets under the offending span:
 
 ```text
-gecko: TypeError: Expected a value string in x
+gecko: error[GK1024]: incompatible types in x
   --> main.gk:4:18
      |
   02 |
@@ -23,6 +23,9 @@ gecko: TypeError: Expected a value string in x
   05 |     println(x)
   06 | }
      |
+expected: string
+received: int
+help: convert the value to a string, for example with a template string, or change the declared type
 ```
 
 When output is a TTY or color is forced, the CLI prefix and line marker are
@@ -75,7 +78,7 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `super is only valid in a constructor` | `super(...)` in a regular method | Move it to the constructor |
 | `export list cannot be empty` | `export { }` | Name at least one declaration, or remove `export` |
 | `cannot export interface field "name" directly: use 'export { User }'` | `export name` where `name` is a field of `interface User` | Export the whole interface: `export { User }` |
-| `TypeError: Expected a value string in x` | A focused common-mode `var`/`const` initializer disagrees with its explicit primitive type | Change the value or annotation; the source frame underlines the value |
+| `error[GK1024]: incompatible types in x` | A focused common-mode `var`/`const` initializer disagrees with its explicit primitive type | Follow the `expected`/`received`/`help` lines; the source frame underlines the value |
 | `GkDoc @param "wrong" does not match a parameter in Auth` | A GkDoc `@param` names no parameter of the following declaration | Use a real parameter name |
 | `GkDoc @param type "Bogus" is not a valid Gecko type` | A GkDoc type is unknown or malformed | Use a Gecko/Go type or a declared, qualified type |
 | `GkDoc @param "name" type does not match Auth: expected string, got float64` | A GkDoc type disagrees with an explicit annotation | Make the tag and signature agree |
@@ -197,7 +200,7 @@ gecko: error: typed mode requires explicit types: use 'name: Type'
   --> main.gk:3:11
 gecko: error: typed mode requires explicit types: use '): Type'
   --> main.gk:3:1
-gecko: TypeError: Expected a value string in x
+gecko: error[GK1024]: incompatible types in x
   --> main.gk:4:18
 gecko: error: GkDoc @param "wrong" does not match a parameter in Auth
   --> main.gk:4:22

@@ -311,7 +311,7 @@ with carets, and every `examples/invalid/*.gk` case gets the same frame,
 including the new switch-scope fixtures:
 
 ```text
-gecko: TypeError: Expected a value string in x
+gecko: error[GK1024]: incompatible types in x
   --> main.gk:4:18
      |
   02 |
@@ -321,6 +321,9 @@ gecko: TypeError: Expected a value string in x
   05 |     println(x)
   06 | }
      |
+expected: string
+received: int
+help: convert the value to a string, for example with a template string, or change the declared type
 ```
 
 Colored frames use a semantic palette: bright-red prefix and line marker,

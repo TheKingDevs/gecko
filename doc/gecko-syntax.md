@@ -664,7 +664,7 @@ in the pointer, followed by a numbered source frame with carets under the
 offending span. The path is shortened relative to the current directory:
 
 ```text
-gecko: TypeError: Expected a value string in x
+gecko: error[GK1024]: incompatible types in x
   --> main.gk:4:18
      |
   02 |
@@ -674,6 +674,9 @@ gecko: TypeError: Expected a value string in x
   05 |     println(x)
   06 | }
      |
+expected: string
+received: int
+help: convert the value to a string, for example with a template string, or change the declared type
 ```
 
 Compiler errors get the same frame and speak in the names as written:
