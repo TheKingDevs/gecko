@@ -10,6 +10,7 @@ package jsontext
 import bytes from "bytes"
 import errors from "errors"
 import io from "io"
+import utf8 from "unicode/utf8"
 import jsonflags from "encoding/json/internal/jsonflags"
 import jsonopts from "encoding/json/internal/jsonopts"
 import jsonwire from "encoding/json/internal/jsonwire"
@@ -574,6 +575,31 @@ func (d: *DecoderState) checkDelim(delim: byte, next: Kind): error {
 	pos += jsonwire.ConsumeWhitespace(d.DecodeBuffer.buf[pos:])
 	var err = jsonwire.NewInvalidCharacterError(d.DecodeBuffer.buf[pos:], where)
 	return wrapSyntacticError(d, err, pos, 0)
+}
+
+/**
+ * fetchTruncatedCharacter fetches the remainder of an invalid character
+ * that is truncated by the end of the buffer so that the reported error
+ * does not depend on how the input happens to be buffered.
+ */
+
+func (d: *DecoderState) fetchTruncatedCharacter(err: error): error {
+	var werr, ok = err.(*jsonwire.InvalidTextError)
+	if (ok && werr.Truncated) {
+		var pos = len(d.DecodeBuffer.buf) - 1 // a truncated character is always at the end
+		for (pos > 0 && !utf8.RuneStart(d.DecodeBuffer.buf[pos])) {
+			pos--
+		}
+		for (!utf8.FullRune(d.DecodeBuffer.buf[pos:])) {
+			var absPos = d.DecodeBuffer.baseOffset + int64(pos)
+			if (d.fetch() != null) { // will mutate d.DecodeBuffer.buf and invalidate pos
+				return err
+			}
+			pos = int(absPos - d.DecodeBuffer.baseOffset)
+		}
+		return jsonwire.NewInvalidCharacterError(d.DecodeBuffer.buf[pos:], werr.Where)
+	}
+	return err
 }
 
 // SkipValue is semantically equivalent to calling [Decoder.ReadValue] and discarding

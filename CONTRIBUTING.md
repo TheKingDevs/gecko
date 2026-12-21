@@ -49,8 +49,9 @@ only a request spelling: the concrete resolved version is written into
 `gecko-lock.json` after the first one of those commands.
 
 From a clean checkout, build once with `make bootstrap`, put
-`.bootstrap/go-tip/bin` on `PATH`, then `make dist` (a stable Go alone
-cannot build the distribution; the preflight explains). With a
+`.bootstrap/go-tip/bin` on `PATH`, then `make dist` (the bootstrap
+needs a stable Go 1.26.0 or newer, and a stable Go alone cannot build
+the distribution; the preflights explain). With a
 previous Gecko distribution, `GKBOOTSTRAP=/path/to/distribution make
 build` skips the bootstrap entirely.
 

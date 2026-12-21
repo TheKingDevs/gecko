@@ -126,7 +126,7 @@ check_invalid_direct "$invalid_dir/default-colon-select.gk" \
 # The language contract: bool is the only boolean type name, an
 # override is verified against the parent (and a near-miss method
 # name is not a silent new method), export has no rename form,
-# shorthand entries need ':', a void call is not a value and map
+# shorthand entries are keyed (never positional), a void call is not a value and map
 # stays a keyword in member position.
 check_invalid_direct "$invalid_dir/boolean-type.gk" \
 	'boolean is not a type in Gecko: use bool'
@@ -137,7 +137,9 @@ check_invalid_direct "$invalid_dir/override-near-miss.gk" \
 check_invalid_direct "$invalid_dir/export-as.gk" \
 	'export rename is not supported'
 check_invalid_direct "$invalid_dir/shorthand-entry.gk" \
-	"expected : after shortcut literal key"
+	"shorthand literal entries are keyed: use 'name: name'"
+check_invalid_direct "$invalid_dir/shorthand-positional.gk" \
+	"shorthand literal entries are keyed: use 'name: value', positional values are not a shorthand literal"
 check_invalid_direct "$invalid_dir/void-value.gk" \
 	'used as value'
 check_invalid_direct "$invalid_dir/keyword-member.gk" \

@@ -62,7 +62,7 @@ native executable
 ## Bootstrap and packaging (`make dist`)
 
 Go is used only here, on the release builder's machine, against a pinned
-reference tree (Go 1.28 tip in freeze; the exact pin lives in
+reference tree (the Go 1.28 release candidate; the exact pin lives in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`). There is no patch script:
 the stage0 frontend, loader and driver are a real source tree in
 `src/gecko/compiler/overlay/`, mirroring GOROOT paths, copied over the
@@ -102,7 +102,8 @@ self-contained, relocatable, no Go required for users
 ```
 
 A clean checkout starts with `make bootstrap` (pinned tree from a stable
-Go + git + network) or, with a previous distribution,
+Go 1.26.0 or newer + git + network; an older bootstrap is refused
+before anything is fetched) or, with a previous distribution,
 `GKBOOTSTRAP=/path/to/distribution make build`. The build preflight
 refuses a non-pinned Go before touching any file and teaches both exits;
 the distribution is staged and swapped in only on success.
