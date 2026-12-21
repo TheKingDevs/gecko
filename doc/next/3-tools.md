@@ -147,3 +147,9 @@ when the Go on PATH is not the pinned reference tree, `make build` /
 distribution is also built in a staging directory and swapped into
 `dist/gecko` only on success, so a failed build no longer destroys a
 working distribution or leaves a partial tree with an empty `bin/`.
+
+Large projects no longer fail before compiling with "argument list
+too long": the driver's build metadata (package graph, exported
+fields, package globals and import aliases) now travels in a file in
+the staged tree instead of environment variables, whose single-string
+size cap a project with enough packages crossed.
