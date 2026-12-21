@@ -21,7 +21,7 @@ if [[ -f "$target/VERSION" ]]; then
 	actual="$(head -n 1 "$target/VERSION" | tr -d '[:space:]')"
 else
 	# Devel trees (pre-release reference) have no VERSION file; the built
-	# bootstrap binary reports e.g. go1.28-devel_<commit>.
+	# bootstrap binary reports e.g. go1.28rc1.
 	actual="$("$target/bin/go" version | awk '{print $3}')"
 fi
 if [[ "$actual" != "$pinned" ]]; then

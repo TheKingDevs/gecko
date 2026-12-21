@@ -117,7 +117,7 @@ bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$toolchain" >/dev/null
 # `gecko env` reports the real toolchain version.
 if [[ ! -f "$toolchain/VERSION" ]]; then
 	# Must stay a parseable go version: it feeds the generated go.mod
-	# directive. The exact devel pin lives in BOOTSTRAP_GO_VERSION.
+	# directive. The exact pin lives in BOOTSTRAP_GO_VERSION.
 	sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/' "$root/src/gecko/compiler/BOOTSTRAP_GO_VERSION" > "$toolchain/VERSION"
 fi
 

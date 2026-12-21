@@ -62,7 +62,7 @@ native executable
 ## Bootstrap and packaging (`make dist`)
 
 Go is used only here, on the release builder's machine, against a pinned
-reference tree (Go 1.28 tip in freeze; the exact pin lives in
+reference tree (the Go 1.28 release candidate; the exact pin lives in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`). There is no patch script:
 the stage0 frontend, loader and driver are a real source tree in
 `src/gecko/compiler/overlay/`, mirroring GOROOT paths, copied over the

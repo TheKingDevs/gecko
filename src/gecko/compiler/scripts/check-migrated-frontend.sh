@@ -82,7 +82,13 @@ done
 # migrated compile can also serve
 # as the distribution's compile tool for the program proof below;
 # nothing outside the disposable copy changes.
-goversion="$(go version | awk '{print $3, $4, $5, $6, $7, $8, $9}')"
+# A release tree carries its version in VERSION (go1.28rc1); a devel
+# tree has none and reports the full devel string in `go version`.
+if [[ -f "$stock/VERSION" ]]; then
+	goversion="$(head -n 1 "$stock/VERSION" | tr -d '[:space:]')"
+else
+	goversion="$(go version | awk '{print $3, $4, $5, $6, $7, $8, $9}')"
+fi
 sed -i "s|const geckoVersion = \"gecko1.0.0\"|const geckoVersion = \"$goversion\"|" \
 	"$goroot/src/runtime/extern.gk"
 grep -Fq "const geckoVersion = \"$goversion\"" "$goroot/src/runtime/extern.gk" || {
