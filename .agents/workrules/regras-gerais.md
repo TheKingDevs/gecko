@@ -7,14 +7,18 @@
   (`make dist` → `dist/gecko`); usuário final não precisa de Go instalado.
   Go só é permitido no bootstrap/packaging interno e como fonte de módulos
   (dependências `.go` compiladas ao lado das fontes `.gk`).
-  - Todo código customizado do projeto vive em `src/`: CLI em
-    `src/cmd/gecko/`, gpm em `src/cmd/gpm/`, scripts em
-    `src/gecko/scripts/`.
-  - A maior parte de `src/` é a árvore derivada do Go (toolchain/stdlib) com
-    identificadores renomeados mecanicamente (`.gk`, `gkroot`, `cmd/gecko`,
-    `internal/gk*`); o compilador Gecko aceita essa árvore como subconjunto
-    compatível de `.gk`. Migrar arquivos para sintaxe Gecko nativa de forma
-    incremental e testada; **não "corrigir" renomes** em massa.
+  - Código customizado vive em `src/` (CLI em `src/cmd/gecko/`, gpm em
+    `src/cmd/gpm/`, scripts em `src/gecko/scripts/`), exceto
+    `tools/gecko-lsp`, `examples/`, `bench/` e `diagrams/`.
+  - A stdlib (332 pacotes + `gecko/test`) e o frontend de produção
+    (`src/cmd/compile/internal/syntax/*.gk`) já são Gecko nativo; o
+    overlay em `src/gecko/compiler/overlay/` é só bootstrap stage0.
+    O restante de `cmd/*` é derivado do Go com identificadores
+    renomeados; migrar de forma incremental e testada, **não "corrigir"
+    renomes** em massa.
+  - Copyright por origem (ver `NOTICE`): criado em Gecko leva só a linha
+    2026 do Gecko; derivado do Go mantém a linha original; exemplos não
+    levam header por arquivo. Comentários sempre em inglês.
 - Ler `AGENTS.md` da raiz e instruções locais relevantes (ex.:
   `src/simd/AGENTS.md`) antes de editar.
 - Investigar arquivos desconhecidos ou mudanças existentes antes de sobrescrever
@@ -23,7 +27,8 @@
 ## 2. Build, ambiente e ferramentas
 
 - Não existe `go.mod`/`go.work` na raiz; **não** usar `go test ./...` na raiz.
-- Build principal: `make build` (gera `bin/gecko` e `bin/gpm` compilando
+- Build principal: `make build` (gera `bin/gecko`, `bin/gpm` e
+  `bin/gecko-lsp` compilando
   `.gk` com um Gecko de bootstrap: `GKBOOTSTRAP`, senão `dist/gecko` do
   checkout, senão a distribuição é construída antes; sem Go nesse passo).
   `make dist` gera a
@@ -32,8 +37,17 @@
 - `bin/`, `dist/`, `pkg/`, `.gecko/` e `.bootstrap/` são artefatos ignorados pelo git;
   reconstruir em vez de depurar binários obsoletos.
 - Variáveis de ambiente do Gecko usam prefixo `GK*` (`GKOS`, `GKARCH`,
-  `GKPROXY`, `GKSUMDB`, `GKCACHE`, `GKFLAGS`, ...). `GECKO_HOME` aponta para
-  a distribuição. Usar `gecko env` para inspecionar a toolchain.
+  `GKPROXY`, `GKSUMDB`, `GKCACHE`, `GKFLAGS`, ...; 35 mapeadas).
+  `GKROOT`/`GECKO_HOME` só sobrescrevem a descoberta da toolchain —
+  nenhum é necessário numa instalação padrão (descoberta relativa ao
+  binário, `$PREFIX` do Termux, `~/.local`, `~/.gecko`, `/usr/local`,
+  `/opt/gecko`). Usar `gecko env` para inspecionar a toolchain.
+- Checkout limpo: `make bootstrap` (árvore pinada; preflight recusa Go
+  fora do pin antes de tocar em arquivo) ou
+  `GKBOOTSTRAP=/caminho/da/distribuicao make build`. A dist é construída
+  em staging e trocada só no sucesso.
+- `-fast` é tier dev-only de `gecko run`/`gecko test`; `gecko build`
+  rejeita e sempre produz o binário otimizado.
 - `make test` = `build` + `smoke`. `make build-cross` faz cross-compilação para
   linux/darwin/windows × amd64/arm64 via `GKOS`/`GKARCH`.
 - O `gecko` construído expõe `build`, `run`, `test`, `fmt`, `env`,
@@ -46,8 +60,10 @@
 
 - Comandos de projeto do `gpm` requerem `gecko.json`; `search`, `info`,
   `version`, `help` e comandos `--global` funcionam sem manifesto.
-- Manifesto inicial tem `name`, `version`, `description`, `main`, `type` e
-  `scripts`; `dependencies`/`devDependencies` são gerenciados pelo `gpm` (não
+- `gpm init` pergunta só nome, descrição e entry (ou `-y`/flags), cria
+  `gecko.json` + entry sem sobrescrever e deriva os scripts do entry
+  (`dev` usa `gecko run -fast`). Manifesto inicial tem `name`,
+  `version`, `description`, `main`, `type` e `scripts`; `dependencies`/`devDependencies` são gerenciados pelo `gpm` (não
   editar manualmente sem necessidade clara). `-D`/`--dev` direciona para
   devDependencies.
 - `type` aceita `"common"` (padrão quando ausente, com inferência) ou `"typed"`
@@ -55,8 +71,10 @@
 - Scripts do projeto rodam via `gpm run|start|dev|build`, **nunca** via `gecko`.
   `start`/`dev`/`build` são nomes de scripts no manifesto, não subcomandos reais.
 - `gecko build` lê `gecko.json` e aplica `gecko-lock.json` quando presente.
-- `gpm add`/`install` aceitam `module`, `module@version`, `module@latest`; a
-  primeira operação relevante cria o lockfile.
+- `gpm add`/`install` aceitam `module`, `module@version`, `module@latest`,
+  fonte local/git/tarball; `@latest` é só pedido — o manifesto grava a
+  versão concreta resolvida, nunca `latest` flutuante. A primeira
+  operação relevante cria o lockfile.
 - Pacotes resolvem via proxy/checksum DB público de módulos Go; `gpm search` usa
   a API de busca do pkg.go.dev. Não adicionar knobs de configuração para
   endpoints/cache/lockfile internos sem solicitação explícita.
@@ -69,8 +87,9 @@
 - Reutilizar scripts, helpers, funções e padrões existentes antes de criar novos.
 - Evitar suposições sobre comportamento externo não documentado; validar no
   código/ferramentas do repositório.
-- Sempre atualizar a skill go gecko-language quando mudar sintaxe, manifesto,
-  CLI, diagnósticos ou fluxos de build do Gecko.
+- Sempre atualizar a skill `gecko-language` do repo **e** promover para a
+  cópia global (`~/workspace/custom-skills/gecko_language/`) quando mudar
+  sintaxe, manifesto, CLI, diagnósticos ou fluxos de build do Gecko.
 - Para arquivos gerados (ex.: SIMD em `src/simd`), verificar
   `head -1 | grep 'Code generated'`, não editar artefatos gerados diretamente e
   regenerar a partir das entradas corretas quando aplicável.

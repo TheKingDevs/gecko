@@ -54,3 +54,13 @@
 - Se algum teste não puder ser executado, explicar o motivo, o risco residual e
   o que seria necessário para validar completamente.
 - Nunca afirmar que algo foi testado sem tê-lo executado.
+
+## Gates nomeados
+
+A tabela completa vive em `doc/gecko-toolchain.md`. No mínimo, conforme a
+área tocada: `make dist`, `make check-direct`,
+`make check-migrated-frontend`, `make migrate-check`, `make std-test`,
+`make test-check`, `make env-check`, `make security-check` e
+`examples/check.sh`. `make test` sozinho é só build + smoke. O tier
+`-fast` serve para o loop de desenvolvimento (`run`/`test`), nunca como
+prova do binário de produção.

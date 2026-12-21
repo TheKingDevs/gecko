@@ -3,7 +3,8 @@
 Verified against Gecko `v1.0.0` (`doc/gecko-syntax.md`,
 `doc/next/2-language.md`, the `examples/` suite, `examples/check.sh`, and
 end-to-end builds with `bin/gecko`). Gecko syntax is parsed by Gecko's own
-frontend; the Go toolchain is only the current code-generation bridge.
+frontend; the production compiler frontend is the migrated Gecko syntax
+package and there is no transpilation step.
 
 ## Program shape
 
@@ -409,8 +410,8 @@ println(u.name, u.age)
 Declared interface names must be `PascalCase`; a lowercase name is rejected
 with `interface name must be PascalCase: use 'interface User'`. Fields use
 `name: Type`, separated by commas or newlines; a trailing comma is allowed.
-The bridge emits a struct. Export the interface and each field other packages
-need — and see the visibility note about capitalized field names. Generic
+Export the interface as a whole (never its fields by name) — and see the
+visibility note about capitalized field names. Generic
 shapes keep their parameters:
 
 ```gecko
@@ -554,8 +555,8 @@ delete(ages, "Bia")
 ages["Cid"] = 40
 
 var name = ""
-for (name = range ages) {
-	println(name, ages[name])
+for (name, age of ages) {
+	println(name, age)
 }
 ```
 
@@ -590,20 +591,18 @@ be `name: value`. With no expected type `{}` is an empty object; annotate or use
 Verified Gecko spellings include:
 
 - identifiers and calls, including parenthesized IIFEs;
-- interpreted strings `"..."`, raw backticks `` `...` ``, rune literals `'é'`,
+- interpreted strings `"..."` (escapes), backtick templates `` `...` ``, rune literals `'é'`,
   numbers, `true`/`false`, `null`;
 - address-of `&x`, dereference `*p`, pointer literals `&Point{...}`;
 - arithmetic `+ - * / %`, `++`/`--`, `+=`, comparisons, `&&`, `||`, unary `!`;
 - channel send/receive `<-` and variadic parameters `items: ...string`;
 - type conversions such as `string(r)` and generic constraints `~int | ~string`;
 - `this`, `super(...)` in a constructor, `new Class(...)`, and `x.(T)`-style
-  type assertions (bridge-dependent, see below).
+  type assertions.
 
-**Bridge-dependent, not modeled by the Gecko frontend:** slicing (`xs[1:3]`),
-type assertions (`x.(T)`), labels/`goto`, and a ternary outside `${...}`.
-There is no Gecko AST node, diagnostic, or `examples/` proof for these; they
-survive as opaque tokens and are subject to the Go compiler. Do not teach them
-as portable Gecko features.
+Slicing (`xs[1:3]`) and type assertions (`x.(T)`) work. Labels/`goto`
+have no Gecko-level support, and a ternary outside `${...}` is rejected;
+do not teach those as Gecko features.
 
 ## Strings, runes, and template strings
 
@@ -611,7 +610,7 @@ as portable Gecko features.
 import strings from "strings"
 
 var a = "gecko"
-var b = `raw\nline`     // raw string: no ${...}
+var b = `template\nline` // template: literal backslash-n, no escapes
 var r = 'é'
 
 println(a + "-" + b)
@@ -627,7 +626,8 @@ string destination where the type is not spelled in the source:
 `print(string, ...)`. Errors are values: `error(message, causes...)` builds
 one, keeping a cause argument (or an error interpolated into the message
 template) for `errors.Is`/`As`, and `throw` with a template raises an error
-built from the message. A backtick string without `${...}` remains raw.
+built from the message. A backtick string without `${...}` is a template
+with nothing to interpolate; there is no third raw-string mode.
 
 ```gecko
 var name = "Gecko"
@@ -645,7 +645,7 @@ The ternary form is available only inside a template expression. An empty
 `${}` is a syntax error (`empty template expression`). `sort.Ints` and
 `sort.Strings` are available through `import sort from "sort"`.
 
-## Native builtins and the Go bridge
+## Native builtins
 
 Only `print`, `println`, and `input` are rewritten by the Gecko frontend; no
 import is needed for them.
@@ -666,8 +666,7 @@ ternary outside `${...}` is not Gecko-level syntax.
 
 `len`, `cap`, `append`, `make`, `copy`, `delete`, `close`, `panic`, `recover`,
 and `new(T)` for non-class types are **not** frontend builtins. They are Go
-universe identifiers passed through the code-generation bridge and resolved by
-the backing compiler. `min`, `max`, and `clear` are not documented or verified
+universe identifiers resolved by the compiler. `min`, `max`, and `clear` are not documented or verified
 Gecko builtins. `strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
 normal import. Formatting never does: `print`/`println` cover writing,
 string formatting, and error building.
@@ -808,7 +807,7 @@ func main() {
 `throw` raises a value, `catch (e)` binds it without a type annotation, and
 `finally` always runs. `try` requires at least one of `catch` or `finally`;
 `catch`/`finally` are only valid after a `try` block; all three need braced
-blocks. The bridge lowers this to a function literal with `defer`/`recover`,
+blocks. This lowers to a function literal with `defer`/`recover`,
 so `try`/`catch`/`finally`/`throw` are not supported inside function literals.
 
 ## Imports and the standard library
@@ -902,10 +901,10 @@ export { hidden, token }
 ```
 
 Private declarations are usable from any file in the same package. Other
-packages use the exported bridge name, which capitalizes the first letter.
-Prefer `PascalCase` public names so the source and bridge names match.
+packages use the exported name, which capitalizes the first letter.
+Prefer `PascalCase` public names so the source and consumer names match.
 
-A lowercase name keeps its spelling in the bridge. A declared `PascalCase`
+A lowercase name keeps its spelling for consumers. A declared `PascalCase`
 name that is **not** exported is lowered (`X` becomes `x`), so a literal such
 as `point{X: 1}` fails with `unknown field X in struct literal ... but does
 have x` even in the same package. For an interface, declare the field lowercase
@@ -963,11 +962,12 @@ println(p.X, p.Y, u.Name, u.Age)
 Exporting an interface exports its fields too. Do not list `X`, `Y`, `Name` or
 `Age` in an export statement.
 
-### Cross-package classes use a generated constructor
+### Cross-package classes: `new lib.Class` or the generated constructor
 
-The frontend emits an exported `New<ClassName>` helper for every class and
-rewrites calls to local class names to use it. That helper is the constructor
-for cross-package use. **Do not declare your own `New<ClassName>` function** —
+The frontend emits an exported `New<ClassName>` helper for every class.
+Cross-package construction works both ways: `new model.Person(...)` and
+`model.NewPerson(...)` (verified end to end). **Do not declare your own
+`New<ClassName>` function** —
 it collides with the generated one and the build fails with
 `NewPerson redeclared in this block`.
 
@@ -997,10 +997,9 @@ func main() {
 Facts verified end to end:
 
 - `model.NewPerson("Ana")` works from another package.
+- `new model.Person("Ana")` also works with a default ES import.
 - Bare `model.Person("Ana")` fails with
   `cannot convert "Ana" (untyped string constant) to type model.Person`.
-- `new model.Person("Ana")` also fails (a generated-Go syntax error) with a
-  default ES import.
 - With a named ES import, `new Person("Ana")` is rewritten and works:
 
 ```gecko
@@ -1012,16 +1011,40 @@ func main() {
 }
 ```
 
-Bare `Person("Ana")` through a named ES import still fails. Prefer the explicit
-`model.NewPerson(...)` form: it works with both default and named ES imports.
+Bare `Person("Ana")` through a named ES import still fails. Prefer
+`new model.Person(...)` in new code; `model.NewPerson(...)` remains
+accepted.
 
 Export each field and method the consumer uses. If you omit them, names are
-lowered in the bridge and the consumer sees diagnostics such as
+lowered for consumers and the consumer sees diagnostics such as
 `p.Name undefined (type *Person has no field or method Name, but does have field name)`.
 Exporting the class alone is not enough.
 
 `gpm add` copies local sources at add time. After editing the library, refresh
 the copy with `gpm install <module>` before running the consumer.
+
+## Enums
+
+`enum` declares a nominal closed set of PascalCase variants. It is not
+an `int` or a `string`: a raw integer, `Color(1)`, `Red = 1`,
+arithmetic and ordering are compile errors teaching `Color.Red`. The
+zero value is the first variant; printing and JSON use the variant
+name, and user methods replace the generated ones. A `switch` over an
+enum must be exhaustive — missing, duplicated or foreign cases are
+named — and then needs no `default` and no trailing return.
+`export enum` exports it across packages. Associated values and a
+ternary join of two enum values do not exist yet.
+
+```gecko
+enum Color {
+	Red
+	Green
+	Blue
+}
+
+var c = Color.Green
+println(c) // Green
+```
 
 ## Formatting
 
@@ -1066,14 +1089,14 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
 - **Labels and `goto` have no Gecko-level support:** they are pass-through tokens
   with no frontend AST node, diagnostic, or example.
 - **Ternary is only a template feature:** `a > b ? x : y` outside `${...}` is
-  rejected by the backing compiler.
+  rejected.
 - **`try`/`catch`/`finally`/`throw` are unsupported inside function literals.**
 - **A manifest `main` may be a single file:** when it names one file, sibling
   files in the same package are not included; run `gecko build .` and
   `gecko run .` for the whole package.
-- **Cross-package classes use a generated constructor:** call
-  `model.NewPerson(...)`, not `model.Person(...)` or `new model.Person(...)`;
-  never declare `NewPerson` yourself.
+- **Cross-package classes:** construct with `new model.Person(...)` or
+  `model.NewPerson(...)`, never bare `model.Person(...)`; never declare
+  `NewPerson` yourself.
 - **Gecko interfaces are data shapes:** do not model Go method-set interfaces
   with them.
 - **Capitalized unexported fields are lowered:** export the owning interface

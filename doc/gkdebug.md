@@ -87,28 +87,28 @@ restores it, without ML-DSA.
 
 ### Reference 1.27
 
-Reference 1.27 removed the `gotypesalias` setting, as noted in the [reference 1.22](#go-122) section.
+Reference 1.27 removed the `gotypesalias` setting, as noted in the [reference 1.22](#reference-122) section.
 
-Reference 1.27 removed the `tlsunsafeekm` setting, as noted in the [reference 1.22](#go-122) section.
+Reference 1.27 removed the `tlsunsafeekm` setting, as noted in the [reference 1.22](#reference-122) section.
 
-Reference 1.27 removed the `tlsrsakex` setting, as noted in the [reference 1.22](#go-122) section.
+Reference 1.27 removed the `tlsrsakex` setting, as noted in the [reference 1.22](#reference-122) section.
 
-Reference 1.27 removed the `tls3des` setting, as noted in the [reference 1.23](#go-123) section.
+Reference 1.27 removed the `tls3des` setting, as noted in the [reference 1.23](#reference-123) section.
 
-Reference 1.27 removed the `tls10server` setting, as noted in the [reference 1.22](#go-122) section.
+Reference 1.27 removed the `tls10server` setting, as noted in the [reference 1.22](#reference-122) section.
 
-Reference 1.27 removed the `x509keypairleaf` setting, as noted in the [reference 1.23](#go-123) section.
+Reference 1.27 removed the `x509keypairleaf` setting, as noted in the [reference 1.23](#reference-123) section.
 
-Reference 1.27 removed the `asynctimerchan` setting, as noted in the [reference 1.23](#go-123) section.
+Reference 1.27 removed the `asynctimerchan` setting, as noted in the [reference 1.23](#reference-123) section.
 
 Reference 1.27 added a new `htmlmetacontenturlescape` setting that controls whether
 html/template will escape URLs in the `url=` portion of the content attribute of
-HTML meta tags. The default `htmlmetacontentescape=1` will cause URLs to be
-escaped. Setting `htmlmetacontentescape=0` disables this behavior. To avoid
+HTML meta tags. The default `htmlmetacontenturlescape=1` will cause URLs to be
+escaped. Setting `htmlmetacontenturlescape=0` disables this behavior. To avoid
 content injection attacks, this setting and default was backported to reference 1.25.8
 and reference 1.26.1.
 
-Reference 1.27 changes the default for `tracebacklabels` (added in [reference 1.26](#go-126))
+Reference 1.27 changes the default for `tracebacklabels` (added in [reference 1.26](#reference-126))
 to `1`. This opt-out is expected to be kept indefinitely in case task
 labels acquire sensitive information that shouldn't be made available in
 tracebacks.
@@ -158,7 +158,6 @@ Reference 1.26 added a new `tracebacklabels` setting that controls the inclusion
 task labels set through the `runtime/pprof` package. Setting `tracebacklabels=1`
 includes these key/value pairs in the task status header of runtime
 tracebacks and debug=2 runtime/pprof stack dumps. This format may change in the future.
-(see github.com/TheKingDevs/gecko/issue/76349)
 
 Reference 1.26 added a new `cryptocustomrand` setting that controls whether most crypto/...
 APIs ignore the random `io.Reader` parameter. For reference 1.26, it defaults
@@ -173,7 +172,7 @@ purpose. These annotations appear in /proc/self/maps and /proc/self/smaps as
 "[anon: Gecko: ...]". This setting is only used on Linux. For reference 1.25, it defaults
 to `decoratemappings=1`, enabling annotations. Using `decoratemappings=0`
 reverts to the pre-reference 1.25 behavior. This setting is fixed at program startup
-time, and can't be modified by changing the `GKDEBUG` environment variable
+time, and can't be modified by changing the `GODEBUG` environment variable
 after the program starts.
 
 Reference 1.25 added a new `embedfollowsymlinks` setting that controls whether the
@@ -215,9 +214,8 @@ The possible values are:
 - "on": the Gecko Cryptographic Module operates in FIPS 140-3 mode.
 - "only": like "on", but cryptographic algorithms not approved by
   FIPS 140-3 return an error or panic.
-For more information, see [FIPS 140-3 Compliance](/doc/security/fips140).
 This setting is fixed at program startup time, and can't be modified
-by changing the `GKDEBUG` environment variable after the program starts.
+by changing the `GODEBUG` environment variable after the program starts.
 
 Reference 1.24 changed the global `math/rand.Seed` to be a
 no-op. This behavior is controlled by the `randseednop` setting.
@@ -235,13 +233,6 @@ For reference 1.24, it now defaults to multipathtcp="2", thus
 enabled by default on listeners. Using multipathtcp="0" reverts to the
 pre-reference 1.24 behavior.
 
-Reference 1.24 changed the behavior of `gecko test -json` to emit build errors as JSON
-instead of text.
-These new JSON events are distinguished by new `Action` values,
-but can still cause problems with CI systems that aren't robust to these events.
-This behavior can be controlled with the `gotestjsonbuildtext` setting.
-Using `gotestjsonbuildtext=1` restores the 1.23 behavior.
-This setting will be removed in a future release, reference 1.28 at the earliest.
 
 Reference 1.24 changed `crypto/rsa` to require RSA keys to be at
 least 1024 bits. This behavior can be controlled with the `rsa1024min` setting.
@@ -348,8 +339,8 @@ Using `httpservecontentkeepheaders=1` restores the pre-reference 1.23 behavior.
 Reference 1.22 adds a configurable limit to control the maximum acceptable RSA key size
 that can be used in TLS handshakes, controlled by the `tlsmaxrsasize` setting.
 The default is tlsmaxrsasize=8192, limiting RSA to 8192-bit keys. To avoid
-denial of service attacks, this setting and default was backported to Gecko
-1.19.13, reference 1.20.8, and reference 1.21.1.
+denial of service attacks, this setting and default was backported to reference
+1.19.13, 1.20.8 and 1.21.1.
 
 Reference 1.22 made it an error for a request or response read by a net/http
 client or server to have an empty Content-Length header.
@@ -360,8 +351,8 @@ patterns and unescape both patterns and request paths by segment.
 This behavior can be controlled by the
 `httpmuxgo121` setting.
 
-Reference 1.22 added the Alias type to gecko/types
-for the explicit representation of [type aliases](/ref/spec#Type_declarations).
+Reference 1.22 added the Alias type to the types package
+for the explicit representation of type aliases.
 Whether the type checker produces `Alias` types or not is controlled by the
 `gotypesalias` setting.
 For reference 1.22 it defaults to `gotypesalias=0`.
@@ -395,7 +386,7 @@ This behavior was backported to reference 1.21.1, but the setting is only availa
 starting with reference 1.21.6.
 This setting may be removed in a future release, and users impacted by this issue
 should adjust their Linux configuration according to the recommendations in the
-[GC guide](/doc/gc-guide#Linux_transparent_huge_pages), or switch to a Linux
+the upstream GC guide, or switch to a Linux
 distribution that disables transparent huge pages altogether.
 
 Reference 1.22 added contention on runtime-internal locks to the `mutex`
@@ -457,7 +448,7 @@ Reference 1.20 removed the preinstalled `.a` files for the standard library
 from the Gecko distribution.
 Installations now build and cache the standard library like
 packages in other modules.
-The [`installgkroot` setting](/cmd/gecko#hdr-Compile_and_install_packages_and_dependencies)
+The `installgkroot` setting
 restores the installation and use of preinstalled `.a` files.
 
 There is no plan to remove any of these settings.
@@ -484,7 +475,7 @@ This setting was removed in reference 1.24.
 ### Reference 1.10
 
 Reference 1.10 changed how build caching worked and added test caching, along
-with the [`gocacheverify`, `gocachehash`, and `gocachetest` settings](/cmd/gecko/#hdr-Build_and_test_caching).
+with the `gocacheverify`, `gocachehash`, and `gocachetest` settings.
 There is no plan to remove these settings.
 
 ### Reference 1.6

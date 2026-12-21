@@ -27,9 +27,8 @@ func (p: Point) String(): string {
 Primitive annotations use the lowercase Gecko names `string`, `number`,
 `bool` and `int`; `bool` is the only spelling of the truth type, and
 writing `boolean` is a compile error whose diagnostic teaches `bool`.
-The uppercase aliases `String` and `Number` remain accepted for
-compatibility, but lowercase is now the documented default and is used throughout
-the examples.
+There are no uppercase aliases: `String` and `Number` are undefined
+names, and lowercase is used throughout the examples.
 
 `new` instantiates a class: `var p = new Person("Ana", 20)`. A constructor no
 longer needs a variable declared before it, and `new Person("Ana", 20).greet()`
@@ -217,7 +216,8 @@ default {
 Backtick strings with `${...}` are template strings. They interpolate
 variables, expressions, string expressions and ternaries in `print`,
 `println`, assignments and return values. A backtick string without `${...}`
-remains a raw string. An interpolation can include a format spec after `:`,
+remains a template string with nothing to interpolate; there is no
+third raw-string mode (escapes live in double quotes). An interpolation can include a format spec after `:`,
 written without a leading percent: `${n:04d}`, `${price:.2f}`, `${s:q}` or
 `${price:*.*f, width, 3}`. Flags, widths, precisions, verbs and argument
 indexes are supported natively. Malformed specs produce a Gecko diagnostic
@@ -347,10 +347,10 @@ stays accepted:
 
 ```gk
 export func getId(db, name) { ... }
-export const Tts = (voz: string, prompt) => { return voz + prompt }
-export interface User { name: string }
+const Tts = (voz: string, prompt) => { return voz + prompt }
+interface User { name: string }
 
-export { getId, Tts, User }
+export { Tts, User }
 ```
 
 A `const` with a runtime initializer is an immutable binding
@@ -390,9 +390,9 @@ virtually and convert to the base type exactly as in one file, and an
 optional return, field or global declared in another file (or in an
 imported Gecko package) is checked at every use. `gecko run` builds the
 whole package around `main` plus the project packages it imports.
-Inheritance stays inside the package; an imported class is composed as a
-field, constructed with `new lib.ClassName(...)` or a named import, and
-exporting a class exports the class only, never its members.
+Exporting a class exports the class only, never its members; an
+imported class is constructed with `new lib.ClassName(...)` or a named
+import (and can be extended, as above).
 
 Compiler diagnostics are framed on the original source in the names as
 written, with the correction named, the same as frontend diagnostics:

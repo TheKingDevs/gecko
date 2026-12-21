@@ -30,7 +30,8 @@
   their `.go` sources and are compiled by the bundled driver alongside `.gk`
   sources. The module proxy/checksum DB are the package source until Gecko
   has its own registry.
-- All custom Gecko project code lives under `src/`:
+- Custom Gecko project code lives under `src/`, except `tools/gecko-lsp`,
+  `examples/`, `bench/` and `diagrams/`:
   - CLI: `src/cmd/gecko/gkmain` + `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,sourcefs}`
   - Shared by CLI and gpm: `src/cmd/internal/{gkhelp,gkmanifest}` (help rendering; manifest and lockfile)
   - Package manager: `src/cmd/gpm`
@@ -40,10 +41,10 @@
     with a stage0 toolchain from `src/gecko/compiler/overlay/` (real
     files mirroring GOROOT paths: stage0 syntax, loader/driver, shared
     alias package, copied over the pinned bootstrap tree)
-- Most of `src/` is the Go-derived toolchain/stdlib tree with mechanically
-  renamed identifiers (`.gk` files, `gkroot`, `cmd/gecko`, `internal/gk*`).
-  The Gecko compiler accepts this tree as the compatible subset of `.gk`;
-  migrate files to native Gecko syntax incrementally, with tests, instead of
+- The stdlib (332 packages plus `gecko/test`) and the production syntax
+  frontend are native Gecko. The remaining `cmd/*` tree is Go-derived
+  with mechanically renamed identifiers (`.gk` files, `gkroot`,
+  `internal/gk*`); migrate it incrementally, with tests, instead of
   mass-renaming. Do not "fix" renames blindly.
 - The frontend in `gkfrontend` is for diagnostics/formatting/validation. It
   must not become a transpilation step in `gecko build` again.
@@ -56,8 +57,11 @@
   from `.gk` by a bootstrap Gecko: `GKBOOTSTRAP` (distribution dir, toolchain root or
   driver binary), else `dist/gecko` in the checkout, else the
   distribution is built first. No Go is used in this step. For user
-  builds, `bin/gecko` finds the toolchain in `dist/gecko` or the
-  development direct cache; it never uses a Go from PATH.
+  builds, `bin/gecko` discovers the toolchain automatically (layout
+  relative to the binary, Termux `$PREFIX`, `~/.local`, `~/.gecko`,
+  `/usr/local`, `/opt/gecko`, the checkout's `dist/gecko`); it never
+  uses a Go from PATH and needs no `GECKO_HOME` for a standard install.
+  See `doc/gecko-toolchain.md`.
 - `make dist` → self-contained distribution in `dist/gecko`. Verify it with
   a PATH that has no `go` before claiming users do not need Go.
 - `make test` = `build` + `smoke`. `make security-check` runs the security
@@ -70,9 +74,11 @@
 
 ## Toolchain and env
 
-- Gecko env vars are `GK*` (`GKOS`, `GKARCH`, `GKPROXY`, `GKSUMDB`,
-  `GKCACHE`, `GKFLAGS`, ...). `gecko env` prints the installation root, the Gecko
-  version and the GK* variables in effect. `GECKO_HOME` points at a distribution directory.
+- Gecko env vars are `GK*`: 35 are mapped into the driver environment
+  (see `doc/gecko-toolchain.md`). `gecko env` prints the installation
+  root (`GKROOT`), `GKVERSION` and the GK* variables in effect.
+  `GKROOT`/`GECKO_HOME` only override toolchain discovery; neither is
+  needed for a standard install.
 - The driver runs with `GOTOOLCHAIN=local`, `GOENV=off`, `GOWORK=off` and
   `CGO_ENABLED=0` by default: no toolchain downloads, no user Go config
   leaking in, no C compiler required unless a module opts into cgo.
@@ -100,6 +106,19 @@
 - `src/simd/AGENTS.md` governs generated SIMD files: check
   `head -1 | grep 'Code generated'` before reading generated files.
 
+## Language rules that bite
+
+Current surface, detailed in `doc/gecko-syntax.md` and
+`doc/gecko-testing.md`: `bool` is the only truth type (`boolean` is a
+compile error); loops have no compatibility spellings (pair is
+`for (k, v of xs)`, infinite is `for (true)`); `enum` is nominal with
+exhaustive switch; export prefers a block at the end of the file or
+declaring exported; raw escapes live in double quotes and backtick is
+always a template; `-fast` is a dev-only tier for `run`/`test` and
+`build` rejects it; `gpm init` asks name/description/entry and derives
+scripts; `@latest` resolves to the concrete version written into the
+manifest.
+
 ## Branches and commits
 
 Semantic branches keep the repo organized: a minimal set of permanent
@@ -114,7 +133,8 @@ branches, one per kind of work, and **no branch ever uses a suffix**
   branch (`feat`, `fix`, ...).
 - `build` or `release` — one of these names (still to be decided) will be
   the branch that produces the final `gecko`, `gpm`, `fmt` and `lsp`
-  executables for distribution. Do not pick the name unilaterally.
+  executables for distribution (`gecko`, `gpm`, `gecko-lsp`; `fmt` is a
+  subcommand, not a binary). Do not pick the name unilaterally.
 - Other semantic branches only when and if necessary, also without suffix.
 - `master` is the final branch: everything from the other branches merges
   into it.

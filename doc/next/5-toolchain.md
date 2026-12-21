@@ -1,9 +1,3 @@
-## Compiler {#compiler}
-
-## Assembler {#assembler}
-
-## Linker {#linker}
-
 ## Bootstrap {#bootstrap}
 
 The distribution layout is flatter: the bundled toolchain root is now

@@ -12,7 +12,7 @@ for the tests' sake. A test file declares `Test<Name>` functions with no
 parameters and no result. Inside them, `describe`, `it` and `expect`
 from `gecko/test` group cases and assert:
 
-```gecko
+```gk
 package main
 
 import { describe, it, expect, beforeEach } from "gecko/test"
@@ -42,7 +42,7 @@ func TestCart() {
 A `Test<Name>` function without `it` cases is one case by itself, which
 keeps small tests small:
 
-```gecko
+```gk
 package pricing
 
 import { expect } from "gecko/test"
@@ -170,7 +170,7 @@ collection in other runners.
 
 Platform selection works as in the rest of the language: a
 `_linux.test.gk` / `_windows_amd64.test.gk` name suffix or a
-`//go:build` constraint keeps a file out of runs it does not apply to.
+`//go:build` (inherited directive spelling) constraint keeps a file out of runs it does not apply to.
 Hidden, `bin`, `node_modules` and `testdata` directories are not
 searched for tests.
 

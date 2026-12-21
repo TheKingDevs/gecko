@@ -16,4 +16,4 @@ toolchain paths.
 ### Version {#version}
 
 `runtime.Version()` returns the Gecko release version, for example
-`gecko1.0.0`, matching what `gecko version` reports.
+`gecko1.0.0` (the CLI reports `gecko v1.0.0 (<os>/<arch>)`).

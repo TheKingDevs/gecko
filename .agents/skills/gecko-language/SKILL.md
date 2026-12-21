@@ -1,16 +1,18 @@
 ---
 name: gecko-language
-description: "MUST use for every Gecko task: creating, editing, reviewing, running, formatting, or debugging .gk sources, gecko.json/gecko-lock.json, and gecko/gpm commands. Also MUST use when transcribing, porting, or translating a Go project into Gecko: never copy .go files to .gk, never write Go syntax into .gk, and never use Go build tooling in a Gecko project. Covers the full Gecko language (declarations, control flow, functions, arrows, classes, interfaces, generics, collections, concurrency, exceptions, template strings, imports, visibility), the native frontend and direct compiler, the Gecko toolchain, diagnostics, and the boundary between user code and the repository's Go-derived bootstrap sources."
+description: "MUST use for every Gecko task: creating, editing, reviewing, running, formatting, or debugging .gk sources, gecko.json/gecko-lock.json, and gecko/gpm commands. Also MUST use when transcribing, porting, or translating a Go project into Gecko: never copy .go files to .gk, never write Go syntax into .gk, and never use Go build tooling in a Gecko project. Covers the full Gecko language (declarations, control flow, functions, arrows, classes, enums, interfaces, generics, collections, concurrency, exceptions, template strings, imports, visibility), the native frontend and direct compiler, the Gecko toolchain, diagnostics, and the boundary between user code and the repository's Go-derived bootstrap sources."
 ---
 
 # Gecko Language
 
-Skill version 1.5.0 (2026-12-12). Language facts are verified against
-`doc/gecko-syntax.md`, `doc/next/2-language.md`,
-`src/cmd/gecko/internal/gkfrontend/frontend.gk`,
-`examples/` and `examples/check.sh`; CLI facts against
-`src/cmd/gecko/gkmain/main.gk`, `src/cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
-v1.0.0 (`examples: ok`).
+Skill version 1.6.0 (2026-12-21). Language facts are verified against
+`doc/gecko-syntax.md`, `doc/next/2-language.md`, the production frontend
+`src/cmd/compile/internal/syntax/*.gk` (the overlay under
+`src/gecko/compiler/overlay/` is bootstrap stage0 only),
+`examples/` (`common/`, `typed/`, `annotated/`, `invalid/`, `projects/`)
+and `examples/check.sh`; CLI facts against
+`src/cmd/gecko/gkmain/main.gk`, `src/cmd/gpm/main.gk` and the built
+`bin/gecko`/`bin/gpm` v1.0.0 (`examples: ok`).
 
 Gecko is its own backend language — easy, fast, multiplatform — born from
 the Go compiler but leaving the Go ecosystem toward global independence,
@@ -415,7 +417,7 @@ but accepts `void`.
 
 **`struct` is not Gecko syntax.** `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
-Use an `interface` for a named field shape; the bridge emits a Go struct
+Use an `interface` for a named field shape
 internally. Plain aliases and defined types still work:
 `type Celsius = float64`, `type MyInt int`.
 
@@ -445,17 +447,21 @@ statement out of place`. Restructure the logic instead.
 
 ### 5. Use Gecko type names or Go backing names
 
-Lowercase is the canonical spelling. Uppercase aliases are accepted for
-compatibility but are legacy; do not introduce them in new code.
+Lowercase is the only spelling. There are no uppercase aliases:
+`String`, `Number`, `Int`, `Boolean`, `Byte` and `Any` are undefined
+names, and `boolean` is a compile error teaching `bool` — `bool` is the
+only name of the truth type. Backing spellings (`float64`,
+`interface{}`) are accepted where a type is expected; new code does not
+use them.
 
-| Canonical Gecko spelling | Accepted legacy/other aliases | Backing type |
-| --- | --- | --- |
-| `string` | `String` | `string` |
-| `number` | `Number`, `float`, `float64` | `float64` |
-| `int` | `Int` | `int` |
-| `bool` | `Boolean` (`boolean` is a compile error teaching `bool`) | `bool` |
-| `byte` | `Byte` | `byte` |
-| `any` | `Any` | `interface{}` |
+| Gecko spelling | Backing type |
+| --- | --- |
+| `string` | `string` |
+| `number` | `float64` |
+| `int` | `int` |
+| `bool` | `bool` |
+| `byte` | `byte` |
+| `any` | `interface{}` |
 
 `error`, `rune`, pointers, slices, maps, channels, and generic types keep their
 structure; only element names are mapped. Method/identifier names such as
@@ -496,15 +502,18 @@ func hidden() {
 var token = "secret"
 
 export { hidden, token }
-export hidden // legacy single name, still accepted
 ```
+
+The legacy single name (`export hidden`) is still accepted on its own;
+mixing it with the block for the same name is a duplicate-export error,
+as above.
 
 `const` with a compile-time initializer is a constant; `const` with a
 runtime initializer (arrow, call, variable) is an immutable binding
 initialized once, and reassigning it is a compile error. A top-level
 arrow bound to `var`/`const` infers untyped parameters from its body.
 
-Cross-package consumers see a bridge name with the first letter capitalized:
+Cross-package consumers see the exported name with the first letter capitalized:
 `export { sum }` becomes `Sum`; `export { token, x }` becomes `Token`, `X`. Prefer
 declaring public API names in `PascalCase` and exporting those.
 
@@ -512,7 +521,7 @@ Exporting an interface exports the whole shape, including its fields. Use
 `export { User }`, not `export { User, name, age }`: naming an interface field in an
 export list is an error. Class fields and methods are separate declarations and
 still need their own `export` when consumers use them. Lowercase names stay
-lowercase in the bridge, while a declared `PascalCase` name that is not exported
+lowercase for consumers, while a declared `PascalCase` name that is not exported
 is lowered (`X` becomes `x`), so a literal `Point{X: 1}` needs either a lowercase
 field (`x: number`) or `export { Point }`.
 
@@ -561,7 +570,12 @@ println(new Person("Bia", 20).greet())
   overridden or used are exported by their package; a private member
   of another package cannot be overridden or reached through
   `super`, and a shape or standard-library type cannot be extended.
-  No downcast/type switch over classes yet.
+  Mark an override with `override` where the language accepts it; it is
+  verified, and a near-miss typo of a parent member errors with a
+  did-you-mean. Subtyping is through pointers: copying a child value
+  into a parent value copies the parent part. No downcast/type switch
+  over classes yet, no mutable-slice covariance, and a constructor is
+  not inherited.
 - A method with no result omits `: Type`; a method with a result uses
   `name(): Type`. In common mode, constructor/method parameters and method
   results may be omitted: untyped parameters become `interface{}` (or inherit a
@@ -575,6 +589,35 @@ println(new Person("Bia", 20).greet())
   its members; export a member by name to expose it.
 - Older bare `ClassName(...)` construction still parses, but `new` is the
   documented form; do not introduce it in new code.
+
+### 7b. Enums are nominal
+
+```gecko
+enum Color {
+	Red
+	Green
+	Blue
+}
+
+func label(c: Color): string {
+	switch (c) {
+	case Color.Red: { return "vermelho" }
+	case Color.Green: { return "verde" }
+	case Color.Blue: { return "azul" }
+	}
+}
+
+println(label(Color.Green)) // verde
+println(Color.Red)          // Red
+```
+
+`enum` is a closed nominal set, not an `int` or a `string`: a raw
+integer, `Color(1)`, arithmetic and ordering are compile errors
+teaching `Color.Red`. The zero value is the first variant; printing and
+JSON use the variant name. A `switch` over an enum must be exhaustive
+(missing, duplicated or foreign cases are named) and then needs no
+`default` and no trailing return. `export enum Color { ... }` exports
+it across packages. Associated values do not exist yet.
 
 ### 8. Gecko `interface` is a data shape (and replaces `struct`)
 
@@ -591,7 +634,7 @@ println(u.name, u.age)
 Declared interface names must be `PascalCase` (`interface User`, `interface
 ApiError`); a lowercase interface name is rejected with `interface name must be
 PascalCase: use 'interface User'`. Fields use `name: Type`, separated by commas
-or newlines. The bridge emits a struct. Generic shapes work: `interface
+or newlines. Generic shapes work: `interface
 Box[T: any] { value: T }`. Do not translate a Go behavioral interface (a method
 set) mechanically; use a class or concrete type, or ask the user how the
 behavior should be modeled. Never write the `struct` keyword in a `.gk` file.
@@ -600,7 +643,10 @@ behavior should be modeled. Never write the `struct` keyword in a `.gk` file.
 
 Backtick strings with `${...}` interpolate natively, with the full
 format-spec grammar after `:` (`${n:05d}`, `${x:#v}`, `${x:T}`). Expressions, ternaries, and nested templates are supported; a
-backtick string without `${...}` stays a raw string.
+backtick string without `${...}` is a template with nothing to
+interpolate — there is no third raw-string mode; escapes live in
+double quotes (`"primeira\nsegunda"`), and a backtick string keeps
+line breaks literally.
 
 ```gecko
 var name = "Gecko"
@@ -851,7 +897,7 @@ compile error; `case` keeps its colon.
 ### 19. Errors
 
 Error values and `null` keep their usual shape. A custom error type needs its
-`Error` method **exported** so the bridge can satisfy the backing `error`
+`Error` method **exported** so it can satisfy the `error` interface
 interface:
 
 ```gecko
@@ -873,7 +919,7 @@ For new control flow prefer `throw` with `try`/`catch`/`finally` (section 10).
 
 ### 20. Strings, runes and comments
 
-Double-quoted strings, backtick raw strings, backtick template strings and
+Double-quoted strings (escapes), backtick template strings and
 rune literals are preserved by the frontend. Comments are never rewritten, so
 a comment containing `if x {` does not trigger a diagnostic. Only real source
 tokens are checked.
@@ -900,6 +946,7 @@ mkdir hello && cd hello
 gpm init -y
 # gpm init creates gecko.json + main.gk, scripts derived from the entry
 gecko run
+gecko run -fast       # dev-only fast tier; gecko build rejects -fast
 gecko build -o hello
 ```
 
@@ -940,6 +987,7 @@ gecko test                       # every package in the project
 gecko test pricing               # one package directory
 gecko test -name "empty cart"    # filter by substring of the case name
 gecko test -timeout 30s          # per Test<Name> function (default 10s)
+gecko test -fast                 # dev-only fast tier, same as run -fast
 ```
 
 Exit code is non-zero on any failure, throw, timeout, missing tests or
@@ -1001,8 +1049,9 @@ Stop and correct the approach if you see any of these:
 
 - `:=`, `var x int`, `func f(a int) int`, `type point struct { X int }`
 - `if x {`, `for i := 0; ...`, `switch x {`, `case 1: doThing()`
-- `new model.Person(...)` for a cross-package class instead of the generated
-  `model.NewPerson(...)` helper
+- bare `model.Person(...)` for a cross-package class (construct with
+  `new model.Person(...)` or the generated `model.NewPerson(...)`; both
+  work, the bare call does not)
 - `constructor(name: string) { this.name = name }` without a declared field or
   a `public`/`private`/`protected`/`readonly` modifier
 - unbraced arrows (`(v) => v * 2`), `catch` without `try`, empty `${}`
@@ -1017,8 +1066,9 @@ Stop and correct the approach if you see any of these:
   import
 - a lowercase interface/class declaration name, or a lowercase parent in
   `extends`
-- copying snippets from `cmd/gecko/*.gk` into user code
-- "fixing" `src/**/*.gk` to use Gecko syntax
+- copying toolchain-internal snippets from `src/cmd/**` into user code
+- mass-"fixing" the Go-derived `src/` tree to Gecko syntax instead of
+  migrating package by package
 
 ## Validation checklist
 
@@ -1033,11 +1083,16 @@ Before finishing a Gecko task:
       Shared switch values are ordinary `var` declarations before the first
       `case` (typed in `typed` mode, inferred in `common` mode); no
       `public`/`private` case modifiers.
-- [ ] No `:=`; loop and range variables are declared before the loop.
+- [ ] No `:=`; loop variables use the header forms (bare name reuses or
+      is created for the loop, `var` always loop-scoped, pair is
+      `for (k, v of xs)`, infinite is `for (true)`).
 - [ ] Every written type uses `name: Type`, including receivers, fields, and
-      results; no `struct` keyword. Primitive annotations use lowercase
-      canonical names (uppercase aliases are legacy).
-- [ ] Classes use `new`; parameter properties or explicit fields are correct.
+      results; no `struct` keyword. Primitive annotations use the
+      lowercase Gecko names (`bool` is the only truth type; `boolean`
+      and uppercase aliases are errors).
+- [ ] Classes use `new`; parameter properties or explicit fields are correct;
+      overrides are marked `override`; enums are nominal with exhaustive
+      switch.
 - [ ] Template strings use `${...}` with a non-empty expression; arrows and
       `try`/`catch`/`finally` blocks are braced.
 - [ ] Public API is exported; interface/class fields and methods are exported

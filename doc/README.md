@@ -7,4 +7,5 @@ what changed, and what they need to do differently, if anything.
 
 At release time the files are concatenated in sorted order by pathname
 into the published release notes, and `next` starts over for the
-following version.
+following version. That concatenation is manual today; it is not yet
+automated in the release workflow.

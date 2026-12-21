@@ -8,7 +8,7 @@ The skill is built from the actual Gecko repository at version `1.0.0`: the
 language docs, `examples/check.sh`, the CLI sources, and end-to-end builds with
 `bin/gecko` and `bin/gpm`. It does not invent syntax or commands.
 
-`SKILL.md` v1.3.0 opens with a **hard gate** for Go → Gecko transcription: never
+`SKILL.md` v1.6.0 opens with a **hard gate** for Go → Gecko transcription: never
 copy a `.go` file to `.gk`, rewrite line by line with the included table, and
 run `gecko fmt` after every file. It also records Go-looking constructs that
 are genuinely valid Gecko (`[]T{}`, `map[K]V{}`, `&T{}`, `go`, `defer`, channels,
@@ -18,12 +18,14 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
 ## What it covers
 
 - Mandatory Gecko syntax: parenthesized control headers, `:` type annotations,
-  lowercase canonical primitive types (uppercase aliases are legacy), `var`
+  lowercase primitive types (`bool` only; `boolean` and uppercase aliases
+  are errors), `var`
   instead of `:=`, braced `case`/`default` blocks, and no `struct`.
 - ES-module-style imports only, with grouped/plain/aliased Go-style imports
   rejected, and PascalCase `interface`/`class`/`extends` names.
 - The full language surface: declarations, control flow, functions and arrows,
-  classes, interfaces, generics, collections, shorthand literals, concurrency,
+  classes, enums, interfaces, generics, collections, shorthand literals,
+  concurrency,
   exceptions, template strings, imports, visibility, builtins, and formatting.
 - The `"type": "common" | "typed"` manifest switch: default inference versus
   strict explicit typing in build/run paths, with `gecko fmt` staying unchanged.
@@ -31,9 +33,12 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
   shapes; generics, collections, concurrency, and errors.
 - Template strings with `${...}`, `try`/`catch`/`finally`/`throw`, braced arrow
   functions, and ES-style imports.
-- Visibility and cross-package exports, including the generated
-  `New<ClassName>` constructor rule.
-- `gecko build/run/fmt/env`, `GK*` variables, and the full `gpm` command surface.
+- Visibility and cross-package exports, including construction with
+  `new lib.ClassName(...)` or the generated `New<ClassName>` helper.
+- `gecko build/run/test/fmt/env/version`, the dev-only `-fast` tier in
+  run/test, `GK*` variables, toolchain discovery without `GECKO_HOME`,
+  and the full `gpm` command surface (`gpm init` asks name, description
+  and entry; `@latest` resolves to the concrete version recorded).
 - `gecko.json`, `gecko-lock.json`, scripts, local dependencies, and
   cross-compilation.
 - The boundary between user `.gk` files and the repository's Go-derived
@@ -67,7 +72,7 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
 This copy lives in the Gecko repository at:
 
 ```text
-/home/runner/workspace/gecko/.agents/skills/gecko-language/
+.agents/skills/gecko-language/   (relative to the repository root)
 ```
 
 Keep it there for agents working in this repository. To use it in another
@@ -144,18 +149,19 @@ It never invokes `go`, `gofmt`, or any Go project command.
 
 ## Evaluate an agent
 
-`evals/evals.json` contains 23 scenarios with traps and assertions. They cover:
+`evals/evals.json` contains 26 scenarios with traps and assertions. They cover:
 
 - creating a project without Go files
 - Gecko type annotations
 - range loops without `:=`
 - braced switch cases
 - classes with `new` and parameter properties
-- cross-package class exports and the generated constructor
+- cross-package class exports and construction (`new lib.Class` / `New<Class>`)
 - multi-file packages
 - `gecko fmt` vs `gofmt`
 - fixing a parser diagnostic
-- the `src/` bootstrap boundary and the native `cmd/` CLI sources
+- the `src/` bootstrap boundary (overlay stage0, production frontend
+  migrated) and the native `src/cmd/` CLI sources
 - Go interfaces vs Gecko interfaces
 - custom error types and the `export { Error }` rule
 - refreshing local dependencies with `gpm`
@@ -169,7 +175,6 @@ It never invokes `go`, `gofmt`, or any Go project command.
   and `struct`, rewriting imports as ES-style `from` imports
 - keeping valid Go-looking Gecko constructs (`[]T{}`, `iota`, channels,
   `defer`) instead of "fixing" them
-- one-line annotated `var`/`const` groups that pass `fmt` but fail the build
 - `gecko.local/<name>/` imports, `gecko build .`, and flag ordering
 - multi-value if-init and exported `PascalCase` fields
 
@@ -183,9 +188,9 @@ files.
 - `gpm`: `1.0.0`.
 - Language rules: `doc/gecko-syntax.md`, `doc/next/2-language.md`, and the
   `examples/` suite.
-- Toolchain behavior: `cmd/gecko/main.gk`, `cmd/gpm/main.gk`,
-  `src/gecko/scripts/build-gecko.sh`, `src/gecko/scripts/build-dist.sh`,
-  and the `Makefile`.
+- Toolchain behavior: `src/cmd/gecko/gkmain/main.gk`,
+  `src/cmd/gpm/main.gk`, `src/gecko/scripts/build-dist.sh`, and the
+  `Makefile`.
 - End-to-end checks: `examples/check.sh` (`examples: ok`), plus temporary
   projects exercising builds, runs, formatting, cross-package exports,
   multi-file packages, local dependencies, and error diagnostics.
@@ -199,7 +204,14 @@ the Go project. When updating this skill:
 2. Run `make build` and `examples/check.sh`.
 3. Re-verify any command or diagnostic you change.
 4. Keep user-facing `.gk` rules separate from the Go-derived `src/` tree;
-   `cmd/` sources are native Gecko too.
+   `src/cmd/` CLI/gpm sources are native Gecko, the production frontend
+   is migrated, and the overlay is bootstrap stage0 only.
 5. Update `evals/evals.json` when a new trap or command is added.
+6. Promote the same change to the global copy
+   (`~/workspace/custom-skills/gecko_language/`) so the two never drift;
+   the global copy only adds its location note and `skill.yaml`.
+7. Copyright follows origin (see `NOTICE`): Gecko-created files carry
+   only the 2026 Gecko line, Go-derived files keep the original line,
+   examples carry no per-file header.
 
 This skill is not part of the Gecko compiler and does not change its behavior.

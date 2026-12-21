@@ -6,10 +6,10 @@ executable: no interpreter, no runtime to install, and no Go on the
 machine of whoever builds or runs it.
 
 - **Compiler and standard library in the distribution.** `gecko build`
-  uses the compiler that ships with Gecko. The stdlib has 333 packages
+  uses the compiler that ships with Gecko. The stdlib has 332 packages
   written in Gecko — `net/http`, `crypto/tls`, `encoding/json` and the
-  rest of the public std and `internal/*`
-  ([list](src/gecko/compiler/migrated-std.txt)).
+  rest of the public std and `internal/*`, plus `gecko/test`
+  ([list](src/gecko/compiler/migrated-std.txt), 333 entries).
 - **Dependencies from the Go ecosystem.** `gpm add` installs Go modules
   through the public proxy, with checksum verification, and compiles the
   `.go` code next to your `.gk`. `gpm verify` re-hashes the cache and
@@ -18,7 +18,8 @@ machine of whoever builds or runs it.
   annotation (`: Type`). Both produce the same output.
 - **Cross-compile by environment variable.** `GKOS`/`GKARCH` produce
   binaries for Windows, macOS, Linux, BSD, plan9, js/wasm and other
-  targets, from any machine with the distribution installed.
+  targets, from any machine with the distribution installed
+  (cgo dependencies need a C compiler for the target).
 
 [Versão em português](README.md) ·
 [Examples](examples) ·
@@ -68,19 +69,18 @@ make dist                      # self-contained distribution in dist/gecko
 export PATH="$PWD/dist/gecko/bin:$PATH"
 
 mkdir hello && cd hello
-gpm init -y                    # creates gecko.json
-# write the main.gk above
+gpm init -y                    # creates gecko.json + main.gk
+# replace main.gk with the program above
 gecko run                      # compile and run
-gecko test                     # describe/it/expect in *.test.gk files
 gecko build -o hello           # native binary, no Go on the machine
 GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
 
-`make dist` is the only step that uses Go, and only the pinned
-reference tree that `make bootstrap` builds: a stable Go alone cannot
-build the distribution (the preflight says so before touching any
-file). With a previous Gecko distribution, `make build` needs not
-even that: `GKBOOTSTRAP=/path/to/distribution make build`. Whoever receives the distribution — `bin/gecko`,
+Go only enters the internal bootstrap/packaging: `make bootstrap` uses
+a stable Go to build the pinned tree and `make dist` uses only that
+tree — a stable Go alone cannot build the distribution (the preflight
+says so before touching any file). With a previous Gecko distribution,
+`make build` needs neither: `GKBOOTSTRAP=/path/to/distribution make build`. Whoever receives the distribution — `bin/gecko`,
 `bin/gpm`, `bin/gecko-lsp` (editor highlighting via semantic tokens) and
 `libexec/gecko` — needs no Go, Python or bash to build.
 
@@ -125,7 +125,9 @@ xychart-beta
 Honest caveat: this is a short workload and interpreter startup weighs on
 it. The point is not “23× faster than Python” — it is that Gecko delivers
 a native binary with scripting-language ergonomics, and sits in Go's range
-on the CI fixtures. Run it yourself: `python3 bench/perf.py`.
+on the CI fixtures. The CI fixtures reproduce with
+`python3 bench/perf.py`; the interpreter workload was measured locally
+and its script is not in the repo.
 
 ## Examples
 
@@ -135,8 +137,9 @@ on the CI fixtures. Run it yourself: `python3 bench/perf.py`.
 [`projects/`](examples/projects), expected output in `expected/` and the
 whole suite validated by `check.sh`:
 
-- **Language:** classes, inheritance, interfaces, generics, closures,
-  try/catch, null-safety, template strings, switch, loops
+- **Language:** classes, inheritance (including cross-package), nominal
+  enums, interfaces, generics, closures, try/catch, null-safety,
+  template strings, exhaustive switch, loops
 - **Stdlib:** HTTP, JSON, files, concurrency, collections, strings
 - **Errors:** documented invalid diagnostics (`invalid/`)
 
@@ -157,15 +160,17 @@ bootstrap and the `gpm` flows. Details in
 
 ## Project status
 
-Working today: build/run/test/fmt/env, complete gpm, cross-compile, native
-stdlib (333 packages), Go modules, CI with a performance gate.
+Working today: build/run/test/fmt/env/version, `gpm` with a 3-question
+init and `@latest` resolved to the concrete version in the manifest,
+the `-fast` tier in run/test only, cross-compile, native stdlib
+(332 packages + `gecko/test`), Go modules, CI with a performance gate.
 
 In progress, no sugar-coating: the production frontend is already the
 migrated Gecko one, but bootstrapping a clean checkout still uses the
 stage0 overlay (deleting it requires bootstrapping from a previous
 release, and no release has been published); the inherited stdlib tests
 that run are a representative subset, not the whole suite; there is no
-coverage yet; and the reference is Go 1.28 in freeze (pinned in
+coverage report (no `-cover` flag); and the reference is Go 1.28 in freeze (pinned in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — when 1.28 final ships, the
 pin moves up.
 

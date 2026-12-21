@@ -6,9 +6,10 @@ compila para um executável nativo: sem interpretador, sem runtime para
 instalar e sem Go na máquina de quem compila ou de quem executa.
 
 - **Compilador e biblioteca padrão na distribuição.** `gecko build` usa o
-  compilador que acompanha o Gecko. A stdlib tem 333 pacotes escritos em
+  compilador que acompanha o Gecko. A stdlib tem 332 pacotes escritos em
   Gecko — `net/http`, `crypto/tls`, `encoding/json` e o restante da std
-  pública e de `internal/*` ([lista](src/gecko/compiler/migrated-std.txt)).
+  pública e de `internal/*`, mais `gecko/test`
+  ([lista](src/gecko/compiler/migrated-std.txt), 333 entradas).
 - **Dependências do ecossistema Go.** `gpm add` instala módulos Go pelo
   proxy público, com verificação de checksum, e compila o código `.go`
   junto com o seu `.gk`. `gpm verify` re-hasheia o cache e consulta o OSV.
@@ -16,7 +17,8 @@ instalar e sem Go na máquina de quem compila ou de quem executa.
   anotação explícita (`: Tipo`). Os dois produzem a mesma saída.
 - **Cross-compile por variável de ambiente.** `GKOS`/`GKARCH` geram
   binários para Windows, macOS, Linux, BSD, plan9, js/wasm e outros alvos,
-  a partir de qualquer máquina com a distribuição instalada.
+  a partir de qualquer máquina com a distribuição instalada
+  (dependências com cgo exigem compilador C do alvo).
 
 [English version](README-EN.md) ·
 [Exemplos](examples) ·
@@ -66,19 +68,18 @@ make dist                      # self-contained distribution in dist/gecko
 export PATH="$PWD/dist/gecko/bin:$PATH"
 
 mkdir hello && cd hello
-gpm init -y                    # creates gecko.json
-# write the main.gk above
+gpm init -y                    # creates gecko.json + main.gk
+# replace main.gk with the program above
 gecko run                      # compile and run
-gecko test                     # describe/it/expect in *.test.gk files
 gecko build -o hello           # native binary, no Go on the machine
 GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
 
-`make dist` é o único passo que usa Go, e só a árvore de referência
-pinada que o `make bootstrap` constrói: um Go estável sozinho não
-builda a distribuição (o preflight diz isso antes de tocar em
-qualquer arquivo). Com uma distribuição Gecko anterior, `make build`
-dispensa até isso: `GKBOOTSTRAP=/caminho/da/distribuicao make build`. Quem recebe a distribuição — `bin/gecko`, `bin/gpm`,
+Go só entra no bootstrap/pacotamento interno: `make bootstrap` usa um
+Go estável para construir a árvore pinada e `make dist` usa só essa
+árvore — um Go estável sozinho não builda a distribuição (o preflight
+diz isso antes de tocar em qualquer arquivo). Com uma distribuição
+Gecko anterior, `make build` dispensa os dois: `GKBOOTSTRAP=/caminho/da/distribuicao make build`. Quem recebe a distribuição — `bin/gecko`, `bin/gpm`,
 `bin/gecko-lsp` (highlighting via semantic tokens no editor) e
 `libexec/gecko` — não precisa de Go, Python nem bash para buildar.
 
@@ -124,7 +125,9 @@ xychart-beta
 Ressalva honesta: é um workload curto e o startup dos interpretadores pesa
 nele. O ponto não é “23× mais rápido que Python” — é que o Gecko entrega
 binário nativo com a ergonomia de linguagem de script, e fica na mesma
-faixa do Go nas fixtures do CI. Rode você mesmo: `python3 bench/perf.py`.
+faixa do Go nas fixtures do CI. As fixtures do CI reproduzem com
+`python3 bench/perf.py`; o workload contra interpretadores foi medido
+localmente e o script dele não está no repo.
 
 ## Exemplos
 
@@ -134,8 +137,9 @@ faixa do Go nas fixtures do CI. Rode você mesmo: `python3 bench/perf.py`.
 [`projects/`](examples/projects), saída esperada em `expected/` e a suíte
 inteira validada por `check.sh`:
 
-- **Linguagem:** classes, herança, interfaces, generics, closures,
-  try/catch, null-safety, template strings, switch, loops
+- **Linguagem:** classes, herança (inclusive entre pacotes), enum nominal,
+  interfaces, generics, closures, try/catch, null-safety, template
+  strings, switch exaustivo, loops
 - **Stdlib:** HTTP, JSON, arquivos, concorrência, collections, strings
 - **Erros:** diagnósticos inválidos documentados (`invalid/`)
 
@@ -156,14 +160,17 @@ execução, bootstrap e os fluxos do `gpm`. Detalhe em
 
 ## Estado do projeto
 
-Funciona hoje: build/run/test/fmt/env, gpm completo, cross-compile, stdlib
-nativa (333 pacotes), módulos Go, CI com gate de performance.
+Funciona hoje: build/run/test/fmt/env/version, `gpm` com init de 3
+perguntas e `@latest` resolvido para a versão concreta no manifesto,
+tier `-fast` só em run/test, cross-compile, stdlib nativa (332 pacotes
++ `gecko/test`), módulos Go, CI com gate de performance.
 
 Em andamento, sem maquiagem: o frontend de produção já é o migrado em
 Gecko, mas o bootstrap de um checkout limpo ainda usa o overlay stage0
 (deletá-lo exige bootstrap a partir de uma release anterior, e nenhuma
 release foi publicada); os testes herdados da stdlib executados são um
-subset representativo, não a suíte inteira; não há cobertura; e a
+subset representativo, não a suíte inteira; não há relatório de
+cobertura (sem flag `-cover`); e a
 referência é o Go 1.28 em freeze (pin em
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o 1.28 final sair, o
 pin sobe.

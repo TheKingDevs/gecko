@@ -11,7 +11,7 @@ bin/gecko  --(staging: .gk unchanged; internal module files from lockfile)-->
         v
 bundled driver (libexec/gecko/bin/driver)
         |
-        +--> native Gecko stdlib (333 shipped packages,
+        +--> native Gecko stdlib (332 shipped packages + gecko/test,
         |    src/gecko/compiler/migrated-std.txt)
         +--> Go dependencies (.go sources) next to .gk sources
         |
@@ -45,9 +45,10 @@ native executable
   read a user's Go configuration, and do not require a C compiler unless a
   module opts into cgo.
 - Environment variables use the `GK` prefix: 35 `GK*` variables are mapped
-  into the driver environment, plus `GKROOT`/`GKVERSION`/`GECKO_HOME`
-  handled by toolchain discovery (`GKROOT` locates the bundled toolchain
-  and takes precedence over `GECKO_HOME`). Neither variable is needed for
+  into the driver environment, plus `GKROOT`/`GECKO_HOME` handled by
+  toolchain discovery (`GKROOT` locates the bundled toolchain and takes
+  precedence over `GECKO_HOME`); `GKVERSION` is only reported by
+  `gecko env`. Neither variable is needed for
   a standard install: discovery also covers the layout relative to the
   binary, the Termux `$PREFIX`, `~/.local`, `~/.gecko`, `/usr/local` and
   `/opt/gecko`, so a bare `bin/gecko` copied into `$PREFIX/bin` still
@@ -100,6 +101,12 @@ dist/gecko  (bin/gecko, bin/gpm, bin/gecko-lsp, libexec/gecko)
 self-contained, relocatable, no Go required for users
 ```
 
+A clean checkout starts with `make bootstrap` (pinned tree from a stable
+Go + git + network) or, with a previous distribution,
+`GKBOOTSTRAP=/path/to/distribution make build`. The build preflight
+refuses a non-pinned Go before touching any file and teaches both exits;
+the distribution is staged and swapped in only on success.
+
 Rebasing to a new reference version is: diff the overlay files, bump the
 pin, then run the gates below (see `src/gecko/compiler/OVERLAY.md`).
 
@@ -114,11 +121,12 @@ CLI, gpm or user code.
 
 ## Standard library migration state
 
-The stdlib shipped in the distribution is Gecko: **333 packages** listed
-in `src/gecko/compiler/migrated-std.txt` are written in native Gecko
+The stdlib shipped in the distribution is Gecko: 332 packages plus
+`gecko/test` (333 entries listed in
+`src/gecko/compiler/migrated-std.txt`) are written in native Gecko
 syntax — practically the whole public standard library plus all of
-`internal/*`. Migration continues package by package into `cmd/*`
-(compiler, linker and tools), each wave validated by building a public
+`internal/*`. Migration continues package by package into the rest of
+`cmd/*` (the compile syntax frontend, CLI and gpm are already native), each wave validated by building a public
 consumer against a copy of the distribution with no Go on PATH, plus the
 gates below. The rest of `src/` is the Go-derived toolchain tree; its
 files are `.gk` and the Gecko compiler accepts them as the compatible
@@ -126,7 +134,8 @@ subset of the language until they are migrated — not by mass rename.
 
 ## Repository layout
 
-All custom Gecko project code lives under `src/`:
+Custom Gecko project code lives under `src/`, except `tools/gecko-lsp`,
+`examples/`, `bench/` and `diagrams/`:
 
 | Path | What |
 | --- | --- |
@@ -134,7 +143,8 @@ All custom Gecko project code lives under `src/`:
 | `src/cmd/gecko/internal/gkcli` | build/run/test/fmt/env use cases |
 | `src/cmd/gecko/internal/gkfrontend` | lexer/parser/diagnostics/formatter |
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
-| `src/cmd/gecko/internal/{project,sourcefs}` | manifest/lockfile and build staging |
+| `src/cmd/gecko/internal/sourcefs` | build staging |
+| `src/cmd/internal/{gkhelp,gkmanifest}` | shared help rendering; manifest and lockfile |
 | `src/cmd/gpm` | package manager |
 | `src/cmd/compile/internal/syntax` | production compiler frontend, written in Gecko |
 | `src/gecko/compiler/overlay` | stage0 bootstrap frontend + loader/driver, mirroring GOROOT paths |
@@ -144,8 +154,8 @@ All custom Gecko project code lives under `src/`:
 
 Note: the rest of `src/cmd/gecko/` is the inherited driver tree, not the
 Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
-`compiler/` and `scripts/`. The examples live at the repo root, in
-`examples/`.
+`compiler/`, `scripts/`, `test/` (the `gecko/test` package) and
+`version/`. The examples live at the repo root, in `examples/`.
 
 ## Gates
 
@@ -161,7 +171,10 @@ Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 | `make std-test` | inherited std `*_test.gk` subset through the distribution |
 | `make env-check` | every `GK*` variable against the distribution |
 | `examples/check.sh` | every example builds and prints the expected output |
-| `src/gecko/scripts/migrate-check.sh all` | every migrated package case |
+| `make migrate-check` | every migrated package case |
+| `make build-cross` | cross-compiled CLI/gpm/lsp binaries |
+| `make install` | distribution installed intact under `$PREFIX`/`~/.local` |
+| `make dist-archive` | reproducible distribution archive with checksums |
 
 ## Bootstrap boundary
 
@@ -174,4 +187,4 @@ build time.
 ## Related documents
 
 - [Runtime debug settings (GKDEBUG)](gkdebug.md)
-- [Assembly reference](asm.html)
+- [Assembly reference](asm.html) (internal/contributor)

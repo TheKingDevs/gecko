@@ -185,16 +185,14 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   is needed in Gecko source.
 - Every `case` and `default` clause must have a braced block, including clauses
   in `select`. A clause such as `case "a": println("a")` is an error; write
-  `case "a": { println("a") }`. There is no fallthrough. `default` takes no
-  colon (`default { ... }` is the only spelling, in `switch` and `select`);
-  `default: { ... }` is a compile error teaching the colon-free form, and
-  `gecko fmt` writes it that way.
+  `case "a": { println("a") }`. There is no fallthrough, and `default`
+  takes no colon (see Switch below).
 - `public case` and `private case` are not supported. `public` and `private`
   remain valid only where Gecko already supports them: class parameter
   properties and class fields. Cross-package visibility still uses `export`.
 - Parentheses are mandatory even when the condition is a single identifier:
   `if (ok) { ... }`, not `if ok { ... }`.
-- Strings, raw strings, rune literals and comments are never rewritten. A
+- Strings, template strings, rune literals and comments are never rewritten. A
   comment containing `if cond {` does not trigger the check.
 - The rule applies to every `.gk` source compiled by `gecko build` or
   `gecko run`, including sources copied from installed packages. The
@@ -455,7 +453,9 @@ import root from "my-project"      // the module path itself (src/*.gk)
 
 Standard library and dependency specifiers keep their normal paths unless an
 alias uses the same key, in which case the alias wins. Without `source.root`,
-the legacy `gecko.local/<name>` paths continue to work unchanged. Explicit
+the legacy `gecko.local/<name>` paths still resolve; they are a legacy
+spelling kept for projects created before `source.root`, not a form new
+projects should adopt. Explicit
 `-module <path>` changes the module path used for both short imports and
 module-qualified imports.
 
@@ -735,8 +735,8 @@ returns a value, `@returns { type } - description`.
 `@param { Type } name - description` is checked against the declaration's
 parameters. Unknown parameter names, missing or invalid types, duplicate tags
 and type/annotation mismatches are reported with the same source frame as other
-frontend errors. Gecko type spellings apply (`String` and `string` are the
-same type), and named types must be declared in
+frontend errors. Gecko type spellings apply (in GkDoc only, `{ String }` and
+`{ string }` name the same type), and named types must be declared in
 the file or be qualified.
 
 In common mode, a GkDoc type can supply an explicit type for a parameter,
@@ -1015,8 +1015,8 @@ with acquiring a resource for the rest of the function
 control flow continues in the enclosing function or loop. A `return` (or
 branch) in `finally` replaces an exception still in flight.
 
-Because that literal is an opaque expression region for the frontend,
-`try`/`catch`/`finally`/`throw` are not supported inside function literals.
+Function literals are an opaque expression region for the frontend, so
+`try`/`catch`/`finally`/`throw` are not supported inside them.
 
 ## Errors
 
@@ -1330,12 +1330,10 @@ type: writing `boolean` is a compile error whose diagnostic teaches
 `bool`. `number` is a 64-bit floating-point value and
 `any` accepts a value of any type.
 
-The uppercase aliases (`String`, `Number`, `Int`, `Bool`, `Byte`, `Any`)
-are still accepted for compatibility, but lowercase Gecko names are the
-default style in all source and documentation. Spellings inherited from the
-backing representation (`float`, `float64`, `interface{}`) are also
-accepted where a type is expected; new Gecko code should not use them.
-(`bool` is not in that list: it is the Gecko name.)
+There are no uppercase aliases: `String`, `Number`, `Int`, `Bool`,
+`Byte` and `Any` are undefined names. Spellings inherited from the
+backing representation (`float`, `float64`, `interface{}`) are accepted
+where a type is expected; new Gecko code should not use them.
 
 Composite and generic types keep their structure; only the element names
 follow the rules above.
@@ -1520,7 +1518,7 @@ Invalid values fail with a manifest diagnostic naming the file and listing the
 valid choices. `gecko fmt` is mode-independent and never expands shorthand
 literals, so formatted files remain byte-for-byte idempotent.
 
-## Errors
+## More diagnostics
 
 ```text
 main.gk:5:4: super requires a class with extends

@@ -175,26 +175,13 @@ if (err != null) {
 }
 ```
 
-### Grouped declarations with `:` must be multiline
+### `iota` constant groups become enums
 
-`gecko fmt` accepts a one-line annotated group, but the generated Go does not:
-
-```gecko
-var (
-	verbose: bool
-	count: int = 3
-)
-```
-
-is valid. `var ( verbose: bool; count: int = 3 )` fails at build time with:
-
-```text
-./main.go:10:7: syntax error: unexpected :, expected type
-gecko: exit status 1
-```
-
-Use one annotated declaration per line, or drop the annotation and let Gecko
-infer the type. The same applies to one-line `const ( A: int = iota; B )`.
+A Go `const ( A Kind = iota; B; C )` closed set is a Gecko nominal
+`enum Kind { A, B, C }`: variants are not integers, the zero value is
+the first variant, and `switch` over it must be exhaustive. Keep
+`iota` only where the numeric values themselves are the API (bit flags,
+wire codes).
 
 ### Loop variables: bare, var, never const
 
@@ -265,7 +252,8 @@ of the `fmt` formatting family: statement writes, string context formats
 without writing, and the `error(...)` constructor builds an error with its
 cause (`` return error(`load ${name}`, err) ``, `` throw `load failed: ${err}` ``).
 Print never builds an error. Expressions, a ternary inside the expression, and nested
-templates are supported; plain backtick strings stay raw.
+templates are supported; a plain backtick string is a template with
+nothing to interpolate (escapes live in double quotes).
 
 ```gecko
 var name = "Gecko"
@@ -334,7 +322,8 @@ Or collect the public names in one end-of-file list:
 Export an interface as a whole with `export { Type }`; its fields are exported with
 it and must not be exported by name. For a class, export the type **and** each
 field/method consumers need. The frontend generates an exported `New<Class>`
-constructor helper, so cross-package code calls `model.NewPerson("Ana")`; do not
+constructor helper; cross-package code constructs with
+`new model.Person("Ana")` or `model.NewPerson("Ana")`. Do not
 write your own `NewPerson` or you will get `NewPerson redeclared in this block`.
 See `syntax.md` for all ES import forms.
 
@@ -342,7 +331,8 @@ See `syntax.md` for all ES import forms.
 
 `import fmt from "fmt"`, `import strings from "strings"`, and similar ES default
 imports are valid in Gecko today. Do not "fix" them into a Gecko-specific
-standard library; none exists yet. The rule is about source syntax and project
+standard library: the shipped stdlib is Gecko, but its package names and
+APIs keep their familiar spellings. The rule is about source syntax and project
 tooling, not about banning Go libraries. A bare quoted module path after
 `import` is not valid Gecko; use an ES-style `from` import.
 
@@ -395,7 +385,10 @@ the leaked `swindler` constructs immediately:
 rg -n ':=' --glob '*.gk' .
 rg -n '\bstruct\b' --glob '*.gk' .
 rg -n '\b(if|for|switch)\s+[^{(]' --glob '*.gk' .
-rg -n '^\s*(case|default):' --glob '*.gk' .
+rg -n '^\s*default:' --glob '*.gk' .
+rg -n '\bboolean\b' --glob '*.gk' .
+rg -n 'for \(;;\)' --glob '*.gk' .
+rg -n ',\s*[A-Za-z_]+\s*=\s*range\b' --glob '*.gk' .
 rg -n 'func[^\n]*\([^)]*[A-Za-z_]\s+[A-Za-z_]' --glob '*.gk' .
 ```
 
@@ -483,16 +476,16 @@ once any imports are written as ES-style `from` imports:
 - [ ] Declare interface/class names and `extends` parents in PascalCase.
 - [ ] Add `:` to every written type: variables, parameters, results, receivers,
       fields, generics, function types. Use lowercase canonical primitive
-      names (`string`, `number`, `bool`, `int`, `byte`, `any`); uppercase
-      aliases are legacy. In grouped `var`/`const`, keep each annotated name on
-      its own line.
+      names (`string`, `number`, `bool`, `int`, `byte`, `any`); `boolean`
+      and uppercase aliases are errors.
 - [ ] If a `PascalCase` interface field is used in a literal, export the whole
       interface (`export { Type }`) or use lowercase fields. For a class field,
       export the class and the field separately.
 - [ ] Parenthesize `if`, `else if`, `for`, `while`, and `switch`; leave
       `select` unparenthesized.
 - [ ] Brace every `case` and `default`.
-- [ ] Predeclare range and classic-loop variables.
+- [ ] Loop variables use the header forms (bare reuses/creates, `var`
+      loop-scoped, pair `for (k, v of xs)`, infinite `for (true)`).
 - [ ] Remove `fallthrough`.
 - [ ] Replace `struct` with `interface Name { Field: Type }`.
 - [ ] Redesign Go behavioral interfaces.

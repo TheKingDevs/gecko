@@ -360,7 +360,7 @@ Scripts belong to the manifest and are executed by `gpm`:
 {
   "scripts": {
     "start": "gecko run",
-    "dev": "gecko run",
+    "dev": "gecko run -fast main.gk",
     "build": "gecko build",
     "check": "gecko fmt -w . && gecko build"
   }
