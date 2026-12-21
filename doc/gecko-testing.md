@@ -106,16 +106,29 @@ gecko test -fast                    # dev-only fast tier (see below)
 gecko run -fast                     # same tier for running the program
 ```
 
-`-fast` is the dev-only fast tier: every package compiles without
-optimization or inlining. On a real program (a dozen local packages over
-`net/http`, `database/sql`, `encoding/json` and friends) it measured
-about a third off cold and incremental builds, at roughly a sixth
-slower runtime. Semantics do not change — bounds checks, panic/recover
-and try/catch/finally unwinding behave exactly as in the optimized
-tier, so a fast run that passes means the same program. It exists only
-on `gecko run` and `gecko test`: `gecko build` rejects `-fast` and
-always produces the optimized binary, so the fast tier can never be
-shipped by accident.
+`-fast` is the dev-only fast tier. It never turns optimization off:
+most of the standard library compiles without inlining (`-l`), while
+your code, the runtime, internal and vendored packages and a maintained
+set of hot standard packages (JSON, sha256, gzip, `fmt`, `strings`,
+`sync`, `time`, `os` and friends) stay fully optimized. On a real
+program (13 local packages over `net/http`, `database/sql`,
+`encoding/json`, sha256 and gzip) that measured 14.3% less cold-build
+CPU (115.6s to 99.1s) with runtime unchanged within noise. Disabling
+inlining everywhere was faster still to build (-24.3% cold CPU) but
+cost +69% runtime on a std-heavy workload and +43% on user code, which
+is why the tier is selective. The trade is incremental builds: a
+leaf/core change can cost more than under `-l` everywhere, because the
+optimized packages still recompile at full cost when invalidated. A
+program whose hot loop lives in a standard package outside the hot set
+(`net/http` and `regexp` are the obvious examples) still pays `-l`
+there and can run slower under `-fast`.
+
+Semantics do not change — bounds checks, checkptr, panic/recover and
+try/catch/finally unwinding behave exactly as in the optimized tier,
+so a fast run that passes means the same program. It exists only on
+`gecko run` and `gecko test`: `gecko build` rejects `-fast` and always
+produces the optimized binary, so the fast tier can never be shipped
+by accident.
 
 The test binaries compile in parallel (bounded by `GKMAXPROCS`, else
 the machine width), then cases run sequentially, package by package,

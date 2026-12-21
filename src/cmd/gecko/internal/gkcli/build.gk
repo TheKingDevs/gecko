@@ -237,16 +237,61 @@ func (s: *Service) Fmt(args: []string): error {
 
 /**
  * fastDriverArgs is the dev-only fast tier for `gecko run -fast` and
- * `gecko test -fast`: every package compiles without optimization or
- * inlining, which measured about a third off cold and incremental
- * builds on a real program, at roughly a sixth slower runtime.
- * Semantics do not change: bounds checks, checkptr, panic/recover and
- * try/catch/finally unwinding stay exactly as in the optimized tier,
- * so a fast run that passes means the same program. `gecko build`
- * never takes this tier; the shipped binary is always optimized.
+ * `gecko test -fast`. It does not turn optimization off anywhere:
+ * `-l` only disables inlining, and only for most of the standard
+ * library. User code (and dependencies) match no pattern below and
+ * stay fully optimized, as do the runtime, internal and vendored
+ * packages and the hot standard-library set listed after them.
+ *
+ * Order is the mechanism: when several `-gcflags` patterns match a
+ * package, the last one wins, and a pattern with an empty value
+ * (`-gcflags=fmt=`) clears flags set by an earlier pattern. So the
+ * first entry puts all of std under `-l`, and every later entry
+ * carves one package or subtree back out to the optimized default.
+ * The vendored carve-out must name `vendor/golang.org/x/...` in
+ * full; a bare `vendor/...` pattern does not match those packages.
+ *
+ * Why not `-l` everywhere? Measured on a real program (13 local
+ * packages over net/http, database/sql, encoding/json, sha256 and
+ * gzip): `all=-l` cut cold-build CPU by 24.3% but cost +69%
+ * runtime on a std-heavy workload and +43% on user code. This
+ * selective form kept a 14.3% cold-build CPU cut (115.6s to 99.1s)
+ * with runtime unchanged within noise (-0.9% std-heavy, -0.9%
+ * user code). The trade is incremental builds: a leaf/core change
+ * measured about 1.7-1.8s CPU here against about 1.2s for
+ * `all=-l`, because the optimized packages still recompile at full
+ * cost when they are invalidated.
+ *
+ * Caveat: the hot set is a maintained list, not a law. A program
+ * whose hot loop lives in a standard package outside it (net/http
+ * and regexp are the obvious examples) still pays `-l` there and
+ * can run slower under -fast; add such a package here, with a
+ * measurement, rather than widening the tier back to everything.
+ *
+ * Semantics do not change: bounds checks, checkptr, panic/recover
+ * and try/catch/finally unwinding stay exactly as in the optimized
+ * tier, so a fast run that passes means the same program.
+ * `gecko build` never takes this tier; the shipped binary is
+ * always optimized.
  */
 func fastDriverArgs(): []string {
-	return []string{"-gcflags=all=-N", "-gcflags=all=-l"}
+	return []string{
+		"-gcflags=std=-l", "-gcflags=runtime/...=", "-gcflags=internal/...=",
+		"-gcflags=vendor/golang.org/x/...=", "-gcflags=encoding/json/...=", "-gcflags=encoding=",
+		"-gcflags=encoding/binary=", "-gcflags=encoding/base64=", "-gcflags=encoding/hex=",
+		"-gcflags=crypto/sha256=", "-gcflags=crypto=", "-gcflags=crypto/internal/fips140/sha256=",
+		"-gcflags=crypto/internal/fips140hash=", "-gcflags=crypto/internal/fips140=", "-gcflags=crypto/hmac=",
+		"-gcflags=crypto/subtle=", "-gcflags=crypto/internal/constanttime=", "-gcflags=compress/flate=",
+		"-gcflags=compress/gzip=", "-gcflags=hash/...=", "-gcflags=reflect=",
+		"-gcflags=fmt=", "-gcflags=bytes=", "-gcflags=strings=",
+		"-gcflags=strconv=", "-gcflags=unicode/utf8=", "-gcflags=unicode=",
+		"-gcflags=unicode/utf16=", "-gcflags=sort=", "-gcflags=slices=",
+		"-gcflags=maps=", "-gcflags=cmp=", "-gcflags=sync/...=",
+		"-gcflags=time=", "-gcflags=io/...=", "-gcflags=bufio=",
+		"-gcflags=math/bits=", "-gcflags=math=", "-gcflags=errors=",
+		"-gcflags=context=", "-gcflags=os=", "-gcflags=syscall=",
+		"-gcflags=log/...=", "-gcflags=path=", "-gcflags=path/filepath=",
+	}
 }
 
 /**
@@ -287,7 +332,7 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	var moduleFlag: *string = flags.String("module", "", "module path for the generated build")
 	var osFlag: *string = flags.String("os", "", "target operating system (GKOS)")
 	var archFlag: *string = flags.String("arch", "", "target architecture (GKARCH)")
-	var fastFlag: *bool = flags.Bool("fast", false, "dev-only fast build: no optimization or inlining")
+	var fastFlag: *bool = flags.Bool("fast", false, "dev-only fast build: most of std without inlining, user code optimized")
 	var err: error
 	if (err = parseFlags(flags, args, map[string]bool{"o": true, "module": true, "os": true, "arch": true, "fast": false}); err != null) {
 		return err
