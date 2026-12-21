@@ -1181,6 +1181,7 @@ check_type_error_diagnostic
 check_gkdoc_hint
 check_missing_type_default
 check_invalid throw-null 'main.gk:4:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid/throw_null.gk'
+check_invalid string-int 'main.gk:5:17 string(code) does not turn an int into text: use strconv.Itoa(code) for the decimal text (import strconv from "strconv"), or string(rune(code)) for the character it names' 'invalid/string_int.gk'
 check_invalid slice-compare 'main.gk:6:11 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid/slice_compare.gk'
 check_invalid missing-method 'main.gk:11:12 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid/missing_method.gk'
 check_invalid enum 'main.gk:6:2 duplicate variant Red in enum Color' 'invalid/enum.gk'

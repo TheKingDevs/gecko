@@ -401,6 +401,9 @@ Compiler diagnostics are framed on the original source in the names as
 written, with the correction named, the same as frontend diagnostics:
 generated names, staged paths and backend vocabulary never reach the
 user, and secondary errors caused by the first are not repeated.
+`string(n)` with an integer other than `byte`/`rune` is rejected
+teaching both readings: `strconv.Itoa(n)` for the decimal text and
+`string(rune(n))` for the character it names.
 
 ### Block-terminated statements {#block-terminated-statements}
 

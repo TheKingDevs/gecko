@@ -14102,6 +14102,17 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 		return "cannot index " + receiver + ": it has type " + gkDiagPlainType(idxTyp) +
 			", which is not a slice, array, map or string"
 	}
+	if (strings.HasPrefix(msg, "cannot convert ") &&
+		strings.Contains(msg, "have type byte or rune")) {
+		// string(int) is the one conversion whose two readings
+		// (decimal text, character) the compiler cannot choose
+		// between; teach both spellings instead of its cause.
+		var text, want, got = gkDiagStringInt(msg)
+		diag.code = "GK1024"
+		diag.expected = want
+		diag.received = got
+		return text
+	}
 	if (strings.HasPrefix(msg, "cannot use ")) {
 		var text, want, got = gkDiagCannotUse(msg)
 		// Same category, same code as the frontend literal check:
@@ -14444,6 +14455,126 @@ func gkDiagCannotConvert(msg: string): string {
 		out = out + ": it is " + gkDiagPlainType(typ)
 	}
 	return out
+}
+
+/**
+ * gkDiagStringInt rephrases the string(int) refusal. The compiler
+ * only accepts a byte or a rune there, because an integer has two
+ * honest readings as text and it cannot pick one: the decimal digits
+ * (strconv.Itoa and its wider siblings, chosen by the integer kind
+ * the compiler named) and the character with that code point
+ * (string(rune(...))). The diagnostic teaches both, with the import
+ * the decimal spelling needs.
+ */
+func gkDiagStringInt(msg: string): (text: string, want: string, got: string) {
+	// "cannot convert code (variable of type int) to type string:
+	// argument must have type byte or rune with go1.28 or later"
+	var rest: string = strings.TrimPrefix(msg, "cannot convert ")
+	var value: string = rest
+	var described: string = ""
+	var at: int = strings.Index(rest, " (")
+	if (at > 0) {
+		value = rest[:at]
+		rest = rest[at+2:]
+		var close: int = strings.Index(rest, ") to type ")
+		if (close > 0) {
+			described = rest[:close]
+			rest = rest[close+len(") to type "):]
+		}
+	}
+	want = rest
+	var at2: int = strings.Index(rest, ": argument")
+	if (at2 > 0) {
+		want = rest[:at2]
+	}
+	want = gkDiagPlainType(want)
+	// Longest first, so int64 is never read as int.
+	var kinds: []string = []string{
+		"uintptr", "uint64", "uint32", "uint16", "uint8",
+		"int64", "int32", "int16", "int8", "uint", "int",
+	}
+	var kind: string = ""
+	var candidate: string
+	for (candidate of kinds) {
+		if (gkDiagHasWord(described, candidate)) {
+			kind = candidate
+			break
+		}
+	}
+	got = kind
+	if (got == "") {
+		got = "int"
+	}
+	// A defined integer type ("variable of int type Code") converts
+	// through its underlying kind first.
+	var defined: bool = kind != "" &&
+		strings.Contains(described, " "+kind+" type ")
+	var decimal: string
+	switch (kind) {
+	case "int": {
+		if (defined) {
+			decimal = "strconv.Itoa(int(" + value + "))"
+		} else {
+			decimal = "strconv.Itoa(" + value + ")"
+		}
+	}
+	case "int8", "int16", "int32": {
+		decimal = "strconv.Itoa(int(" + value + "))"
+	}
+	case "int64": {
+		if (defined) {
+			decimal = "strconv.FormatInt(int64(" + value + "), 10)"
+		} else {
+			decimal = "strconv.FormatInt(" + value + ", 10)"
+		}
+	}
+	case "uint64": {
+		if (defined) {
+			decimal = "strconv.FormatUint(uint64(" + value + "), 10)"
+		} else {
+			decimal = "strconv.FormatUint(" + value + ", 10)"
+		}
+	}
+	case "uint", "uintptr", "uint8", "uint16", "uint32": {
+		decimal = "strconv.FormatUint(uint64(" + value + "), 10)"
+	}
+	default {
+		decimal = "strconv.Itoa(int(" + value + "))"
+	}
+	}
+	var character: string = "string(rune(" + value + "))"
+	if (want != "string") {
+		decimal = want + "(" + decimal + ")"
+		character = want + "(rune(" + value + "))"
+	}
+	var article: string = "an"
+	if (got == "uint" || strings.HasPrefix(got, "uint")) {
+		article = "a"
+	}
+	text = want + "(" + value + ") does not turn " + article + " " + got +
+		" into text: use " + decimal +
+		" for the decimal text (import strconv from \"strconv\"), or " +
+		character + " for the character it names"
+	return text, want, got
+}
+
+// gkDiagHasWord reports whether word appears in text as a whole word.
+func gkDiagHasWord(text: string, word: string): bool {
+	var at: int = 0
+	for (true) {
+		var found: int = strings.Index(text[at:], word)
+		if (found < 0) {
+			return false
+		}
+		var start: int = at + found
+		var end: int = start + len(word)
+		var beforeOk: bool = start == 0 || !gkIsDiagIdentByte(text[start-1])
+		var afterOk: bool = end == len(text) || !gkIsDiagIdentByte(text[end])
+		if (beforeOk && afterOk) {
+			return true
+		}
+		at = start + 1
+	}
 }
 
 /**

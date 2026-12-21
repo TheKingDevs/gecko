@@ -807,7 +807,14 @@ line breaks and interpolation belong to backticks.
 `len(s)` counts bytes, not characters: `len("é")` is 2 and `len("🦎")`
 is 4. Count characters with `utf8.RuneCountInString(s)` from
 `unicode/utf8` (1 for both examples), and iterate runes with
-`for (r of s)`, where `r` is a rune (`string(r)` renders it).
+`for (r of s)`, where `r` is a rune (`string(r)` renders it). Only a
+`byte` or a `rune` converts to a string that way: `string(n)` with an
+`int` is a compile error, because the digits and the character are
+different readings — write `strconv.Itoa(n)` (with
+`import strconv from "strconv"`) for the decimal text, or
+`string(rune(n))` for the character it names. The
+diagnostic names both spellings, with the wider `strconv` form the
+integer kind needs.
 
 A backtick string with `${...}` is a template string. It accepts a variable,
 an expression, a string expression, a ternary, and even another template
