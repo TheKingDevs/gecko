@@ -517,6 +517,125 @@ for mode in "" "-fast"; do
 	fi
 done
 
+# 14. Diagnostics battery: the evaluated error cases render the same
+# headline in text and as one JSON object per diagnostic with -json
+# (schemaVersion 1). The incompatible-types case carries the stable
+# code GK1024 with expected/received/help in both forms.
+proj="$tmp/diag"
+new_project "$proj"
+diag_case() { # diag_case <name> <source> <text-substring> <json-substring>
+	printf '%s' "$2" >"$proj/main.gk"
+	out="$(run_gecko "$proj" build 2>&1)"
+	code=$?
+	check "diag $1 text" 1 "$code" "$3" "$out"
+	out="$(run_gecko "$proj" build -json 2>&1)"
+	code=$?
+	check "diag $1 json" 1 "$code" "$4" "$out"
+}
+diag_case type-print 'package main
+
+func main() {
+	var age: int = "twenty"
+	println(age)
+}
+' 'error[GK1024]: incompatible types in age' '"code":"GK1024","message":"incompatible types in age","file":"main.gk","line":4,"column":17,"endColumn":25,"expected":"int","received":"string","help":"convert the value to an integer'
+diag_case null 'package main
+
+interface User { name: string }
+
+func main() {
+	var user: User? = null
+	println(user.name)
+}
+' "use 'user?.name'" '"schemaVersion":1,"severity":"error","message":"\"user\" is always null here'
+diag_case enum 'package main
+
+enum Color { Red, Green, Blue }
+
+func main() {
+	var c: Color = Color.Red
+	switch (c) {
+	case Color.Red: { println("r") }
+	case Color.Green: { println("g") }
+	}
+}
+' 'missing Color.Blue' 'switch over Color is not exhaustive: missing Color.Blue'
+diag_case loop-old 'package main
+
+func main() {
+	for () { break }
+}
+' "use 'for (true) { ... }'" 'for () is not an infinite loop'
+diag_case boolean 'package main
+
+func main() {
+	var ok: boolean = true
+	println(ok)
+}
+' 'boolean is not a type in Gecko: use bool' '"message":"boolean is not a type in Gecko: use bool"'
+diag_case export 'package main
+
+export { missing }
+
+func main() {}
+' 'cannot export "missing"' 'cannot export \"missing\"'
+diag_case undefined 'package main
+
+func main() {
+	println(nope)
+}
+' 'undefined: nope' '"message":"undefined: nope'
+diag_case span-string 'package main
+
+func f(): int {
+	return "twenty"
+}
+
+func main() { println(f()) }
+' 'error[GK1024]: cannot use "twenty" as int' '"code":"GK1024"'
+diag_case selector 'package main
+
+class Dog {
+	speak() { println("au") }
+}
+
+func main() {
+	var d = new Dog()
+	d.speek()
+}
+' 'has no field or method "speek"' 'has no field or method \"speek\"'
+diag_case syntax-eof 'package main
+
+func main( {
+' 'missing function body' '"message":"missing function body"'
+diag_case cannot-use 'package main
+
+func take(n: int) {}
+
+func main() {
+	take("x")
+}
+' 'error[GK1024]: cannot use "x" as int' '"expected":"int","received":"string"'
+# Multiple driver errors: JSON is one object per line.
+printf 'package main\n\nfunc main() {\n\tprintln(nope)\n\tprintln(alsono)\n}\n' >"$proj/main.gk"
+out="$(run_gecko "$proj" build -json 2>&1)"
+code=$?
+lines="$(grep -c '^{"schemaVersion":1' <<<"$out")"
+if [[ "$code" == 1 && "$lines" -ge 2 ]]; then
+	echo "ok: diag multiple json lines"
+else
+	echo "FAIL: diag multiple json lines (exit $code, $lines objects)" >&2
+	echo "$out" >&2
+	fail=1
+fi
+# gecko test -json: compile diagnostics as JSON, results stay text.
+printf 'package main\n\nfunc main() {}\n' >"$proj/main.gk"
+printf 'package main\n\nimport { expect } from "gecko/test"\n\nfunc TestBroken() {\n\texpect(missingSymbol()).toBe(1)\n}\n' >"$proj/main.test.gk"
+out="$(run_gecko "$proj" test -json 2>&1)"
+code=$?
+check "diag test json" 1 "$code" '"schemaVersion":1,"severity":"error","message":"undefined: missingSymbol' "$out"
+rm -f "$proj/main.test.gk"
+
 if [[ "$fail" != 0 ]]; then
 	echo "test-check: FAILED" >&2
 	exit 1

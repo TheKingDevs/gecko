@@ -40,6 +40,13 @@ interface GkToken {
 	end: int
 }
 
+/**
+ * GkError is one structured diagnostic. Code, expected, received and
+ * help are optional: they are set only where the category is clear
+ * enough to promise them (the code catalog grows category by
+ * category, never message by message). The same fields feed the
+ * text frame and the -json output, so the two cannot diverge.
+ */
 interface GkError {
 	sourceFile: string
 	line: int
@@ -48,6 +55,10 @@ interface GkError {
 	src: []byte
 	start: int
 	end: int
+	code: string
+	expected: string
+	received: string
+	help: string
 }
 
 const (
@@ -75,19 +86,33 @@ const (
  */
 func (e: *GkError) Error(): string {
 	var label, detail = gkErrorLabel(e.msg)
+	if (e.code != "") {
+		label = "error[" + e.code + "]"
+	}
 	var labelColor: string = gkColorBold + gkColorBrightMagenta
-	if (label == "error") {
+	if (label == "error" || e.code != "") {
 		labelColor = gkColorBold + gkColorBrightRed
 	}
 	var head: string = gkPaint(labelColor, label) + ": " + gkPaintMessage(detail)
+	var out: string = head
 	var snippet: string = e.snippet()
-	if (snippet == "") {
-		if (e.sourceFile == "" || e.line <= 0) {
-			return head
-		}
-		return head + "\n" + gkLocation(e.sourceFile, e.line, e.col)
+	if (snippet != "") {
+		out = out + "\n" + snippet
+	} else if (e.sourceFile != "" && e.line > 0) {
+		out = out + "\n" + gkLocation(e.sourceFile, e.line, e.col)
 	}
-	return head + "\n" + snippet
+	// Structured detail renders after the frame, one field per line,
+	// only when present: the frame itself is unchanged.
+	if (e.expected != "") {
+		out = out + "\nexpected: " + e.expected
+	}
+	if (e.received != "") {
+		out = out + "\nreceived: " + e.received
+	}
+	if (e.help != "") {
+		out = out + "\nhelp: " + gkPaintMessage(e.help)
+	}
+	return out
 }
 
 /**
@@ -1466,7 +1491,43 @@ func (s: *GkAnnotationScanner) checkVarType(name: GkToken, typeTokens: []GkToken
 	if (first >= last) {
 		return
 	}
-	s.failSpan(s.tokens[first], s.tokens[last-1], `TypeError: Expected a value ${expected} in ${name.text}`)
+	var received: string = actual
+	if (received == "float64") {
+		received = "number"
+	}
+	s.failSpan(s.tokens[first], s.tokens[last-1], `incompatible types in ${name.text}`)
+	if (var diagErr, ok = s.err.(*GkError); ok) {
+		diagErr.code = "GK1024"
+		diagErr.expected = expected
+		diagErr.received = received
+		diagErr.help = gkTypeMismatchHelp(expected, received)
+	}
+}
+
+/**
+ * gkTypeMismatchHelp names the conversion that fixes a literal
+ * mismatch, in the direction the declaration asks for.
+ */
+func gkTypeMismatchHelp(expected: string, received: string): string {
+	switch (expected) {
+	case "int": {
+		if (received == "string") {
+			return "convert the value to an integer, for example with strconv.Atoi, or change the declared type"
+		}
+	}
+	case "number": {
+		if (received == "string") {
+			return "convert the value to a number, for example with strconv.ParseFloat, or change the declared type"
+		}
+	}
+	case "string": {
+		return "convert the value to a string, for example with a template string, or change the declared type"
+	}
+	case "bool": {
+		return "use a bool value (true or false) or change the declared type"
+	}
+	}
+	return "change the value to " + expected + " or change the declared type"
 }
 
 /**
@@ -13309,6 +13370,10 @@ interface GkDiag {
 	msg: string
 	notes: []string
 	source: *DiagSource
+	code: string
+	expected: string
+	received: string
+	help: string
 }
 
 // ClassNames lists the classes a name map knows.
@@ -13326,14 +13391,110 @@ func (m: *NameMap) ClassNames(): []string {
 }
 
 /**
+ * Diagnostic is the structured form of one diagnostic: the contract
+ * behind `-json` output for IDEs and AI agents. One JSON object per
+ * diagnostic, one per line. SchemaVersion versions the contract;
+ * fields are only added within a version, never renamed or removed.
+ * Code, expected, received and help are present only where the
+ * category is clear enough to promise them. File is the path as the
+ * toolchain knows it; line/column are 1-based and endColumn is the
+ * column just past the underlined span on the same line.
+ */
+interface Diagnostic {
+	SchemaVersion: int `json:"schemaVersion"`
+	Severity: string `json:"severity"`
+	Code: string `json:"code,omitempty"`
+	Message: string `json:"message"`
+	File: string `json:"file,omitempty"`
+	Line: int `json:"line,omitempty"`
+	Column: int `json:"column,omitempty"`
+	EndColumn: int `json:"endColumn,omitempty"`
+	Expected: string `json:"expected,omitempty"`
+	Received: string `json:"received,omitempty"`
+	Help: string `json:"help,omitempty"`
+}
+
+// DiagSchemaVersion is the current -json diagnostic contract version.
+const DiagSchemaVersion = 1
+
+/**
+ * DiagnosticsError carries structured diagnostics plus their text
+ * rendering, so a caller can print either form from one failure.
+ */
+interface DiagnosticsError {
+	Diagnostics: []Diagnostic
+	Text: string
+}
+
+func (e: *DiagnosticsError) Error(): string {
+	return e.Text
+}
+
+/**
+ * DiagnosticsOf extracts structured diagnostics from an error: a
+ * frontend diagnostic, or a driver failure carrying several.
+ * The second result is false for errors with no diagnostic shape.
+ */
+func DiagnosticsOf(err: error): ([]Diagnostic, bool) {
+	var diagErr: *DiagnosticsError
+	var ok: bool
+	if (diagErr, ok = err.(*DiagnosticsError); ok) {
+		return diagErr.Diagnostics, true
+	}
+	var gkErr: *GkError
+	if (gkErr, ok = err.(*GkError); ok) {
+		return []Diagnostic{gkErr.diagnostic()}, true
+	}
+	return null, false
+}
+
+// diagnostic is the structured form of this frontend diagnostic.
+func (e: *GkError) diagnostic(): Diagnostic {
+	var _, detail = gkErrorLabel(e.msg)
+	var endColumn: int = 0
+	if (e.col > 0 && e.end > e.start && e.start >= 0 && e.end <= len(e.src)) {
+		endColumn = e.col + len([]rune(string(e.src[e.start:e.end])))
+	}
+	return Diagnostic{
+		SchemaVersion: DiagSchemaVersion, Severity: "error",
+		Code: e.code, Message: detail, File: gkDisplayPath(e.sourceFile),
+		Line: e.line, Column: e.col, EndColumn: endColumn,
+		Expected: e.expected, Received: e.received, Help: e.help,
+	}
+}
+
+/**
+ * MarshalDiagnostics renders diagnostics as JSON lines: one object
+ * per diagnostic, each terminated by a newline.
+ */
+func MarshalDiagnostics(diags: []Diagnostic): string {
+	var out: strings.Builder
+	var diag: Diagnostic
+	for (diag of diags) {
+		var data, err = json.Marshal(diag)
+		if (err != null) {
+			continue
+		}
+		out.Write(data)
+		out.WriteString("\n")
+	}
+	return out.String()
+}
+
+/**
  * TranslateDiagnostics rewrites raw driver output as Gecko
  * diagnostics. Package header lines are dropped, secondary errors
  * that only restate a primary one in lowered names are dropped,
  * and the result is capped so a broken build stays readable.
  */
-func TranslateDiagnostics(output: string, ctx: DiagContext): string {
+/**
+ * gkCollectDiags is the one parse/translate pipeline behind both
+ * renderings: kept diagnostics (translated, deduplicated), plain
+ * lines that carried no location, and whether the driver crashed.
+ */
+func gkCollectDiags(output: string, ctx: DiagContext): (kept: []*GkDiag, plain: []string, crashed: bool) {
 	var diags: []*GkDiag = []*GkDiag{}
-	var plain: []string = []string{}
+	plain = []string{}
 	var lines: []string = strings.Split(output, "\n")
 	var i: int
 	for (i = 0; i < len(lines); i++) {
@@ -13360,7 +13521,7 @@ func TranslateDiagnostics(output: string, ctx: DiagContext): string {
 		}
 		plain = append(plain, line)
 	}
-	var kept: []*GkDiag = []*GkDiag{}
+	kept = []*GkDiag{}
 	var seen: map[string]bool = map[string]bool{}
 	var diag2: *GkDiag
 	for (diag2 of diags) {
@@ -13376,6 +13537,13 @@ func TranslateDiagnostics(output: string, ctx: DiagContext): string {
 		seen[key] = true
 		kept = append(kept, diag2)
 	}
+	crashed = strings.Contains(output, "\ngoroutine ") ||
+		strings.Contains(output, "internal compiler error")
+	return kept, plain, crashed
+}
+
+func TranslateDiagnostics(output: string, ctx: DiagContext): string {
+	var kept, plain, crashed = gkCollectDiags(output, ctx)
 	var out: []string = []string{}
 	var shown: int = 0
 	for (diag2 of kept) {
@@ -13392,8 +13560,6 @@ func TranslateDiagnostics(output: string, ctx: DiagContext): string {
 	// the stack is not a name the user wrote and never reaches them.
 	// The panic message itself is useful, so it survives scrubbed as
 	// one internal-compiler-error line instead of a bare failure.
-	var crashed: bool = strings.Contains(output, "\ngoroutine ") ||
-	strings.Contains(output, "internal compiler error")
 	var line2: string
 	for (line2 of plain) {
 		if (crashed) {
@@ -13408,6 +13574,80 @@ func TranslateDiagnostics(output: string, ctx: DiagContext): string {
 		out = append(out, gkCrashLine(output, ctx))
 	}
 	return strings.Join(out, "\n")
+}
+
+/**
+ * CollectDiagnostics is TranslateDiagnostics in structured form:
+ * every kept diagnostic (the text rendering caps at 20 for humans;
+ * machines get them all), plain driver lines as message-only
+ * diagnostics, and a crash as one internal-compiler-error object.
+ */
+func CollectDiagnostics(output: string, ctx: DiagContext): []Diagnostic {
+	var kept, plain, crashed = gkCollectDiags(output, ctx)
+	var diags: []Diagnostic = []Diagnostic{}
+	var diag: *GkDiag
+	for (diag of kept) {
+		diags = append(diags, diag.diagnostic())
+	}
+	if (!crashed) {
+		var line: string
+		for (line of plain) {
+			var msg: string = gkScrubDiagNames(line, ctx, "")
+			if (strings.TrimSpace(msg) != "") {
+				diags = append(diags, Diagnostic{
+					SchemaVersion: DiagSchemaVersion, Severity: "error", Message: msg,
+				})
+			}
+		}
+	}
+	if (crashed) {
+		var found: bool = false
+		var diag2: Diagnostic
+		for (diag2 of diags) {
+			if (strings.Contains(diag2.Message, "internal compiler error")) {
+				found = true
+			}
+		}
+		if (!found) {
+			diags = append(diags, Diagnostic{
+				SchemaVersion: DiagSchemaVersion, Severity: "error",
+				Message: gkCrashLine(output, ctx),
+			})
+		}
+	}
+	return diags
+}
+
+// diagnostic is the structured form of one translated driver diagnostic.
+func (diag: *GkDiag) diagnostic(): Diagnostic {
+	var file: string = diag.file
+	var endColumn: int = 0
+	if (diag.source != null) {
+		file = gkDisplayPath(diag.source.Path)
+		var col: int = diag.col
+		if (col <= 0) {
+			col = 1
+		}
+		var lineStart, lineEnd = gkLineBounds(diag.source.Src, diag.line)
+		var start: int = lineStart + col - 1
+		if (lineStart >= 0 && start >= lineStart && start < lineEnd) {
+			var end: int = start
+			while (end < lineEnd && gkIsDiagIdentByte(diag.source.Src[end])) {
+				end++
+			}
+			if (end == start) {
+				end = start + 1
+			}
+			endColumn = col + len([]rune(string(diag.source.Src[start:end])))
+		}
+	}
+	var _, detail = gkErrorLabel(diag.msg)
+	return Diagnostic{
+		SchemaVersion: DiagSchemaVersion, Severity: "error",
+		Code: diag.code, Message: detail, File: file,
+		Line: diag.line, Column: diag.col, EndColumn: endColumn,
+		Expected: diag.expected, Received: diag.received, Help: diag.help,
+	}
 }
 
 /**
@@ -13513,7 +13753,11 @@ func gkDiagSourceFor(path: string, ctx: DiagContext): *DiagSource {
 // gkRenderDiag frames one diagnostic on its original source.
 func gkRenderDiag(diag: *GkDiag): string {
 	if (diag.source == null) {
-		return "error: " + diag.msg
+		var bare: *GkError = &GkError{
+			msg: diag.msg, code: diag.code, expected: diag.expected,
+			received: diag.received, help: diag.help,
+		}
+		return bare.Error()
 	}
 	var col: int = diag.col
 	if (col <= 0) {
@@ -13531,9 +13775,19 @@ func gkRenderDiag(diag: *GkDiag): string {
 			end = start + 1
 		}
 	}
+	// Driver messages already name expected/received in the sentence
+	// ("cannot use x as int: it has type string"); the structured
+	// fields are for -json there, and only render as lines when a
+	// help line accompanies them.
+	var expected, received = (diag.expected), (diag.received)
+	if (diag.help == "") {
+		expected, received = "", ""
+	}
 	var err: *GkError = &GkError{
 		sourceFile: diag.source.Path, line: diag.line, col: col,
 		msg: diag.msg, src: diag.source.Src, start: start, end: end,
+		code: diag.code, expected: expected,
+		received: received, help: diag.help,
 	}
 	return err.Error()
 }
@@ -13849,7 +14103,15 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 			", which is not a slice, array, map or string"
 	}
 	if (strings.HasPrefix(msg, "cannot use ")) {
-		return gkDiagCannotUse(msg)
+		var text, want, got = gkDiagCannotUse(msg)
+		// Same category, same code as the frontend literal check:
+		// incompatible types is GK1024 wherever it is diagnosed.
+		if (want != "" && got != "" && want != got) {
+			diag.code = "GK1024"
+			diag.expected = want
+			diag.received = got
+		}
+		return text
 	}
 	if (strings.Contains(msg, " undefined (type ") &&
 		strings.Contains(msg, "has no field or method ")) {
@@ -14080,7 +14342,7 @@ func gkDiagListCount(list: string): int {
 }
 
 // gkDiagCannotUse rephrases "cannot use A (type T) as U value in C".
-func gkDiagCannotUse(msg: string): string {
+func gkDiagCannotUse(msg: string): (text: string, want: string, got: string) {
 	var rest: string = strings.TrimPrefix(msg, "cannot use ")
 	var value: string = rest
 	var typ: string = ""
@@ -14113,7 +14375,7 @@ func gkDiagCannotUse(msg: string): string {
 			rest = rest[at3+len(" as "):]
 		}
 	}
-	var want: string = rest
+	want = rest
 	var context: string = ""
 	var at4: int = strings.Index(rest, " value in ")
 	if (at4 > 0) {
@@ -14133,26 +14395,26 @@ func gkDiagCannotUse(msg: string): string {
 		// A brace literal converts to a class only where a
 		// declaration annotation names the class; an argument or
 		// a return constructs it.
-		return out + ": construct it with new " + strings.TrimPrefix(want, "*") +
-			"(...) instead of a literal"
+		return (out + ": construct it with new " + strings.TrimPrefix(want, "*") +
+			"(...) instead of a literal"), want, typ
 	}
 	if (typ != "" && typ != want) {
 		out = out + ": it has type " + typ
 	}
 	if (value == "the optional value") {
-		return out + "; give it a fallback with '??' or assert it with '!' first"
+		return out + "; give it a fallback with '??' or assert it with '!' first", want, typ
 	}
 	if (strings.HasPrefix(context, "argument to ")) {
-		return out + "; pass a " + want + " to " +
-		strings.TrimPrefix(context, "argument to ") + " instead"
+		return (out + "; pass a " + want + " to " +
+			strings.TrimPrefix(context, "argument to ") + " instead"), want, typ
 	}
 	if (context == "return statement") {
-		return out + "; return a " + want + " or change the declared result type"
+		return out + "; return a " + want + " or change the declared result type", want, typ
 	}
 	if (want != "" && typ != "") {
-		return out + "; change the declared type to " + typ + " or convert the value to " + want
+		return out + "; change the declared type to " + typ + " or convert the value to " + want, want, typ
 	}
-	return out
+	return out, want, typ
 }
 
 // gkDiagCannotConvert rephrases conversion errors.
@@ -14484,6 +14746,12 @@ export {
 	DiagSource,
 	DiagContext,
 	TranslateDiagnostics,
+	CollectDiagnostics,
+	Diagnostic,
+	DiagnosticsError,
+	DiagnosticsOf,
+	MarshalDiagnostics,
+	DiagSchemaVersion,
 	ScrubGeneratedNames,
 	ClassNames,
 }
