@@ -43,7 +43,7 @@ End users never need this: a Gecko distribution runs without Go.
 To build from this checkout, either:
   1. make bootstrap
      export PATH="\$PWD/.bootstrap/go-tip/bin:\$PATH"
-     make build        # or: make dist
+     make install      # builds the distribution and installs it into \$PREFIX (Termux) or ~/.local
      (needs a stable Go, git and network, once)
   2. GKBOOTSTRAP=/path/to/previous/gecko-distribution make build
 EOF
@@ -59,7 +59,7 @@ End users never need this: a Gecko distribution runs without Go.
 To build from this checkout, either:
   1. make bootstrap
      export PATH="\$PWD/.bootstrap/go-tip/bin:\$PATH"
-     make build        # or: make dist
+     make install      # builds the distribution and installs it into \$PREFIX (Termux) or ~/.local
      (uses your $actual_go plus git and network, once)
   2. GKBOOTSTRAP=/path/to/previous/gecko-distribution make build
 EOF

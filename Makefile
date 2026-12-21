@@ -434,11 +434,20 @@ smoke: build
 # Install the whole distribution under ~/.local: bin/gecko finds its
 # toolchain in ../libexec relative to itself, so copying only the two
 # binaries would install a CLI that cannot build anything.
+# Install the whole distribution (bin/ + libexec/) into a prefix:
+# $PREFIX when the environment provides one (Termux exports it, so
+# the tools land in $PREFIX/bin next to the libexec they drive),
+# ~/.local otherwise. PREFIX=... overrides. Copying bin/gecko alone
+# into a bin directory is not an install: the binary drives the
+# bundled toolchain in libexec/gecko and finds it relative to the
+# prefix, with no GECKO_HOME to set.
 install: dist
-	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing the Gecko distribution into ~/.local...$(RESET)"
-	@mkdir -p "$(HOME)/.local"
-	@cp -R dist/gecko/. "$(HOME)/.local/"
-	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Installed gecko and gpm in $(HOME)/.local/bin$(RESET)"
+	@prefix="$${PREFIX:-$(HOME)/.local}"; \
+	echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing the Gecko distribution into $$prefix...$(RESET)"; \
+	mkdir -p "$$prefix"; \
+	cp -R dist/gecko/. "$$prefix/"; \
+	echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Installed gecko, gpm and gecko-lsp in $$prefix/bin (toolchain in $$prefix/libexec/gecko)$(RESET)"; \
+	case ":$$PATH:" in *":$$prefix/bin:"*) ;; *) echo "note: $$prefix/bin is not on your PATH; add it to run gecko and gpm by name" ;; esac
 
 clean:
 	@echo "$(BOLD)$(YELLOW)[CLEAN]$(RESET) $(DARK)Removing build artifacts...$(RESET)"
