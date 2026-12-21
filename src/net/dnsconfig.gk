@@ -6,6 +6,7 @@
 package net
 
 import os from "os"
+import runtime from "runtime"
 import atomic from "sync/atomic"
 import time from "time"
 import _ from "unsafe"
@@ -34,6 +35,46 @@ func (c: *DnsConfig) isDefaultNS(): bool {
 }
 
 var getHostname = os.Hostname // variable for testing
+
+/**
+ * systemEtcPath returns the path of a resolver configuration file
+ * (resolv.conf, hosts). Everywhere except Android that is the
+ * traditional /etc location. Android has no /etc/resolv.conf and no
+ * /etc/hosts, and a binary built without the system resolver cannot
+ * ask the platform for name servers, so it used to fall back to
+ * querying [::1]:53 and every lookup failed. Terminal environments
+ * on Android keep their own copies under $PREFIX/etc, the same files
+ * their other tools read, so when the /etc file is absent the pure
+ * resolver reads those instead. The /etc file always wins when it
+ * exists, and non-Android systems never consult PREFIX.
+ */
+
+func systemEtcPath(name: string): string {
+	if (runtime.GOOS != "android") {
+		return "/etc/" + name
+	}
+	return prefixEtcPath(name, os.Getenv("PREFIX"), func(path: string): bool {
+		var _, err = os.Stat(path)
+		return err == null
+	})
+}
+
+// prefixEtcPath picks between /etc/name and $PREFIX/etc/name. The
+// prefix must be absolute: a relative PREFIX would make resolver
+// configuration depend on the working directory.
+func prefixEtcPath(name: string, prefix: string, exists: func(string): bool): string {
+	var path = "/etc/" + name
+	if (exists(path)) {
+		return path
+	}
+	if (len(prefix) > 0 && prefix[0] == '/') {
+		var alt = prefix + "/etc/" + name
+		if (exists(alt)) {
+			return alt
+		}
+	}
+	return path
+}
 
 // Migration note: shape name is PascalCase; it lowers to the
 // unexported dnsConfig type, as before the migration.
