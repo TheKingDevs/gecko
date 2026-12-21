@@ -26,9 +26,30 @@ var (
 	resolvedAliases map[string]string
 )
 
+/**
+ * buildMetadataValue returns one value of the driver's build
+ * metadata file (GECKO_BUILD_METADATA), falling back to the legacy
+ * environment variable for direct invocations. The metadata moved
+ * to a file because a single environment string is capped (128 KiB
+ * on Linux) and a large enough project crossed it.
+ */
+func buildMetadataValue(key, legacyEnv string) string {
+	if path := os.Getenv("GECKO_BUILD_METADATA"); path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			var values map[string]string
+			if json.Unmarshal(data, &values) == nil {
+				if value, ok := values[key]; ok {
+					return value
+				}
+			}
+		}
+	}
+	return os.Getenv(legacyEnv)
+}
+
 func aliasMap() map[string]string {
 	aliasOnce.Do(func() {
-		raw := os.Getenv("GECKO_IMPORT_ALIASES")
+		raw := buildMetadataValue("importAliases", "GECKO_IMPORT_ALIASES")
 		if raw == "" {
 			return
 		}

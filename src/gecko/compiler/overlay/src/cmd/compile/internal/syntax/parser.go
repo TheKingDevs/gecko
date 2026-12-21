@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"go/build/constraint"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -74,8 +73,8 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.file = file
 	p.gecko = strings.HasSuffix(file.Filename(), ".gk")
 	p.scanner.gecko = p.gecko
-	p.geckoExportedFields = geckoParseExportedFields(os.Getenv("GECKO_EXPORTED_FIELDS"))
-	p.geckoPackageGlobals = geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), file.Filename())
+	p.geckoExportedFields = geckoParseExportedFields(geckoBuildMetadata("exportedFields", "GECKO_EXPORTED_FIELDS"))
+	p.geckoPackageGlobals = geckoEnvNamesForFile(geckoBuildMetadata("packageGlobals", "GECKO_PACKAGE_GLOBALS"), file.Filename())
 	p.geckoGraph, p.geckoGraphs = geckoLoadPackageGraphs(file.Filename())
 	p.errh = errh
 	p.mode = mode

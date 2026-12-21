@@ -15,6 +15,7 @@ import filepath from "path/filepath"
 import sort from "sort"
 import strconv from "strconv"
 import strings from "strings"
+import sync from "sync"
 
 /**
  * Migration note: the anonymous struct type has no native Gecko
@@ -185,8 +186,8 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	// graph is what lets a hierarchy split across files, or extended
 	// from another package, lower exactly like one file. Without it
 	// every pass keeps its same-file behavior.
-	p.geckoExportedFields = geckoParseExportedFields(os.Getenv("GECKO_EXPORTED_FIELDS"))
-	p.geckoPackageGlobals = geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), file.Filename())
+	p.geckoExportedFields = geckoParseExportedFields(geckoBuildMetadata("exportedFields", "GECKO_EXPORTED_FIELDS"))
+	p.geckoPackageGlobals = geckoEnvNamesForFile(geckoBuildMetadata("packageGlobals", "GECKO_PACKAGE_GLOBALS"), file.Filename())
 	p.geckoGraph, p.geckoGraphs = geckoLoadPackageGraphs(file.Filename())
 	p.base = file
 	p.first = null
@@ -6810,7 +6811,7 @@ func (p: *Parser) geckoLowerConstBindings(f: *File) {
 	// declaration loudly, exactly as before this lowering existed.
 	var globalVars = make(map[string]bool)
 	var globalName: string
-	for (globalName = range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_VARS"), p.file.Filename())) {
+	for (globalName = range geckoEnvNamesForFile(geckoBuildMetadata("packageVars", "GECKO_PACKAGE_VARS"), p.file.Filename())) {
 		globalVars[globalName] = true
 	}
 	var decl: Decl
@@ -7147,7 +7148,7 @@ func (p: *Parser) geckoResolveLoopScopes(f: *File) {
 	var fileScope = new(GeckoScope)
 	fileScope.names = make(map[string]bool)
 	var globalName: string
-	for (globalName = range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), p.file.Filename())) {
+	for (globalName = range geckoEnvNamesForFile(geckoBuildMetadata("packageGlobals", "GECKO_PACKAGE_GLOBALS"), p.file.Filename())) {
 		fileScope.declare(globalName)
 	}
 	var decl: Decl
@@ -11189,6 +11190,47 @@ interface GeckoPackageGraph {
 	byEnum: map[string]*GeckoGraphEnum
 }
 
+var geckoMetadataOnce: sync.Once
+var geckoMetadataValues: map[string]string
+
+/**
+ * geckoBuildMetadata returns one value of the driver's build
+ * metadata: the JSON file named by GECKO_BUILD_METADATA in the
+ * staged tree, read once per process. The metadata used to travel
+ * in environment variables, but a single environment string is
+ * capped (128 KiB on Linux) and a project with enough packages
+ * crossed it, failing the driver fork with "argument list too
+ * long". The legacy environment variable stays as a fallback for
+ * direct compiler invocations that set it by hand.
+ */
+func geckoBuildMetadata(key: string, legacyEnv: string): string {
+	geckoMetadataOnce.Do(() => {
+		var path: string = os.Getenv("GECKO_BUILD_METADATA")
+		if (path == "") {
+			return
+		}
+		var data: []byte
+		var err: error
+		data, err = os.ReadFile(path)
+		if (err != null) {
+			return
+		}
+		var values: map[string]string
+		if (json.Unmarshal(data, &values) == null) {
+			geckoMetadataValues = values
+		}
+	})
+	if (geckoMetadataValues != null) {
+		var value: string
+		var ok: bool
+		value, ok = geckoMetadataValues[key]
+		if (ok) {
+			return value
+		}
+	}
+	return os.Getenv(legacyEnv)
+}
+
 /**
  * geckoLoadPackageGraphs reads every package graph the driver
  * supplied, keyed by canonical import path, and picks the graph of
@@ -11200,7 +11242,7 @@ interface GeckoPackageGraph {
  * over subclasses the base would have to enumerate.
  */
 func geckoLoadPackageGraphs(filename: string): (*GeckoPackageGraph, map[string]*GeckoPackageGraph) {
-	var raw = os.Getenv("GECKO_PACKAGE_GRAPH")
+	var raw = geckoBuildMetadata("packageGraph", "GECKO_PACKAGE_GRAPH")
 	if (raw == "" || geckoInGoroot(filename)) {
 		return null, null
 	}

@@ -2020,7 +2020,7 @@ func (p *parser) geckoLowerConstBindings(f *File) {
 	// if it is really a variable the type checker rejects the const
 	// declaration loudly, exactly as before this lowering existed.
 	globalVars := make(map[string]bool)
-	for name := range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_VARS"), p.file.Filename()) {
+	for name := range geckoEnvNamesForFile(geckoBuildMetadata("packageVars", "GECKO_PACKAGE_VARS"), p.file.Filename()) {
 		globalVars[name] = true
 	}
 	for _, decl := range f.DeclList {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 )
 
 /**
@@ -110,6 +111,42 @@ type geckoPackageGraph struct {
 	byEnum  map[string]*geckoGraphEnum
 }
 
+var (
+	geckoMetadataOnce   sync.Once
+	geckoMetadataValues map[string]string
+)
+
+/**
+ * geckoBuildMetadata returns one value of the driver's build
+ * metadata: the JSON file named by GECKO_BUILD_METADATA in the
+ * staged tree, read once per process. The metadata used to travel
+ * in environment variables, but a single environment string is
+ * capped (128 KiB on Linux) and a project with enough packages
+ * crossed it, failing the driver fork with "argument list too
+ * long". The legacy environment variable stays as a fallback for
+ * direct compiler invocations that set it by hand.
+ */
+func geckoBuildMetadata(key, legacyEnv string) string {
+	geckoMetadataOnce.Do(func() {
+		path := os.Getenv("GECKO_BUILD_METADATA")
+		if path == "" {
+			return
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		var values map[string]string
+		if json.Unmarshal(data, &values) == nil {
+			geckoMetadataValues = values
+		}
+	})
+	if value, ok := geckoMetadataValues[key]; ok {
+		return value
+	}
+	return os.Getenv(legacyEnv)
+}
+
 /**
  * geckoLoadPackageGraphs reads every package graph the driver
  * supplied, keyed by canonical import path, and picks the graph of
@@ -121,7 +158,7 @@ type geckoPackageGraph struct {
  * over subclasses the base would have to enumerate.
  */
 func geckoLoadPackageGraphs(filename string) (*geckoPackageGraph, map[string]*geckoPackageGraph) {
-	raw := os.Getenv("GECKO_PACKAGE_GRAPH")
+	raw := geckoBuildMetadata("packageGraph", "GECKO_PACKAGE_GRAPH")
 	if raw == "" || geckoInGoroot(filename) {
 		return nil, nil
 	}
