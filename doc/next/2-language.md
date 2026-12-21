@@ -307,7 +307,7 @@ function with no result.
 
 Frontend errors now print a numbered source frame with the message once in the
 headline and the location once in the pointer. The offending span is underlined
-with carets, and every `examples/invalid_*.gk` case gets the same frame,
+with carets, and every `examples/invalid/*.gk` case gets the same frame,
 including the new switch-scope fixtures:
 
 ```text

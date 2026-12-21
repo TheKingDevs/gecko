@@ -36,7 +36,7 @@ only `name`, `version`, `description`, `main`, `type` and `scripts`; `dependenci
 with `-D`/`--save-dev`). Scripts run through `gpm run`, `gpm start`, `gpm dev`
 and `gpm build`, never through `gecko`. Registry endpoints, cache and lockfile
 locations are internal to Gecko. The standard library already ships as native
-Gecko (330 packages, see `doc/gecko-toolchain.md`); until Gecko has its own
+Gecko (333 packages, see `doc/gecko-toolchain.md`); until Gecko has its own
 registry, packages are resolved from the public Go module proxy and checksum
 database, and
 `gpm search` uses the pkg.go.dev search API. `gpm add` and `gpm install` both

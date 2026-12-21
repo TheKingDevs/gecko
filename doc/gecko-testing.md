@@ -54,7 +54,7 @@ func TestWithTax() {
 ```
 
 The runnable version of both examples is in
-`examples/testing/`; `gecko test` there reports:
+`examples/projects/testing/`; `gecko test` there reports:
 
 ```text
 .

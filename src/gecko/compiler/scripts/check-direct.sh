@@ -586,16 +586,16 @@ examples=(
 for spec in "${examples[@]}"; do
 	name="${spec%%:*}"
 	expected="${spec#*:}"
-	project="$root/examples/$name"
+	project="$root/examples/projects/$name"
 	if [[ "$name" == "alias-only" ]]; then
 		tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-direct-alias-only.XXXXXX")"
 		cleanup_temps+=("$tmp")
 		mkdir -p "$tmp/project/lib"
 		cp -R "$project/." "$tmp/project/"
-		cp "$root/examples/lib/greet.gk" "$tmp/project/lib/greet.gk"
+		cp "$root/examples/projects/local-package/lib/greet.gk" "$tmp/project/lib/greet.gk"
 		project="$tmp/project"
 	fi
-	printf '=== examples/%s/\n' "$name"
+	printf '=== examples/projects/%s/\n' "$name"
 	if ! run_direct "$project" \
 		"$root/examples/expected/$expected"; then
 		fail=1
@@ -606,7 +606,7 @@ done
 # real name, proving alias precedence is not a general import rewrite.
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-direct-alias-control.XXXXXX")"
 cleanup_temps+=("$tmp")
-cp -R "$root/examples/alias-collision/." "$tmp/project/"
+cp -R "$root/examples/projects/alias-collision/." "$tmp/project/"
 python3 - "$tmp/project/gecko.json" <<'PY'
 import json
 import sys
@@ -627,9 +627,9 @@ fi
 # Named imports must also resolve in type positions, not only expressions.
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-direct-named-types.XXXXXX")"
 cleanup_temps+=("$tmp")
-cp -R "$root/examples/source-imports/." "$tmp/project/"
+cp -R "$root/examples/projects/source-imports/." "$tmp/project/"
 mkdir -p "$tmp/project/lib"
-cp "$root/examples/lib/greet.gk" "$tmp/project/lib/greet.gk"
+cp "$root/examples/projects/local-package/lib/greet.gk" "$tmp/project/lib/greet.gk"
 cp "$tmp/project/dep_main.gk" "$tmp/project/src/cmd/app/main.gk"
 python3 - "$tmp/project/gecko.json" <<'PY'
 import json
@@ -657,7 +657,7 @@ fi
 printf '=== -os/-arch override\n'
 if ! run_direct -build-only \
 	-os linux -arch arm64 -o "$tmp/cross.bin" \
-	"$root/examples/source-imports" || [[ ! -s "$tmp/cross.bin" ]]; then
+	"$root/examples/projects/source-imports" || [[ ! -s "$tmp/cross.bin" ]]; then
 	fail=1
 fi
 

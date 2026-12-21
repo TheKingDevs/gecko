@@ -9,13 +9,19 @@ section says otherwise.
 From the Gecko repository:
 
 ```sh
-make build          # writes bin/gecko and bin/gpm
-make install        # copies both tools to $HOME/.local/bin
+make bootstrap      # once: pinned reference tree (stable Go + git + network)
+export PATH="$PWD/.bootstrap/go-tip/bin:$PATH"
+make dist           # self-contained distribution in dist/gecko
+make install        # installs bin/ + libexec/ intact ($PREFIX or ~/.local)
 ```
 
-`make build` requires a Go toolchain on `PATH` for the bootstrap step. That is
-an implementation detail of building Gecko itself, not a workflow for Gecko
-projects. A released `gecko`/`gpm` binary needs no Go project files.
+A stable Go alone cannot build the distribution; the preflight says so
+before touching any file. With a previous Gecko distribution,
+`GKBOOTSTRAP=/path/to/distribution make build` skips the bootstrap.
+Installed `gecko`/`gpm` find their toolchain automatically in standard
+install locations (relative to the executable, Termux `$PREFIX`,
+`~/.local`, `/usr/local`, `/opt/gecko`); no `GECKO_HOME` is needed, and
+end users need no Go at all.
 
 ```sh
 gecko version       # gecko v1.0.0 (linux/amd64)
@@ -31,12 +37,14 @@ operate on the user-wide package store instead of the current project.
 ```sh
 mkdir hello
 cd hello
-gpm init            # interactive questionnaire
+gpm init            # asks only name, description and entry
 gpm init -y         # accept defaults, no interaction
 ```
 
-`gpm init` creates only `gecko.json`; it does not create a lockfile or source
-file. It accepts an optional target directory: `gpm init -y myproject`.
+`gpm init` creates `gecko.json` plus the entry point when it does not exist
+yet (never overwriting either); no lockfile. Flags: `-y`/`--yes`,
+`--name`, `--description`, `--entry`, and an optional target directory:
+`gpm init -y myproject`. Scripts are derived from the entry point.
 
 Minimal manifest:
 
@@ -48,7 +56,10 @@ Minimal manifest:
   "main": "main.gk",
   "type": "common",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "gecko build",
+    "dev": "gecko run -fast main.gk",
+    "start": "gecko run main.gk",
+    "test": "gecko test"
   }
 }
 ```
@@ -69,7 +80,7 @@ Fields:
 | `devDependencies` | Written by `gpm -D` when a dev package is added |
 
 A fresh manifest omits `dependencies` and `devDependencies` until the first
-package is installed. Extra keys are ignored. `outDir` is not written by
+package is installed. Unknown keys are rejected: the manifest is validated strictly. `outDir` is not written by
 `gpm init`; add it by hand when needed.
 
 `gpm init` writes `"type": "common"`. When the field is absent, tools also treat
@@ -127,8 +138,8 @@ Behavior:
 - More than one `main` package is an error:
   `found N main packages; build one explicit path at a time`.
 - No sources is an error: `no .gk files found`.
-- If a library package has no `main`, the build completes without producing an
-  executable.
+- A library package has no executable to produce: the build compiles it to
+  surface real errors, explains that, and writes no artifact.
 
 ### `gecko run`
 
@@ -136,10 +147,10 @@ Behavior:
 gecko run [options] [paths...]
 ```
 
-`gecko run` accepts `-os`, `-arch`, `-module`, and `-o`, then executes the
-result. The `-o` flag is implemented and honored (verified end to end), but it
-is omitted from `gecko run --help`; use `gecko build -o` when you only need a
-named binary without running it. `gecko run` requires exactly one `main`
+`gecko run` accepts `-os`, `-arch`, `-module`, `-o` (also keep the binary)
+and `-fast` (dev-only fast tier: most of the stdlib compiles without
+inlining while user code, the runtime and hot packages stay optimized;
+same semantics and unwinding). `gecko build` rejects `-fast`. `gecko run` requires exactly one `main`
 package:
 
 ```text
@@ -169,6 +180,7 @@ gecko test [options] [paths...]
 | `-name text` | Only run cases whose full name contains this text |
 | `-timeout dur` | Timeout per `Test<Name>` function (default `10s`) |
 | `-module path` | Module path for the generated build |
+| `-fast` | Dev-only fast tier, same as `gecko run -fast` |
 
 Tests are `*.test.gk` files beside the code, same package, declaring
 `Test<Name>` functions; `describe`/`it`/`expect`/`beforeEach`/`afterEach`
@@ -205,9 +217,8 @@ gecko fmt [options] [paths...]
 gecko env
 ```
 
-Run from a project root. It prints the resolved toolchain, the `GK*` to backend
-mapping for variables that are set, Gecko defaults, and the backend
-`GOOS`/`GOARCH`/`GOVERSION`.
+It prints the installation root (`GKROOT`), `GKVERSION`, and the `GK*`
+variables in effect. No backend `GO*` names or proxy endpoints are shown.
 
 The forwarding table in v1.0.0:
 
@@ -262,7 +273,7 @@ and locks packages without invoking the compiler. The compiler only reads
 
 | Command | Purpose |
 | --- | --- |
-| `gpm init [dir]` | Create `gecko.json`; `-y`/`--yes` or `--defaults` accepts defaults; no lockfile |
+| `gpm init [dir]` | Create `gecko.json` + entry; asks name/description/entry, `-y` accepts defaults, `--name/--description/--entry` set them; no lockfile |
 | `gpm add <spec>...` | Add dependencies and write the manifest + lockfile; `-D`, `--dev`, `--save-dev`, or `-dev` for dev; `-g`/`--global` for user-wide |
 | `gpm install [spec]...` | With no specs, restore declared packages; with a spec, add it like `add` |
 | `gpm update <module>...` | Re-resolve named modules to their latest version |
@@ -287,7 +298,7 @@ directory as the working directory. `gpm run hello world` appends `world` as an
 argument to the `hello` script.
 
 More flag details that the built binary accepts beyond the help text:
-`gpm init` accepts `--defaults` and an optional target directory; dependency
+`gpm init` accepts the flags above and an optional target directory; dependency
 commands accept `-dev` as a dev flag and `--` to end flag parsing; search
 accepts `--limit=N` and `--searchlimit[=]N` in addition to the spaced forms.
 `-g`/`--global` and dev flags cannot be combined. Project commands require a
@@ -306,7 +317,9 @@ gpm add example.com/lib=git+https://host/repo
 gpm add example.com/lib=https://host/pkg.tgz
 ```
 
-`gpm add` writes both `gecko.json` and `gecko-lock.json`. `gpm install` with no
+`@latest` (or no version) is only a request spelling: `gpm add` resolves it
+and writes the concrete version into `gecko.json` and `gecko-lock.json` — a
+manifest never contains a floating `latest`. `gpm install` with no
 specs restores what is already declared, which is the command to run after
 cloning a project or `gpm clean`.
 

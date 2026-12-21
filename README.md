@@ -6,7 +6,7 @@ compila para um executável nativo: sem interpretador, sem runtime para
 instalar e sem Go na máquina de quem compila ou de quem executa.
 
 - **Compilador e biblioteca padrão na distribuição.** `gecko build` usa o
-  compilador que acompanha o Gecko. A stdlib tem 332 pacotes escritos em
+  compilador que acompanha o Gecko. A stdlib tem 333 pacotes escritos em
   Gecko — `net/http`, `crypto/tls`, `encoding/json` e o restante da std
   pública e de `internal/*` ([lista](src/gecko/compiler/migrated-std.txt)).
 - **Dependências do ecossistema Go.** `gpm add` instala módulos Go pelo
@@ -128,15 +128,16 @@ faixa do Go nas fixtures do CI. Rode você mesmo: `python3 bench/perf.py`.
 
 ## Exemplos
 
-[`examples`](examples) — cada exemplo existe em
-[`common/`](examples/common) (inferido) e
-[`typed/`](examples/typed) (explícito), com saída esperada em
-`expected/` e a suíte inteira validada por `check.sh`:
+[`examples`](examples) — pares em [`common/`](examples/common) (inferido) e
+[`typed/`](examples/typed) (explícito), variantes com anotação obrigatória em
+[`annotated/`](examples/annotated), projetos completos em
+[`projects/`](examples/projects), saída esperada em `expected/` e a suíte
+inteira validada por `check.sh`:
 
 - **Linguagem:** classes, herança, interfaces, generics, closures,
   try/catch, null-safety, template strings, switch, loops
 - **Stdlib:** HTTP, JSON, arquivos, concorrência, collections, strings
-- **Erros:** diagnósticos inválidos documentados (`invalid_*.gk`)
+- **Erros:** diagnósticos inválidos documentados (`invalid/`)
 
 ## Como funciona
 
@@ -156,12 +157,14 @@ execução, bootstrap e os fluxos do `gpm`. Detalhe em
 ## Estado do projeto
 
 Funciona hoje: build/run/test/fmt/env, gpm completo, cross-compile, stdlib
-nativa (332 pacotes), módulos Go, CI com gate de performance.
+nativa (333 pacotes), módulos Go, CI com gate de performance.
 
-Em andamento, sem maquiagem: a migração de `cmd/*` para Gecko nativo
-(compile, link, cgo…), os testes `*_test.gk` da stdlib ainda não migrados,
-não há cobertura ainda, e
-a referência é o Go 1.28 em freeze (pin em
+Em andamento, sem maquiagem: o frontend de produção já é o migrado em
+Gecko, mas o bootstrap de um checkout limpo ainda usa o overlay stage0
+(deletá-lo exige bootstrap a partir de uma release anterior, e nenhuma
+release foi publicada); os testes herdados da stdlib executados são um
+subset representativo, não a suíte inteira; não há cobertura; e a
+referência é o Go 1.28 em freeze (pin em
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o 1.28 final sair, o
 pin sobe.
 

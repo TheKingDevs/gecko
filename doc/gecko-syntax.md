@@ -380,14 +380,12 @@ Statements are normally separated by newlines. A `;` may be used as an
 explicit terminator instead, so both spellings below are valid Gecko:
 
 ```gecko
-var total = 0
-var total = 0;
-
-total += 1
-total += 1;
-
-if (total > 0) { println(total) }
-if (total > 0) { println(total) };
+func main() {
+  var total = 0;
+  total += 1
+  total += 1;
+  if (total > 0) { println(total) };
+}
 ```
 
 A trailing semicolon is accepted after declarations, simple statements and
@@ -1117,7 +1115,7 @@ representation are given a safe internal name automatically.
 class exports the class only, not its members; members stay private
 until exported by name or written PascalCase. An interface is
 exported as a whole, in any spelling: `export interface User { ... }`
-and `export User` both export the shape and its fields, and naming an
+and `export { User }` both export the shape and its fields, and naming an
 interface field in an export list is an error. A named shape is an
 `interface`; there is no separate `shape` declaration, and
 `export shape User { ... }` is rejected with the interface spelling.
@@ -1171,9 +1169,9 @@ func describe(user: User): string {
 }
 ```
 
-Export the whole interface to expose its fields: `export interface User { ... }` or `export User`. Do not export `name` or `age`
+Export the whole interface to expose its fields: `export interface User { ... }` or `export { User }`. Do not export `name` or `age`
 separately; the frontend rejects a direct interface-field export with
-`cannot export interface field "name" directly: use 'export User'`.
+`cannot export interface field "name" directly: use 'export { User }'`.
 
 ## Classes
 
@@ -1529,7 +1527,7 @@ main.gk:5:4: super requires a class with extends
 main.gk:8:4: super is only valid in a constructor
 main.gk:12:2: expected ':' after field "name"
 main.gk:14:1: export list cannot be empty
-main.gk:7:8: cannot export interface field "name" directly: use 'export User'
+main.gk:7:8: cannot export interface field "name" directly: use 'export { User }'
 main.gk:4:14: typed mode requires explicit types: use 'name: Type'
 main.gk:6:10: duplicate export "f": "f" is already exported in this file
 main.gk:3:13: cannot export "naoExiste": no declaration named "naoExiste" in this package

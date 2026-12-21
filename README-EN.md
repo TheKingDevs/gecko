@@ -6,7 +6,7 @@ executable: no interpreter, no runtime to install, and no Go on the
 machine of whoever builds or runs it.
 
 - **Compiler and standard library in the distribution.** `gecko build`
-  uses the compiler that ships with Gecko. The stdlib has 332 packages
+  uses the compiler that ships with Gecko. The stdlib has 333 packages
   written in Gecko — `net/http`, `crypto/tls`, `encoding/json` and the
   rest of the public std and `internal/*`
   ([list](src/gecko/compiler/migrated-std.txt)).
@@ -129,15 +129,16 @@ on the CI fixtures. Run it yourself: `python3 bench/perf.py`.
 
 ## Examples
 
-[`examples`](examples) — every example exists in
-[`common/`](examples/common) (inferred) and
-[`typed/`](examples/typed) (explicit), with expected output in
-`expected/` and the whole suite validated by `check.sh`:
+[`examples`](examples) — pairs in [`common/`](examples/common) (inferred) and
+[`typed/`](examples/typed) (explicit), mandatory-annotation variants in
+[`annotated/`](examples/annotated), complete projects in
+[`projects/`](examples/projects), expected output in `expected/` and the
+whole suite validated by `check.sh`:
 
 - **Language:** classes, inheritance, interfaces, generics, closures,
   try/catch, null-safety, template strings, switch, loops
 - **Stdlib:** HTTP, JSON, files, concurrency, collections, strings
-- **Errors:** documented invalid diagnostics (`invalid_*.gk`)
+- **Errors:** documented invalid diagnostics (`invalid/`)
 
 ## How it works
 
@@ -157,12 +158,14 @@ bootstrap and the `gpm` flows. Details in
 ## Project status
 
 Working today: build/run/test/fmt/env, complete gpm, cross-compile, native
-stdlib (332 packages), Go modules, CI with a performance gate.
+stdlib (333 packages), Go modules, CI with a performance gate.
 
-In progress, no sugar-coating: migrating `cmd/*` to native Gecko
-(compile, link, cgo…), stdlib `*_test.gk` tests not migrated yet,
-`-cover` does not parse the syntax yet,
-and the reference is Go 1.28 in freeze (pinned in
+In progress, no sugar-coating: the production frontend is already the
+migrated Gecko one, but bootstrapping a clean checkout still uses the
+stage0 overlay (deleting it requires bootstrapping from a previous
+release, and no release has been published); the inherited stdlib tests
+that run are a representative subset, not the whole suite; there is no
+coverage yet; and the reference is Go 1.28 in freeze (pinned in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — when 1.28 final ships, the
 pin moves up.
 

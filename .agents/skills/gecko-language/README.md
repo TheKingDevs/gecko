@@ -157,7 +157,7 @@ It never invokes `go`, `gofmt`, or any Go project command.
 - fixing a parser diagnostic
 - the `src/` bootstrap boundary and the native `cmd/` CLI sources
 - Go interfaces vs Gecko interfaces
-- custom error types and the `export Error` rule
+- custom error types and the `export { Error }` rule
 - refreshing local dependencies with `gpm`
 - template strings instead of `fmt.Sprintf`
 - `try`/`catch`/`finally` instead of `panic`/`recover`
@@ -182,7 +182,7 @@ files.
 - Gecko: `v1.0.0`, built with `make build` from this repository.
 - `gpm`: `1.0.0`.
 - Language rules: `doc/gecko-syntax.md`, `doc/next/2-language.md`, and the
-  `examples/*.gk` suite.
+  `examples/` suite.
 - Toolchain behavior: `cmd/gecko/main.gk`, `cmd/gpm/main.gk`,
   `src/gecko/scripts/build-gecko.sh`, `src/gecko/scripts/build-dist.sh`,
   and the `Makefile`.

@@ -74,7 +74,7 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `super requires a class with extends` | `super(...)` in a class without `extends` | Add `extends`, or remove `super` |
 | `super is only valid in a constructor` | `super(...)` in a regular method | Move it to the constructor |
 | `export list cannot be empty` | `export { }` | Name at least one declaration, or remove `export` |
-| `cannot export interface field "name" directly: use 'export User'` | `export name` where `name` is a field of `interface User` | Export the whole interface: `export User` |
+| `cannot export interface field "name" directly: use 'export { User }'` | `export name` where `name` is a field of `interface User` | Export the whole interface: `export { User }` |
 | `TypeError: Expected a value string in x` | A focused common-mode `var`/`const` initializer disagrees with its explicit primitive type | Change the value or annotation; the source frame underlines the value |
 | `GkDoc @param "wrong" does not match a parameter in Auth` | A GkDoc `@param` names no parameter of the following declaration | Use a real parameter name |
 | `GkDoc @param type "Bogus" is not a valid Gecko type` | A GkDoc type is unknown or malformed | Use a Gecko/Go type or a declared, qualified type |
@@ -221,8 +221,8 @@ feature.
 | `var declaration not allowed in for initializer` | `for (var i = 0; ...)` | Declare `var i = 0` before the loop |
 | `syntax error: unexpected :, expected type` | One-line grouped `var ( x: int; y = 2 )` or `const ( A: int = iota; B )` | Put each annotated name on its own line, or drop the annotation |
 | `syntax error: unexpected : in grouped declaration; possibly missing semicolon or newline or )` | Same cause in a one-line annotated `const` group | Use the multiline group form |
-| `unknown field Value in struct literal of type box, but does have value` | `PascalCase` interface/class field used without the owning declaration's `export` in the same package | Add `export Box` for an interface or `export Value` for a class field, or declare the field lowercase |
-| `p.URL undefined (... has no field or method URL, but does have unexported uRL)` | Cross-package field not exported | Add `export Proxy` (interface) or `export URL` (class field) in the defining package |
+| `unknown field Value in struct literal of type box, but does have value` | `PascalCase` interface/class field used without the owning declaration's `export` in the same package | Add `export { Box }` for an interface or `export { Value }` for a class field, or declare the field lowercase |
+| `p.URL undefined (... has no field or method URL, but does have unexported uRL)` | Cross-package field not exported | Add `export { Proxy }` (interface) or `export { URL }` (class field) in the defining package |
 | `no required module provides package gecko.local/<name>/...` | `gecko build` without `.` in a multi-package project | Use `gecko build .` (or `gecko run .`) |
 | `package <name>/src/... is not in std (...)` | Local import missing the `gecko.local/<manifest-name>/` prefix in a project without `source.root` | Add the prefix from `gecko.json` `name`, or set `source.root` and use a short local path |
 | `import "./x" is not allowed; use a module-relative path or an alias` | Relative, absolute or `..`-escaping import specifier | Use a module-relative path, a manifest alias or `source.root` |
@@ -230,9 +230,9 @@ feature.
 | `for (key, value = range xs) is not Gecko syntax` | Pair range clause | Use the pair form `for (key, value of xs)` |
 | `for () is not an infinite loop` | Empty `for` header | Use `for (true) { ... }` |
 | `fallthrough statement out of place` | `fallthrough` inside a required braced case block | Remove it; restructure the cases |
-| `p.Greet undefined (... has no field or method Greet, but does have unexported method greet)` | Class/struct method exists but was not exported | Add `export Greet` (or export the method's actual name) |
-| `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but its owner was not exported | Add `export User` for an interface or `export Name` for a class field |
-| `*ValidationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so the bridge lowered it | Add `export Error` in the same package |
+| `p.Greet undefined (... has no field or method Greet, but does have unexported method greet)` | Class/struct method exists but was not exported | Add `export { Greet }` (or export the method's actual name) |
+| `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but its owner was not exported | Add `export { User }` for an interface or `export { Name }` for a class field |
+| `*ValidationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so the bridge lowered it | Add `export { Error }` in the same package |
 | `cannot convert "Ana" (untyped string constant) to type model.Person` | Calling `model.Person(...)` across packages instead of the generated constructor | Call `model.NewPerson(...)` (or use `new Person(...)` with a named ES import) |
 | `NewPerson redeclared in this block` | You declared `func NewPerson(...)`; the frontend already generates it for `class Person` | Remove your function and call `model.NewPerson(...)` |
 | `syntax error: unexpected name m at end of statement` | `new m.Person(...)` with a default ES import | Use `m.NewPerson(...)` |

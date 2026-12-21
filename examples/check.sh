@@ -69,8 +69,8 @@ check_local_package() {
 	local project="$tmpdir/local-package"
 	mkdir -p "$project/lib"
 	(cd "$project" && "$gpm" init -y >/dev/null)
-	cp "local_package.gk" "$project/main.gk"
-	cp "lib/greet.gk" "$project/lib/greet.gk"
+	cp "projects/local-package/main.gk" "$project/main.gk"
+	cp "projects/local-package/lib/greet.gk" "$project/lib/greet.gk"
 
 	(
 		cd "$project"
@@ -79,17 +79,17 @@ check_local_package() {
 		"$gecko" run > actual.txt
 	)
 	diff -u "expected/local_package.txt" <(cat "$project/actual.txt") ||
-		die "local_package.gk produced unexpected output"
+		die "projects/local-package produced unexpected output"
 
 	"$gecko" fmt "$project/lib/greet.gk" > "$tmpdir/greet.formatted.txt"
 	diff -u "$project/lib/greet.gk" "$tmpdir/greet.formatted.txt" ||
-		die "lib/greet.gk is not formatted"
+		die "projects/local-package/lib/greet.gk is not formatted"
 }
 
 check_source_imports() {
 	local project="$tmpdir/source-imports"
 	mkdir -p "$project"
-	cp -R source-imports/. "$project/"
+	cp -R projects/source-imports/. "$project/"
 
 	local actual
 	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
@@ -115,7 +115,7 @@ check_source_imports() {
 	# gpm rewrites gecko.json after dependency changes; source, alias and their
 	# $root targets must survive verbatim.
 	mkdir -p "$project/lib"
-	cp lib/greet.gk "$project/lib/greet.gk"
+	cp projects/local-package/lib/greet.gk "$project/lib/greet.gk"
 	(cd "$project" && "$gpm" add "example.com/greet=./lib" >/dev/null)
 	python3 - "$project/gecko.json" <<'PY'
 import json, sys
@@ -144,7 +144,7 @@ PY
 	if command -v go >/dev/null 2>&1; then
 		local reference="$tmpdir/source-imports-reference"
 		mkdir -p "$reference"
-		cp -R source-imports/reference/. "$reference/"
+		cp -R projects/source-imports/reference/. "$reference/"
 		actual="$(cd "$reference" && go run ./cmd/app 2>&1)" ||
 			die "Go reference failed to run: $actual"
 		diff -u "expected/source_imports.txt" <(printf '%s\n' "$actual") ||
@@ -152,11 +152,42 @@ PY
 	fi
 }
 
+# Pure source.root without aliases: short local imports resolve from src/.
+check_source_root() {
+	local project="$tmpdir/source-root"
+	mkdir -p "$project"
+	cp -R projects/source-root/. "$project/"
+
+	local actual
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "source-root project failed to run: $actual"
+	diff -u "expected/source_root.txt" <(printf '%s\n' "$actual") ||
+		die "source-root project produced unexpected output"
+
+	local file formatted
+	for file in src/config.gk src/models/user.gk src/cmd/app/main.gk dep_main.gk; do
+		formatted="$tmpdir/source-root-$(printf '%s' "$file" | tr / -).formatted"
+		"$gecko" fmt "$project/$file" > "$formatted" ||
+			die "$file is not valid Gecko"
+		diff -u "$project/$file" "$formatted" ||
+			die "$file is not formatted"
+	done
+
+	mkdir -p "$project/lib"
+	cp projects/local-package/lib/greet.gk "$project/lib/greet.gk"
+	(cd "$project" && "$gpm" add "example.com/greet=./lib" >/dev/null)
+	cp "$project/dep_main.gk" "$project/src/cmd/app/main.gk"
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "source-root project with a module import failed to run: $actual"
+	diff -u "expected/source_root_dep.txt" <(printf '%s\n' "$actual") ||
+		die "source-root project with a module import produced unexpected output"
+}
+
 check_alias_without_root() {
 	local project="$tmpdir/alias-only"
 	mkdir -p "$project/lib"
-	cp -R alias-only/. "$project/"
-	cp lib/greet.gk "$project/lib/greet.gk"
+	cp -R projects/alias-only/. "$project/"
+	cp projects/local-package/lib/greet.gk "$project/lib/greet.gk"
 
 	local actual
 	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
@@ -173,7 +204,7 @@ check_alias_without_root() {
 check_alias_collisions() {
 	local project="$tmpdir/alias-collision"
 	mkdir -p "$project"
-	cp -R alias-collision/. "$project/"
+	cp -R projects/alias-collision/. "$project/"
 
 	local file formatted
 	for file in main.gk localstrings/strings.gk localgreet/greet.gk dep/greet.gk; do
@@ -216,7 +247,7 @@ PY
 check_testing_example() {
 	local project="$tmpdir/testing"
 	mkdir -p "$project"
-	cp -R testing/. "$project/"
+	cp -R projects/testing/. "$project/"
 
 	local file formatted
 	for file in main.gk cart.gk cart.test.gk pricing/pricing.gk pricing/pricing.test.gk; do
@@ -412,7 +443,7 @@ check_invalid() {
 	location="${location%:}"
 	local project="$tmpdir/invalid-$label"
 	local mode=common
-	[[ "${src##*/}" == invalid_typed_* ]] && mode=typed
+	[[ "${src##*/}" == typed_* ]] && mode=typed
 
 	new_project "$project" "$mode"
 	cp "$src" "$project/main.gk"
@@ -551,7 +582,7 @@ check_type_error_diagnostic() {
 
 	local hint_project="$tmpdir/invalid-hint-color"
 	new_project "$hint_project" common
-	cp "$root/examples/invalid_missing_parens.gk" "$hint_project/main.gk"
+	cp "$root/examples/invalid/missing_parens.gk" "$hint_project/main.gk"
 	local hint_output
 	hint_output="$(cd "$hint_project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
 	grep -Fq $'\x1b[92muse if (...) { ... }\x1b[0m' <<<"$hint_output" ||
@@ -700,45 +731,45 @@ check_common_style() {
 		die 'typed callbacks.gk must type the callback parameter'
 	typed="$(grep -nE '^func [A-Za-z_][A-Za-z0-9_]*\([^)]*:|^func [A-Za-z_][A-Za-z0-9_]*\([^)]*\): ' common/callbacks.gk common/functions.gk common/keywords.gk common/semicolons.gk common/try_catch.gk common/void.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still annotate function signatures: $typed"
-	grep -Fq 'var name: string = "bia"' common_explicit_types.gk ||
-		die 'common_explicit_types.gk must show explicit annotations in common mode'
-	grep -Fq 'return new User(name)' common_pointers.gk ||
-		die 'common_pointers.gk must infer a pointer result from new'
-	grep -Fq 'return &Point{x: n, y: n + 1}' common_pointers.gk ||
-		die 'common_pointers.gk must infer a pointer result from an address-of literal'
-	grep -Fq 'func deref(p) {' common_pointers.gk ||
-		die 'common_pointers.gk must infer a pointer parameter from dereference'
-	grep -Fq 'show(&age)' common_pointers.gk ||
-		die 'common_pointers.gk must infer a pointer parameter from an address-of local'
-	grep -Fq 'var getter = c.get' common_pointers.gk ||
-		die 'common_pointers.gk must exercise pointer receiver method values'
-	grep -Fq 'return null' common_pointers.gk ||
-		die 'common_pointers.gk must mix null with an inferred pointer result'
-	typed="$(grep -nF 'User?' common_null_safety.gk || true)"
-	[[ -z "$typed" ]] || die "common_null_safety.gk still annotates an inferred optional pointer: $typed"
-	grep -Fq 'func find(id: int) {' common_null_safety.gk ||
-		die 'common_null_safety.gk must infer the optional result from new/null returns'
-	grep -Fq 'var user = find(1)' common_null_safety.gk ||
-		die 'common_null_safety.gk must infer the optional local from the call'
+	grep -Fq 'var name: string = "bia"' annotated/explicit_types.gk ||
+		die 'annotated/explicit_types.gk must show explicit annotations in common mode'
+	grep -Fq 'return new User(name)' annotated/pointers.gk ||
+		die 'annotated/pointers.gk must infer a pointer result from new'
+	grep -Fq 'return &Point{x: n, y: n + 1}' annotated/pointers.gk ||
+		die 'annotated/pointers.gk must infer a pointer result from an address-of literal'
+	grep -Fq 'func deref(p) {' annotated/pointers.gk ||
+		die 'annotated/pointers.gk must infer a pointer parameter from dereference'
+	grep -Fq 'show(&age)' annotated/pointers.gk ||
+		die 'annotated/pointers.gk must infer a pointer parameter from an address-of local'
+	grep -Fq 'var getter = c.get' annotated/pointers.gk ||
+		die 'annotated/pointers.gk must exercise pointer receiver method values'
+	grep -Fq 'return null' annotated/pointers.gk ||
+		die 'annotated/pointers.gk must mix null with an inferred pointer result'
+	typed="$(grep -nF 'User?' annotated/null_safety.gk || true)"
+	[[ -z "$typed" ]] || die "annotated/null_safety.gk still annotates an inferred optional pointer: $typed"
+	grep -Fq 'func find(id: int) {' annotated/null_safety.gk ||
+		die 'annotated/null_safety.gk must infer the optional result from new/null returns'
+	grep -Fq 'var user = find(1)' annotated/null_safety.gk ||
+		die 'annotated/null_safety.gk must infer the optional local from the call'
 	grep -Fq ': User?' typed/null_safety.gk ||
 		die 'typed null_safety.gk must keep the explicit optional type'
-	grep -Fq 'func (p: *Point) move(dx: int, dy: int)' common_interfaces.gk ||
-		die 'common_interfaces.gk must keep its explicit pointer receiver'
-	grep -Fq 'func (e: *ValidationError) Error(): string' common_errors.gk ||
-		die 'common_errors.gk must keep its explicit pointer receiver'
-	grep -Fq 'export { User }' common_native_interface.gk ||
-		die 'common_native_interface.gk must export the whole interface'
+	grep -Fq 'func (p: *Point) move(dx: int, dy: int)' annotated/interfaces.gk ||
+		die 'annotated/interfaces.gk must keep its explicit pointer receiver'
+	grep -Fq 'func (e: *ValidationError) Error(): string' annotated/errors.gk ||
+		die 'annotated/errors.gk must keep its explicit pointer receiver'
+	grep -Fq 'export { User }' annotated/native_interface.gk ||
+		die 'annotated/native_interface.gk must export the whole interface'
 	grep -Fq 'export { User }' typed/native_interface.gk ||
 		die 'typed/native_interface.gk must export the whole interface'
-	grep -Fq 'export { Point, String }' common_interfaces.gk ||
-		die 'common_interfaces.gk must export the whole interface'
+	grep -Fq 'export { Point, String }' annotated/interfaces.gk ||
+		die 'annotated/interfaces.gk must export the whole interface'
 	grep -Fq 'export { Point, String }' typed/interfaces.gk ||
 		die 'typed/interfaces.gk must export the whole interface'
-	grep -Fq 'export { ValidationError, Error }' common_errors.gk ||
-		die 'common_errors.gk must export the whole interface'
+	grep -Fq 'export { ValidationError, Error }' annotated/errors.gk ||
+		die 'annotated/errors.gk must export the whole interface'
 	grep -Fq 'export { ValidationError, Error }' typed/errors.gk ||
 		die 'typed/errors.gk must export the whole interface'
-	fields="$(grep -nE '^export (name|age|X|Y|field)$' common_native_interface.gk typed/native_interface.gk common_interfaces.gk typed/interfaces.gk common_errors.gk typed/errors.gk || true)"
+	fields="$(grep -nE '^export (name|age|X|Y|field)$' annotated/native_interface.gk typed/native_interface.gk annotated/interfaces.gk typed/interfaces.gk annotated/errors.gk typed/errors.gk || true)"
 	[[ -z "$fields" ]] || die "interface fields cannot be exported directly: $fields"
 	grep -Fq 'func auth(name, pass) {' common/auth.gk ||
 		die 'common auth.gk must omit function parameter and result annotations'
@@ -808,8 +839,8 @@ check_parity_benchmark() {
 	local reference="$tmpdir/parity-go"
 	mkdir -p "$project" "$reference"
 	new_project "$project"
-	cp parity/gecko/main.gk "$project/main.gk"
-	cp parity/go/main.go "$reference/main.go"
+	cp projects/parity/gecko/main.gk "$project/main.gk"
+	cp projects/parity/go/main.go "$reference/main.go"
 
 	(cd "$project" && "$gecko" build -o gecko-bin >/dev/null 2>&1) ||
 		die 'parity: gecko build failed'
@@ -1028,20 +1059,37 @@ EOF
 	[[ "$actual" == $'x\na\n15' ]] || die "block-return output mismatch: $actual"
 }
 
+
+# Coverage guard: every invalid example and every expected output must be
+# exercised by this script, so a new file cannot pass untested.
+check_coverage() {
+	local f stem
+	for f in invalid/*.gk; do
+		grep -Fq "'$f'" check.sh ||
+			die "$f is not exercised by check.sh"
+	done
+	for f in common/*.gk typed/*.gk annotated/*.gk; do
+		stem="${f##*/}"; stem="${stem%.gk}"
+		[[ -f "expected/$stem.txt" ]] ||
+			die "$f has no expected/$stem.txt"
+	done
+}
+check_coverage
+
 # Paired examples live in typed/ (explicit types) and common/ (inference);
-# examples with mandatory type syntax stay at the root as common_*.gk.
+# examples with mandatory type syntax in common mode live in annotated/.
 # Expected output is shared in expected/.
 for src in typed/*.gk common/*.gk; do
 	check_example "$src"
 done
-check_example 'common_explicit_types.gk' common
-for stem in concurrency errors generics interfaces native_interface null_safety pointers; do
-	check_example "common_$stem.gk" common "$stem"
+for src in annotated/*.gk; do
+	check_example "$src" common
 done
 check_common_style
 check_null_value_return
 check_local_package
 check_source_imports
+check_source_root
 check_parity_benchmark
 check_alias_without_root
 check_alias_collisions
@@ -1052,84 +1100,84 @@ check_invalid_import_config
 
 # build, explicit output and cross compilation.
 (
-	cd "$tmpdir/common-00_hello"
+	cd "$tmpdir/common-hello_world"
 	"$gecko" build -o hello >/dev/null 2>&1
 	test -x hello
 	GKOS=linux GKARCH=arm64 "$gecko" build -o hello-arm64 >/dev/null 2>&1
 	test -f hello-arm64
 ) || die 'build or cross build failed'
 
-check_invalid missing-parens 'main.gk:4:2 if requires parentheses: use if (...) { ... }' 'invalid_missing_parens.gk'
-check_invalid case-block 'main.gk:6:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid_case_block.gk'
-check_invalid public-case 'main.gk:5:2 public case is not supported: use case <expr>: { ... }' 'invalid_public_case.gk'
-check_invalid private-case 'main.gk:5:2 private case is not supported: use case <expr>: { ... }' 'invalid_private_case.gk'
-check_invalid switch-decl 'main.gk:5:2 switch declarations must be var statements: use '\''var name = value'\'' before the first case' 'invalid_switch_decl.gk'
-check_invalid switch-duplicate 'main.gk:6:6 switch variable "label" is already declared in this switch' 'invalid_switch_duplicate.gk'
-check_invalid typed-switch-var 'main.gk:5:15 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
-check_backend_failure switch-shared-scope 'undefined: label' 'switch_shared_scope.gk'
-check_invalid nil "main.gk:4:10 'nil' is not Gecko syntax: use 'null'" 'invalid_nil.gk'
-check_invalid null-deref "main.gk:9:10 \"user\" is always null here: use 'user?.name' or assign a value first" 'invalid_null_deref.gk'
+check_invalid missing-parens 'main.gk:4:2 if requires parentheses: use if (...) { ... }' 'invalid/missing_parens.gk'
+check_invalid case-block 'main.gk:6:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid/case_block.gk'
+check_invalid public-case 'main.gk:5:2 public case is not supported: use case <expr>: { ... }' 'invalid/public_case.gk'
+check_invalid private-case 'main.gk:5:2 private case is not supported: use case <expr>: { ... }' 'invalid/private_case.gk'
+check_invalid switch-decl 'main.gk:5:2 switch declarations must be var statements: use '\''var name = value'\'' before the first case' 'invalid/switch_decl.gk'
+check_invalid switch-duplicate 'main.gk:6:6 switch variable "label" is already declared in this switch' 'invalid/switch_duplicate.gk'
+check_invalid typed-switch-var 'main.gk:5:15 typed mode requires explicit types: use '\''label: Type'\''' 'invalid/typed_switch_var.gk'
+check_backend_failure switch-shared-scope 'undefined: label' 'invalid/switch_shared_scope.gk'
+check_invalid nil "main.gk:4:10 'nil' is not Gecko syntax: use 'null'" 'invalid/nil.gk'
+check_invalid null-deref "main.gk:9:10 \"user\" is always null here: use 'user?.name' or assign a value first" 'invalid/null_deref.gk'
 check_null_deref_guard
-check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
-check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid_super.gk'
-check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'
-check_invalid interface-name "main.gk:3:11 interface name must be PascalCase: use 'interface User'" 'invalid_interface_name.gk'
-check_invalid class-name "main.gk:3:7 class name must be PascalCase: use 'class Person'" 'invalid_class_name.gk'
-check_invalid parent-name "main.gk:3:19 parent class name must be PascalCase: use 'class Animal'" 'invalid_parent_class_name.gk'
-check_invalid export-list 'main.gk:3:10 export list cannot be empty' 'invalid_export.gk'
-check_invalid export-interface-field 'main.gk:7:8 cannot export interface field "name" directly: use '\''export { User }'\''' 'invalid_export_interface_field.gk'
-check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { ... }' 'invalid_func_literal.gk'
-check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
-check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
-check_invalid default-block 'main.gk:9:3 default clause requires a braced block: use default { ... }' 'invalid_default_block.gk'
-check_invalid default-colon "main.gk:8:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon.gk'
-check_invalid default-colon-select "main.gk:10:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid_default_colon_select.gk'
-check_invalid var-type "main.gk:4:8 variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
-check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
-check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid_result_type.gk'
-check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
-check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid_template_expr.gk'
-check_invalid template-format 'main.gk:4:16 invalid template format spec "z": unknown verb "z"' 'invalid_template_format.gk'
-check_invalid template-format-args 'main.gk:4:18 invalid template format spec "*.*f": requires 2 dynamic arguments after the spec, found 1' 'invalid_template_format_args.gk'
-check_invalid var-no-value "main.gk:4:6 var x requires a type or a value: use 'var x: Type' or 'var x = value'" 'invalid_var_no_value.gk'
-check_invalid const-no-value "main.gk:4:8 const x requires a value: use 'const x = value'" 'invalid_const_no_value.gk'
-check_invalid export-nonexistent 'main.gk:3:8 cannot export "naoExiste": no declaration named "naoExiste" in this package' 'invalid_export_nonexistent.gk'
-check_invalid export-duplicate 'main.gk:7:8 duplicate export "x": "x" is already exported in this file' 'invalid_export_duplicate.gk'
-check_invalid export-duplicate-prefix 'main.gk:6:10 duplicate export "f": "f" is already exported in this file' 'invalid_export_duplicate_prefix.gk'
-check_invalid const-for 'main.gk:4:7 const cannot be a for loop variable' 'invalid_const_for.gk'
-check_invalid for-literal 'main.gk:4:7 for loop variable must be a name' 'invalid_for_literal.gk'
-check_invalid for-empty "main.gk:4:2 for () is not an infinite loop: use 'for (true) { ... }'" 'invalid_for_empty.gk'
-check_invalid for-range-pair "main.gk:5:12 for (key, value = range xs) is not Gecko syntax: use 'for (key, value of xs)'" 'invalid_for_range_pair.gk'
-check_invalid while-nonbool 'main.gk:5:9 while condition must be bool' 'invalid_while_nonbool.gk'
-check_invalid range-arity 'main.gk:4:10 range(...) takes 1 to 3 arguments' 'invalid_range_arity.gk'
-check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'
-check_invalid throw-print 'main.gk:4:8 throw print(...) is not supported: print does not build an error; use throw `message: ${err}` or throw error(...) instead' 'invalid_throw_print.gk'
-check_invalid print-error 'main.gk:4:9 print(error, ...) is not supported: print does not build an error; use error(...) instead' 'invalid_print_error.gk'
-check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid_try.gk'
-check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'
-check_invalid import-empty 'main.gk:3:8 import name list cannot be empty' 'invalid_import.gk'
-check_invalid import-syntax 'main.gk:3:8 invalid import syntax' 'invalid_import_no_from.gk'
-check_invalid import-go 'main.gk:3:8 go-style imports are not supported: use import name from "module"' 'invalid_go_import.gk'
-check_invalid import-grouped 'main.gk:3:8 grouped imports are not supported: use import name from "module"' 'invalid_grouped_import.gk'
-check_invalid shorthand-object "main.gk:4:13 shorthand object entries require ':': use name: value" 'invalid_shorthand_object.gk'
-check_invalid typed-var "main.gk:4:12 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_var.gk'
-check_invalid typed-arrow "main.gk:4:5 typed mode requires explicit types: use 'v: Type'" 'invalid_typed_arrow.gk'
-check_invalid typed-ctor-param "main.gk:4:15 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_ctor_param.gk'
-check_invalid typed-method-param "main.gk:4:9 typed mode requires explicit types: use 'value: Type'" 'invalid_typed_method_param.gk'
-check_invalid typed-method-result "main.gk:4:3 typed mode requires explicit types: use '): Type'" 'invalid_typed_method_result.gk'
-check_invalid typed-func-param "main.gk:3:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_func_param.gk'
-check_invalid typed-func-result "main.gk:3:1 typed mode requires explicit types: use '): Type'" 'invalid_typed_func_result.gk'
-check_invalid type-error 'main.gk:4:18 Expected a value string in x' 'invalid_type_error.gk'
-check_invalid gkdoc 'main.gk:4:22 GkDoc @param "wrong" does not match a parameter in Auth' 'invalid_gkdoc.gk'
-check_invalid gkdoc-type 'main.gk:4:13 GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid_gkdoc_type.gk'
-check_invalid gkdoc-mismatch 'main.gk:4:13 GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid_gkdoc_mismatch.gk'
+check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid/short_decl.gk'
+check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid/super.gk'
+check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid/interface_field.gk'
+check_invalid interface-name "main.gk:3:11 interface name must be PascalCase: use 'interface User'" 'invalid/interface_name.gk'
+check_invalid class-name "main.gk:3:7 class name must be PascalCase: use 'class Person'" 'invalid/class_name.gk'
+check_invalid parent-name "main.gk:3:19 parent class name must be PascalCase: use 'class Animal'" 'invalid/parent_class_name.gk'
+check_invalid export-list 'main.gk:3:10 export list cannot be empty' 'invalid/export.gk'
+check_invalid export-interface-field 'main.gk:7:8 cannot export interface field "name" directly: use '\''export { User }'\''' 'invalid/export_interface_field.gk'
+check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { ... }' 'invalid/func_literal.gk'
+check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid/method.gk'
+check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid/range_short_decl.gk'
+check_invalid default-block 'main.gk:9:3 default clause requires a braced block: use default { ... }' 'invalid/default_block.gk'
+check_invalid default-colon "main.gk:8:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid/default_colon.gk'
+check_invalid default-colon-select "main.gk:10:9 'default:' is not Gecko syntax: use 'default { ... }'" 'invalid/default_colon_select.gk'
+check_invalid var-type "main.gk:4:8 variable types require ':': use 'n: Type'" 'invalid/var_type.gk'
+check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'" 'invalid/param_type.gk'
+check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid/result_type.gk'
+check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid/struct.gk'
+check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid/template_expr.gk'
+check_invalid template-format 'main.gk:4:16 invalid template format spec "z": unknown verb "z"' 'invalid/template_format.gk'
+check_invalid template-format-args 'main.gk:4:18 invalid template format spec "*.*f": requires 2 dynamic arguments after the spec, found 1' 'invalid/template_format_args.gk'
+check_invalid var-no-value "main.gk:4:6 var x requires a type or a value: use 'var x: Type' or 'var x = value'" 'invalid/var_no_value.gk'
+check_invalid const-no-value "main.gk:4:8 const x requires a value: use 'const x = value'" 'invalid/const_no_value.gk'
+check_invalid export-nonexistent 'main.gk:3:8 cannot export "naoExiste": no declaration named "naoExiste" in this package' 'invalid/export_nonexistent.gk'
+check_invalid export-duplicate 'main.gk:7:8 duplicate export "x": "x" is already exported in this file' 'invalid/export_duplicate.gk'
+check_invalid export-duplicate-prefix 'main.gk:6:10 duplicate export "f": "f" is already exported in this file' 'invalid/export_duplicate_prefix.gk'
+check_invalid const-for 'main.gk:4:7 const cannot be a for loop variable' 'invalid/const_for.gk'
+check_invalid for-literal 'main.gk:4:7 for loop variable must be a name' 'invalid/for_literal.gk'
+check_invalid for-empty "main.gk:4:2 for () is not an infinite loop: use 'for (true) { ... }'" 'invalid/for_empty.gk'
+check_invalid for-range-pair "main.gk:5:12 for (key, value = range xs) is not Gecko syntax: use 'for (key, value of xs)'" 'invalid/for_range_pair.gk'
+check_invalid while-nonbool 'main.gk:5:9 while condition must be bool' 'invalid/while_nonbool.gk'
+check_invalid range-arity 'main.gk:4:10 range(...) takes 1 to 3 arguments' 'invalid/range_arity.gk'
+check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid/catch.gk'
+check_invalid throw-print 'main.gk:4:8 throw print(...) is not supported: print does not build an error; use throw `message: ${err}` or throw error(...) instead' 'invalid/throw_print.gk'
+check_invalid print-error 'main.gk:4:9 print(error, ...) is not supported: print does not build an error; use error(...) instead' 'invalid/print_error.gk'
+check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid/try.gk'
+check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid/arrow.gk'
+check_invalid import-empty 'main.gk:3:8 import name list cannot be empty' 'invalid/import.gk'
+check_invalid import-syntax 'main.gk:3:8 invalid import syntax' 'invalid/import_no_from.gk'
+check_invalid import-go 'main.gk:3:8 go-style imports are not supported: use import name from "module"' 'invalid/go_import.gk'
+check_invalid import-grouped 'main.gk:3:8 grouped imports are not supported: use import name from "module"' 'invalid/grouped_import.gk'
+check_invalid shorthand-object "main.gk:4:13 shorthand object entries require ':': use name: value" 'invalid/shorthand_object.gk'
+check_invalid typed-var "main.gk:4:12 typed mode requires explicit types: use 'name: Type'" 'invalid/typed_var.gk'
+check_invalid typed-arrow "main.gk:4:5 typed mode requires explicit types: use 'v: Type'" 'invalid/typed_arrow.gk'
+check_invalid typed-ctor-param "main.gk:4:15 typed mode requires explicit types: use 'name: Type'" 'invalid/typed_ctor_param.gk'
+check_invalid typed-method-param "main.gk:4:9 typed mode requires explicit types: use 'value: Type'" 'invalid/typed_method_param.gk'
+check_invalid typed-method-result "main.gk:4:3 typed mode requires explicit types: use '): Type'" 'invalid/typed_method_result.gk'
+check_invalid typed-func-param "main.gk:3:11 typed mode requires explicit types: use 'name: Type'" 'invalid/typed_func_param.gk'
+check_invalid typed-func-result "main.gk:3:1 typed mode requires explicit types: use '): Type'" 'invalid/typed_func_result.gk'
+check_invalid type-error 'main.gk:4:18 Expected a value string in x' 'invalid/type_error.gk'
+check_invalid gkdoc 'main.gk:4:22 GkDoc @param "wrong" does not match a parameter in Auth' 'invalid/gkdoc.gk'
+check_invalid gkdoc-type 'main.gk:4:13 GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid/gkdoc_type.gk'
+check_invalid gkdoc-mismatch 'main.gk:4:13 GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid/gkdoc_mismatch.gk'
 check_type_error_diagnostic
 check_gkdoc_hint
 check_missing_type_default
-check_invalid throw-null 'main.gk:4:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid_throw_null.gk'
-check_invalid slice-compare 'main.gk:6:11 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid_slice_compare.gk'
-check_invalid missing-method 'main.gk:11:12 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid_missing_method.gk'
-check_invalid enum 'main.gk:6:2 duplicate variant Red in enum Color' 'invalid_enum.gk'
+check_invalid throw-null 'main.gk:4:8 throw null is not supported: throw an error value, as in throw error("message") or throw `message: ${err}`' 'invalid/throw_null.gk'
+check_invalid slice-compare 'main.gk:6:11 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid/slice_compare.gk'
+check_invalid missing-method 'main.gk:11:12 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid/missing_method.gk'
+check_invalid enum 'main.gk:6:2 duplicate variant Red in enum Color' 'invalid/enum.gk'
 check_invalid_manifest_type
 check_lsp
 check_panic_scrub

@@ -8,7 +8,7 @@ description: "MUST use for every Gecko task: creating, editing, reviewing, runni
 Skill version 1.5.0 (2026-12-12). Language facts are verified against
 `doc/gecko-syntax.md`, `doc/next/2-language.md`,
 `src/cmd/gecko/internal/gkfrontend/frontend.gk`,
-`examples/*.gk` and `examples/check.sh`; CLI facts against
+`examples/` and `examples/check.sh`; CLI facts against
 `src/cmd/gecko/gkmain/main.gk`, `src/cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
 v1.0.0 (`examples: ok`).
 
@@ -140,10 +140,9 @@ build errors with causes, decided by context (see Native builtins).
 1. **Identify the context.**
    - **Gecko user project:** has `gecko.json` and `.gk` sources parsed by
      `gecko`. Use the Gecko rules in this skill.
-   - **Gecko toolchain repository:** `src/**/*.gk`, `cmd/gecko/*.gk`,
-     `cmd/gpm/*.gk`, and `scripts/gksyntax.go` are Go bootstrap sources, not
-     user Gecko code. Do not apply this skill's user syntax rules there. Read
-     `references/repo-boundaries.md`.
+   - **Gecko toolchain repository:** the repo `src/` tree (CLI, migrated
+     frontend/stdlib, overlay stage0) is toolchain code. Read `AGENTS.md`
+     and `references/repo-boundaries.md` before editing there.
    - **Plain Go project:** this skill does not apply. Use the Go skills.
 2. **If a Gecko project has no manifest,** create one with `gpm init -y` (or
    copy `assets/gecko.json`) before building.
@@ -195,16 +194,16 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `x := v` | `var x = v` | `:=` is always rejected, including inside `if`/`for` headers |
 | `x, err := f()` | `var x, err = f()` | multi-value `var` is valid |
 | `var x int` | `var x: int` | type goes after the name with `:` |
-| `func f(a int, b string) bool` | `func f(a: int, b: string): boolean` | parameters and results |
+| `func f(a int, b string) bool` | `func f(a: int, b: string): bool` | parameters and results |
 | `func (p *Point) Move(dx int)` | `func (p: *Point) Move(dx: int)` | receiver gets a type annotation |
 | `if err != nil {` | `if (err != null) {` | parentheses mandatory; Gecko spells the null literal `null`, never `nil` |
 | `if v, err := f(); err == nil {` | predeclare, then `if (v, err = f(); err == null) {` | if-init uses `=`, never `:=` |
 | `if info, ok := f(); ok {` | `var info: *T?`, `var ok = false`, then `if (info, ok = f(); ok) {` | multi-value if-init, including blank identifiers |
-| `if removed, err := f(); err != nil {` | `var removed: boolean`, `var err: error = null`, then `if (removed, err = f(); err != null) {` | same pattern with `_`/named values |
+| `if removed, err := f(); err != nil {` | `var removed: bool`, `var err: error = null`, then `if (removed, err = f(); err != null) {` | same pattern with `_`/named values |
 | `p *Point` as an optional result | `p: Point?` | `T?` is Gecko's optional type |
 | `if p != nil { return p.X }` | `return p?.X ?? 0` | safe navigation and lazy null coalescing |
 | `if p == nil { panic(...) }` | `return p!` | postfix `!` force-unwraps and panics on null |
-| `interface X { Value: int }` used as `X{Value: 1}` | add `export X` or use lowercase fields | exporting the interface exports its fields |
+| `interface X { Value: int }` used as `X{Value: 1}` | add `export { X }` or use lowercase fields | exporting the interface exports its fields |
 | `for i := 0; i < n; i++ {` | `for (i = 0; i < n; i++) {` | bare `i` is created for the loop, or reuses an outer `i`; `for (var i = 0; ...)` always creates a loop-scoped `i` |
 | `for _, v := range xs {` | `for (v of xs) {` | `of` binds the value, `in` binds the key/index; `for (k, v of xs)` binds both |
 | `switch x {` / `switch {` | `switch (x) {` / `switch () {` | no-tag switch uses `()` |
@@ -369,7 +368,7 @@ for (index, value of xs) {
 ```gecko
 var n: int
 var name: string
-var ok: boolean
+var ok: bool
 var score: number
 
 func sum(a: int, b: int): int {
@@ -454,7 +453,7 @@ compatibility but are legacy; do not introduce them in new code.
 | `string` | `String` | `string` |
 | `number` | `Number`, `float`, `float64` | `float64` |
 | `int` | `Int` | `int` |
-| `boolean` | `Boolean`, `bool` | `bool` |
+| `bool` | `Boolean` (`boolean` is a compile error teaching `bool`) | `bool` |
 | `byte` | `Byte` | `byte` |
 | `any` | `Any` | `interface{}` |
 
@@ -506,19 +505,19 @@ initialized once, and reassigning it is a compile error. A top-level
 arrow bound to `var`/`const` infers untyped parameters from its body.
 
 Cross-package consumers see a bridge name with the first letter capitalized:
-`export sum` becomes `Sum`; `export { token, x }` becomes `Token`, `X`. Prefer
+`export { sum }` becomes `Sum`; `export { token, x }` becomes `Token`, `X`. Prefer
 declaring public API names in `PascalCase` and exporting those.
 
 Exporting an interface exports the whole shape, including its fields. Use
-`export User`, not `export { User, name, age }`: naming an interface field in an
+`export { User }`, not `export { User, name, age }`: naming an interface field in an
 export list is an error. Class fields and methods are separate declarations and
 still need their own `export` when consumers use them. Lowercase names stay
 lowercase in the bridge, while a declared `PascalCase` name that is not exported
 is lowered (`X` becomes `x`), so a literal `Point{X: 1}` needs either a lowercase
-field (`x: number`) or `export Point`.
+field (`x: number`) or `export { Point }`.
 
 Methods that must satisfy a Go interface need exporting as well:
-`export Error` is required for a custom type to implement `error`.
+`export { Error }` is required for a custom type to implement `error`.
 
 ### 7. Classes: construct with `new`, promote parameters with modifiers
 
@@ -701,9 +700,11 @@ semicolons inside `for (...;...;...)` keep their loop meaning.
 ```gecko
 package main
 
-var total = 0
-var total = 0;
-if (total > 0) { println(total) };
+func main() {
+  var total = 0;
+  total += 1
+  if (total > 0) { println(total) };
+}
 ```
 
 `break`, `continue`, bare blocks `{ ... }`, `return`, `go`, `defer`, `throw`,
@@ -840,8 +841,8 @@ go func(n: int) { println(n) }(5)
 defer println("done")
 ```
 
-`while (cond)` is its own loop with one boolean condition, not a `for` alias:
-no init/post clauses, no `in`/`of`, non-boolean conditions are errors.
+`while (cond)` is its own loop with one bool condition, not a `for` alias:
+no init/post clauses, no `in`/`of`, non-bool conditions are errors.
 `for (cond)` remains valid. `default { ... }` takes no colon: it is the
 only spelling in `switch` and `select`, and `default: { ... }` is a
 compile error; `case` keeps its colon.
@@ -864,7 +865,7 @@ func (e: *ValidationError) Error(): string {
 	return `invalid ${e.field}`
 }
 
-export Error
+export { Error }
 ```
 
 For new control flow prefer `throw` with `try`/`catch`/`finally` (section 10).
@@ -897,7 +898,7 @@ their own forms. Changing comment form never changes code or behavior.
 ```sh
 mkdir hello && cd hello
 gpm init -y
-# write main.gk; gpm init sets "type": "common"
+# gpm init creates gecko.json + main.gk, scripts derived from the entry
 gecko run
 gecko build -o hello
 ```
@@ -948,7 +949,7 @@ a `-name` filter that matches nothing. Full design:
 ### Package management & vulnerability remediation
 
 ```sh
-gpm add example.com/lib                 # latest
+gpm add example.com/lib                 # resolves latest, writes the concrete version
 gpm add example.com/lib@v1.2.3         # pinned
 gpm add "example.com/lib=./local-lib"  # local directory
 gpm install                            # restore declared packages; alias: gpm i
@@ -981,30 +982,13 @@ tampered cache copy or lockfile sum.
 4. Re-run `gecko fmt`, then `gecko build`.
 5. Never fall back to Go syntax or Go commands.
 
-### Dependencies and scripts
-
-```sh
-gpm add example.com/lib                 # latest
-gpm add example.com/lib@v1.2.3         # pinned
-gpm add "example.com/lib=./local-lib"  # local directory
-gpm install                            # restore declared packages
-gpm run <script>                       # script from gecko.json
-gpm start                              # shorthand for "start"
-```
-
-After editing a local dependency, refresh the copied package before running:
-
-```sh
-gpm install example.com/lib
-```
-
 ## Resource routing
 
 | Resource | Read when |
 | --- | --- |
 | `references/syntax.md` | You need the full language reference: declarations, control flow, functions, arrows, interfaces, classes, generics, collections, concurrency, exceptions, template strings, imports, visibility, cross-package rules |
 | `references/toolchain-cli.md` | You need exact `gecko`/`gpm` commands, flags, manifest fields, build outputs, cross-compilation, or environment variables |
-| `references/repo-boundaries.md` | You are working inside the Gecko repository, touching `src/`, `cmd/gecko`, `cmd/gpm`, `scripts/gksyntax.go`, or need to know which `.gk` files are Go bootstrap sources |
+| `references/repo-boundaries.md` | You are working inside the Gecko repository, touching `src/`, the compiler overlay/stage0, or need the repo layout and gates |
 | `references/migration-from-go.md` | You are translating Go code or reviewing Go habits in a `.gk` file |
 | `references/diagnostics.md` | A build fails and you need the cause and exact fix for a diagnostic |
 | `assets/main.gk`, `assets/gecko.json` | You need a verified starter project |

@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-We support the two most recent Gecko releases.
+No Gecko release has been published yet; security fixes land on `master`.
 
 ## Reporting a Vulnerability
 

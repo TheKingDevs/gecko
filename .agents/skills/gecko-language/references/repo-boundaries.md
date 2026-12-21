@@ -1,150 +1,49 @@
-# Repository Boundaries: Gecko Code vs Go Bootstrap Code
+# Repository Boundaries
 
-The Gecko repository contains two kinds of `.gk` files. Mixing them up is the
-most common way to produce invalid code or break the toolchain.
-
-## The short version
-
-| Path | What it really is | Which syntax rules apply |
+| Path | What it is | Rules |
 | --- | --- | --- |
-| A user project with `gecko.json` and `.gk` sources | Gecko source | Full Gecko syntax from `syntax.md` |
-| `examples/**/*.gk` | Gecko source, run by `gecko run` | Full Gecko syntax |
-| `src/cmd/gecko/gkmain/**/*.gk`, `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,project,sourcefs}/**/*.gk`, `src/cmd/gpm/**/*.gk` | Native Gecko CLI sources, compiled directly by the bootstrap Gecko | Full Gecko syntax |
-| `src/**/*.gk` | Go source with mechanically renamed identifiers | Go syntax; exempt from the Gecko frontend |
-| `test/**` | Go-derived toolchain harness | Go/toolchain rules |
+| A user project with `gecko.json` | Gecko source | Full Gecko syntax from `syntax.md` |
+| `examples/**/*.gk` | User-facing examples | Full Gecko syntax; `examples/check.sh` validates |
+| `src/cmd/gecko/**`, `src/cmd/gpm/**`, `src/cmd/internal/**` | Native Gecko CLI/gpm | Full Gecko syntax, current style rules |
+| `src/cmd/compile/internal/syntax/*.gk` | Production compiler frontend, migrated | Gecko syntax; parity gate `make check-migrated-frontend` |
+| `src/<stdlib>/**/*.gk` | Migrated stdlib (333 packages in `src/gecko/compiler/migrated-std.txt`) | Gecko syntax in the compatible subset; do not mass-rename |
+| `src/gecko/compiler/overlay/**` | Stage0 bootstrap frontend + loader/driver mirroring GOROOT paths | Bootstrap only; production is the migrated frontend |
+| Rest of `src/**`, `test/**` | Go-derived toolchain tree | Inherited conventions; comments in English, copyright by origin |
 
-`AGENTS.md` previously described `.gk` as "not a new language". That describes
-the repository's Go-derived internals, especially `src/`. It does **not** apply
-to user projects or to the CLI sources under `cmd/`, which are parsed by
-Gecko's own frontend.
+`AGENTS.md` in the repo root is the authority for architecture, gates and
+conventions; read it before editing toolchain code.
 
-## Why there are two kinds
+## Facts that bite
 
-Gecko is a reskinned fork of the Go toolchain. Most of `src/` is Go source with
-mechanically renamed identifiers: `.gk` files, `gkroot`, `cmd/gecko`,
-`internal/gk*`, and so on. Those renames are intentional. Do not "fix" them,
-"restore" Go names, or rewrite that tree into Gecko syntax.
+- End users never need Go. `make dist` builds the self-contained
+  distribution (`bin/gecko`, `bin/gpm`, `bin/gecko-lsp`, `libexec/gecko`);
+  installed binaries discover their toolchain in standard locations, no
+  `GECKO_HOME` needed.
+- Clean checkout: `make bootstrap` once (pinned reference tree; stable Go
+  + git + network), put `.bootstrap/go-tip/bin` on `PATH`, then `make dist`.
+  With a previous distribution, `GKBOOTSTRAP=/path/to/distribution make
+  build` skips the bootstrap. `make build` itself uses no Go.
+- There is no root `go.mod`/`go.work`; `go test ./...` from the root does
+  not work. Gates: `make test`, `examples/check.sh`, `make check-direct`,
+  `make check-migrated-frontend`, `make migrate-check`, `make env-check`,
+  `make security-check`, `make test-check`, `make std-test`.
+- `bin/`, `dist/`, `pkg/`, `.gecko/`, `.bootstrap/` are ignored artifacts.
+- User projects use `GK*` variables and `-os`/`-arch`, never `GO*`.
+  `gecko env` prints `GKROOT`, `GKVERSION` and the `GK*` in effect.
+- Comments are always in English (`//` short, `/** ... */` documentation),
+  including inherited trees; exceptions are directives, license headers,
+  generated files and fixtures. Copyright follows each file's origin:
+  Gecko-created is 2026 Gecko Authors only, Go-derived retains the
+  original Go line, vendor keeps its holders. Examples carry no header.
+- Audit/report files never enter the repo; reports live in chat.
+- Branches are semantic without suffix (`fix`, `feat`, `docs`, `refactor`,
+  `styles`, `test` for prototypes); `master` is final.
 
-The compiler and package-manager command sources under `cmd/gecko/` and
-`cmd/gpm/` are genuine Gecko source. They use ES-style imports, `export`,
-`var`, `null`, parenthesized control headers, and braced `case` clauses.
-`scripts/build-gecko.sh` shows the actual flow:
+## Before editing a `.gk` file
 
-1. Copy the CLI and gpm `.gk` sources into a temporary module.
-2. Resolve a bootstrap Gecko: `GKBOOTSTRAP` (distribution, toolchain root
-   or driver binary), else the checkout's `dist/gecko`, else build the
-   distribution first.
-3. Compile `bin/gecko` and `bin/gpm` directly from `.gk` with the
-   bootstrap driver. No Go source is generated.
-
-The legacy control-header translator was removed after the CLI migration; all
-`cmd/` sources go through the native frontend path now.
-
-## What this means in practice
-
-### When the task is a user Gecko project
-
-Touch only:
-
-- `.gk` sources in the project
-- `gecko.json`
-- `gecko-lock.json` only through `gpm`
-
-Use only:
-
-- `gecko build`, `gecko run`, `gecko fmt`, `gecko env`, `gecko version`
-- `gpm init/add/install/update/remove/list/search/show/info/verify/clean/run/...`
-- `GK*` environment variables and `-os`/`-arch`
-
-Do not add `go.mod`, `go.sum`, `go.work`, `vendor/`, or `.go` files. Do not run
-`go build`, `go run`, `go test`, `go vet`, or `gofmt` for the project. User code
-needs the full Gecko rules, including `:` type annotations and braced `case`
-clauses.
-
-### When the task is the Gecko toolchain CLI
-
-Read `AGENTS.md` and the surrounding source before editing. In
-`cmd/gecko/**/*.gk` and `cmd/gpm/**/*.gk`:
-
-- Apply the full Gecko syntax from `syntax.md`.
-- Use ES-style imports (`import x from "y"`), `var`, `null`, `export`, and
-  braced `case`/`default` blocks.
-- Do not introduce Go-style imports, `:=`, `struct`, or unbraced cases.
-- Validate with `gecko fmt <files>`, then `make build` and `make test`.
-
-In `src/**/*.gk`:
-
-- Treat the files as Go source with renamed identifiers.
-- Do not rename `gkroot`, `cmd/gecko`, `internal/gk*`, or similar symbols back
-  to Go names.
-- Do not run the Gecko frontend over them; they are build machinery and are
-  exempt.
-- Follow the existing repository conventions and the upstream-derived layout.
-
-
-### When the task is the examples suite
-
-`examples/*.gk` are user-facing Gecko programs. They must pass the Gecko
-frontend, `gecko fmt`, and `gecko run`. The negative examples
-`examples/invalid_*.gk` are expected to fail with specific diagnostics.
-
-Validate with:
-
-```sh
-make build
-examples/check.sh
-```
-
-`examples/check.sh` also runs the full example suite, formatting checks,
-cross-build, local-package flow, and diagnostic checks. It is part of
-`make test`.
-
-## Repository build commands
-
-```sh
-make build          # bin/gecko and bin/gpm v1.0.0
-make test           # build + smoke tests (includes examples)
-make build-cross    # linux/darwin/windows x amd64/arm64
-examples/check.sh   # full example validation
-```
-
-Important repository facts:
-
-- There is no root `go.mod` or `go.work`.
-- `go test ./...` from the repository root does not work.
-- `make build` uses `go` from `PATH`, not a vendored toolchain.
-- `bin/`, `pkg/`, `.gecko/`, and `.bootstrap/` are ignored build artifacts.
-  Rebuild rather than debugging stale binaries.
-- `gecko test` runs user-project `*.test.gk` suites; the repo's own
-  gates are `make test`, `make test-check`, `make std-test` and
-  `examples/check.sh`.
-
-## Environment boundary
-
-Gecko project commands use `GK*` names. The implementation strips backend
-`GO*` variables from project builds and maps the supported `GK*` variables
-internally. The mapping table is in `toolchain-cli.md`.
-
-- Use `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, and the other documented
-  `GK*` names.
-- Do not tell a Gecko user to set `GOOS` or `GOARCH`; use `-os`/`-arch` or the
-  `GK*` equivalents.
-- `GKROOT` identifies the Gecko source checkout and is not part of the
-  forwarding table.
-- `gecko env` prints the actual mapping and backend version; run it from a
-  project root.
-
-## Boundary checklist
-
-Before editing any `.gk` file, answer:
-
-1. Does the path contain `gecko.json` and user sources, is it under `cmd/`,
-   or is it inside this repository's `src/` tree?
-2. If user code or `cmd/` CLI code: apply full Gecko syntax; validate with
-   `gecko fmt` and `gecko build` (plus `make build` / `make test` for `cmd/`).
-3. If `src/` or a `scripts/bootstrap/` Go helper: follow the Go-derived
-   repository conventions; validate with `make build` and `make test`.
-4. If examples: apply full Gecko syntax and run `examples/check.sh`.
-5. Never move code between these contexts without translating it deliberately.
-   A toolchain snippet is not a Gecko example, and a Gecko example is not a
-   drop-in replacement for `src/` internals.
+1. User project, `examples/`, CLI/gpm or migrated frontend/stdlib: full
+   Gecko syntax; validate with `gecko fmt`, the relevant gate above.
+2. Overlay/stage0 or inherited toolchain: follow the surrounding code and
+   `AGENTS.md`; a change to language behavior must land in the migrated
+   frontend and keep the parity gate green.
+3. Never move code between contexts without translating it deliberately.

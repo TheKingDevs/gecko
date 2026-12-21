@@ -1,11 +1,15 @@
 # Exemplos Gecko
 
-Os exemplos executáveis ficam em duas pastas irmãs:
+Layout:
 
-| Pasta | Manifesto | Estilo |
-| --- | --- | --- |
-| `typed/` | `"type": "typed"` | 100% explícito: todo `var`/`const` e todo parâmetro de arrow tem `: Tipo` |
-| `common/` | `"type": "common"` | 100% inferido: nenhuma anotação de tipo no código |
+| Pasta | Conteúdo |
+| --- | --- |
+| `common/` | exemplos em modo `common`: 100% inferido, nenhuma anotação de tipo |
+| `typed/` | os mesmos programas em modo `typed`: 100% explícito, todo `var`/`const` e parâmetro de arrow com `: Tipo` |
+| `annotated/` | modo `common` com anotações onde a sintaxe de tipo é obrigatória (interface, generics, receiver) |
+| `projects/` | projetos completos de casos específicos: `source-root`, `source-imports`, `alias-only`, `alias-collision`, `local-package`, `testing`, `parity` |
+| `invalid/` | exemplos negativos: cada arquivo deve ser rejeitado com diagnóstico |
+| `expected/` | saída esperada compartilhada (`expected/<nome>.txt`) |
 
 Eles cobrem a linguagem, o frontend nativo e a biblioteca padrão —
 não apenas a sintaxe de controle. A saída esperada fica em
@@ -19,19 +23,19 @@ não apenas a sintaxe de controle. A saída esperada fica em
 >
 > Alguns recursos não podem ser expressos sem sintaxe de tipo: campos de
 > `interface`, parâmetros genéricos, receivers, tipo de canal em `make`, literais
-> vazios e resultados nomeados. Seus exemplos ficam na raiz, fora de `common/` e
-> `typed/`, com prefixo `common_`: `common_errors.gk`, `common_generics.gk`,
-> `common_interfaces.gk`, `common_native_interface.gk` e
-> `common_concurrency.gk`. Eles mostram que o modo common também aceita
-> anotações, sem quebrar a regra de inferência integral da pasta `common/`.
-> `common_explicit_types.gk` é um exemplo menor com o mesmo objetivo.
+> vazios e resultados nomeados. Seus exemplos ficam em `annotated/`
+> (`errors.gk`, `generics.gk`, `interfaces.gk`, `native_interface.gk`,
+> `concurrency.gk`, `null_safety.gk`, `pointers.gk`, `print_roles.gk`,
+> `explicit_types.gk`):
+> mostram que o modo common também aceita anotações, sem quebrar a regra de
+> inferência integral da pasta `common/`.
 
 ## Executar
 
 Depois de `make build`, rode um exemplo isolado com:
 
 ```sh
-gecko run examples/typed/00_hello.gk
+gecko run examples/typed/hello_world.gk
 gecko run examples/common/conditions.gk
 ```
 
@@ -51,11 +55,11 @@ O comando também faz parte de `make test`.
 ## Exemplos
 
 Os arquivos marcados com † existem em `typed/` e, em modo common com anotações,
-na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
+em `annotated/`; os demais existem em `typed/` e em `common/`.
 
 | Arquivo | Recursos |
 | --- | --- |
-| `00_hello.gk` | `package`, `main`, `println`, comentário |
+| `hello_world.gk` | `package`, `main`, `println`, comentário |
 | `variables.gk` | `var`, `const`, tipos com `:`, atribuição, ponteiros inferidos, incremento, múltipla atribuição |
 | `conditions.gk` | `if`/`else if`/`else`, `switch` com e sem tag, `case`/`default` com bloco, `while` |
 | `switch_scope.gk` | declaração compartilhada antes do primeiro `case`, escopo por caso isolado, inicialização única, variável inferida em `common/` e tipada em `typed/` |
@@ -81,91 +85,116 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `visibility.gk` | nome minúsculo privado até o `export { ... }` em bloco, declarações nascendo exportando (`export const`); PascalCase exporta sem marcador |
 | `keywords.gk` | palavras contextuais reutilizáveis como nomes (`map`, `type`, `class`, `string`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
-| `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
+| `modes.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
 | `auth.gk` | autenticação retornando `(ok, motivo)`: falha mostra a razão, não só `false`; inferência em `common/`, assinatura explícita e GkDoc em `typed/` |
+| `enums.gk` | `enum` nominal, variantes, `switch` exaustivo, JSON pelo nome |
+| `template_format.gk` | formato em template string com especificador |
+| `regressions.gk` | regressões travadas: declarações múltiplas, receive, `errors.As` |
+| `print_roles.gk` † | `print`/`println` como valor (string), `error(...)` com causa, `errors.Is` |
 | `void.gk` | resultado inferido em `common/`, `void` explícito em `typed/`, com saída idêntica |
 
-Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
+Os exemplos de `invalid/` são negativos e compartilhados pelos dois modos:
 `examples/check.sh` confirma que `gecko build` os rejeita com mensagem, arquivo,
 linha e coluna corretos. Todos mostram um fragmento numerado do código, com
 destaque de sintaxe Gecko e carets no trecho ofendido; a mensagem aparece uma
 vez no título e o caminho uma vez no ponteiro. As cores aparecem quando a saída
-é um terminal ou `GECKO_COLOR=always`. `switch_shared_scope.gk` também fica na
-raiz: `check.sh` confirma que o compilador rejeita o uso de uma variável
-compartilhada depois do `switch`. Os exemplos `common_*.gk` da raiz demonstram
+é um terminal ou `GECKO_COLOR=always`. `invalid/switch_shared_scope.gk` é o caso de
+backend: `check.sh` confirma que o compilador rejeita o uso de uma variável
+compartilhada depois do `switch`. Os exemplos de `annotated/` demonstram
 anotações explícitas em modo common onde elas são necessárias;
-`common_pointers.gk` cobre inferência de ponteiros (`new`, `&valor`, `*p`,
+`annotated/pointers.gk` cobre inferência de ponteiros (`new`, `&valor`, `*p`,
 parâmetros e resultados de ponteiro, valores de método e `null`), e
-`common_null_safety.gk` infere o resultado opcional sem `?` enquanto mantém
+`annotated/null_safety.gk` infere o resultado opcional sem `?` enquanto mantém
 `?.`, `??` e `!`. Receivers de métodos continuam com tipo explícito mesmo em
-modo common. `local_package.gk` e `lib/greet.gk` ficam na raiz porque dependem
-de um pacote local via `gpm`. O diretório `source-root/` demonstra o campo
+modo common. `projects/local-package/` depende
+de um pacote local via `gpm`. O diretório `projects/source-root/` demonstra o campo
 opcional `source.root`: `check.sh` valida imports `pgk` e `pgk/models`
 resolvidos para `src` e `src/models`, preservação do campo por `gpm`, uso
 simultâneo de um módulo `gpm`, e rejeição do prefixo antigo `gecko.local/...` e
 de raízes absolutas ou que saem do projeto.
 
-O diretório `testing/` é um projeto completo de testes: `cart.test.gk`
+O diretório `projects/testing/` é um projeto completo de testes: `cart.test.gk`
 (pacote `main`, com `describe`/`it`/`expect`/`beforeEach` de
 `gecko/test`) e `pricing/pricing.test.gk` (pacote biblioteca) rodam com
 `gecko test`; `check.sh` valida a suíte, o filtro `-name` e a saída do
 programa. Veja `doc/gecko-testing.md`.
 
-Os diretórios `source-imports/`, `alias-only/` e `alias-collision/` são projetos
+Os diretórios `projects/source-imports/`, `projects/alias-only/` e `projects/alias-collision/` são projetos
 completos usados por `check.sh`: o primeiro cobre `source.root`, imports locais
 curtos, aliases com fallback e `$root`, `-module`, preservação dos campos pelo
 `gpm`, dependências de módulo e paridade de saída com o programa de
-referência em `source-imports/reference/` (fixture interna de paridade); o segundo cobre aliases e o caminho
+referência em `projects/source-imports/reference/` (fixture interna de paridade); o segundo cobre aliases e o caminho
 `gecko.local/<nome>` quando não há `source.root`; o terceiro cobre aliases que
 substituem nomes da biblioteca padrão e de dependências.
 
 | Arquivo | Erro esperado |
 | --- | --- |
-| `invalid_missing_parens.gk` | condição sem parênteses |
-| `invalid_case_block.gk` | `case` sem bloco `{ ... }` |
-| `invalid_public_case.gk` | `public case` (não suportado) |
-| `invalid_private_case.gk` | `private case` (não suportado) |
-| `invalid_switch_decl.gk` | declaração que não é `var` antes do primeiro `case` |
-| `invalid_switch_duplicate.gk` | nome compartilhado duplicado no mesmo `switch` |
-| `invalid_typed_switch_var.gk` | variável compartilhada sem tipo em modo `typed` |
-| `invalid_short_decl.gk` | uso de `:=` |
-| `invalid_super.gk` | `super` sem `extends` |
-| `invalid_interface_field.gk` | campo de interface sem `:` |
-| `invalid_class_name.gk` | classe com nome não PascalCase |
-| `invalid_interface_name.gk` | interface com nome não PascalCase |
-| `invalid_parent_class_name.gk` | pai de `extends` com nome não PascalCase |
-| `invalid_export.gk` | lista de `export` vazia |
-| `invalid_export_interface_field.gk` | campo de interface exportado diretamente (use `export { User }`) |
-| `invalid_func_literal.gk` | condição sem parênteses dentro de literal de função |
-| `invalid_method.gk` | condição sem parênteses dentro de método de classe |
-| `invalid_range_short_decl.gk` | `:=` no cabeçalho de `range` |
-| `invalid_default_block.gk` | `default` sem bloco `{ ... }` |
-| `invalid_default_colon.gk` | `default:` com `:` no `switch` (use `default { ... }`) |
-| `invalid_default_colon_select.gk` | `default:` com `:` no `select` (use `default { ... }`) |
-| `invalid_var_type.gk` | tipo de `var` sem `:` |
-| `invalid_param_type.gk` | parâmetro sem `:` |
-| `invalid_result_type.gk` | resultado de função sem `:` |
-| `invalid_shorthand_object.gk` | entrada de objeto abreviado sem `:` |
-| `invalid_typed_var.gk` | `var` inferido em modo `typed` |
-| `invalid_typed_arrow.gk` | parâmetro de arrow sem tipo em modo `typed` |
-| `invalid_typed_ctor_param.gk` | parâmetro de construtor sem tipo em modo `typed` |
-| `invalid_typed_method_param.gk` | parâmetro de método sem tipo em modo `typed` |
-| `invalid_typed_method_result.gk` | retorno de método com valor sem tipo em modo `typed` |
-| `invalid_struct.gk` | `struct` não é sintaxe Gecko |
-| `invalid_template_expr.gk` | expressão vazia em template string |
-| `invalid_catch.gk` | `catch` sem `try` |
-| `invalid_try.gk` | `try` sem `catch` ou `finally` |
-| `invalid_arrow.gk` | arrow sem bloco `{ ... }` |
-| `invalid_import.gk` | lista de nomes de import vazia |
-| `invalid_import_no_from.gk` | sintaxe de import inválida (sem `from "module"`) |
-| `invalid_go_import.gk` | import sem `from "module"` |
-| `invalid_grouped_import.gk` | bloco de imports agrupados |
-| `invalid_typed_func_param.gk` | parâmetro de função sem tipo em modo `typed` |
-| `invalid_typed_func_result.gk` | retorno de função com valor sem tipo em modo `typed` |
-| `invalid_type_error.gk` | literal numérico atribuído a `string` (`TypeError` com carets) |
-| `invalid_gkdoc.gk` | `@param` de GkDoc com nome que não existe na função |
-| `invalid_gkdoc_type.gk` | tipo de GkDoc desconhecido |
-| `invalid_gkdoc_mismatch.gk` | tipo de GkDoc diferente da anotação explícita |
+| `invalid/missing_parens.gk` | condição sem parênteses |
+| `invalid/case_block.gk` | `case` sem bloco `{ ... }` |
+| `invalid/public_case.gk` | `public case` (não suportado) |
+| `invalid/private_case.gk` | `private case` (não suportado) |
+| `invalid/switch_decl.gk` | declaração que não é `var` antes do primeiro `case` |
+| `invalid/switch_duplicate.gk` | nome compartilhado duplicado no mesmo `switch` |
+| `invalid/typed_switch_var.gk` | variável compartilhada sem tipo em modo `typed` |
+| `invalid/short_decl.gk` | uso de `:=` |
+| `invalid/super.gk` | `super` sem `extends` |
+| `invalid/interface_field.gk` | campo de interface sem `:` |
+| `invalid/class_name.gk` | classe com nome não PascalCase |
+| `invalid/interface_name.gk` | interface com nome não PascalCase |
+| `invalid/parent_class_name.gk` | pai de `extends` com nome não PascalCase |
+| `invalid/export.gk` | lista de `export` vazia |
+| `invalid/export_interface_field.gk` | campo de interface exportado diretamente (use `export { User }`) |
+| `invalid/func_literal.gk` | condição sem parênteses dentro de literal de função |
+| `invalid/method.gk` | condição sem parênteses dentro de método de classe |
+| `invalid/range_short_decl.gk` | `:=` no cabeçalho de `range` |
+| `invalid/default_block.gk` | `default` sem bloco `{ ... }` |
+| `invalid/default_colon.gk` | `default:` com `:` no `switch` (use `default { ... }`) |
+| `invalid/default_colon_select.gk` | `default:` com `:` no `select` (use `default { ... }`) |
+| `invalid/var_type.gk` | tipo de `var` sem `:` |
+| `invalid/param_type.gk` | parâmetro sem `:` |
+| `invalid/result_type.gk` | resultado de função sem `:` |
+| `invalid/shorthand_object.gk` | entrada de objeto abreviado sem `:` |
+| `invalid/typed_var.gk` | `var` inferido em modo `typed` |
+| `invalid/typed_arrow.gk` | parâmetro de arrow sem tipo em modo `typed` |
+| `invalid/typed_ctor_param.gk` | parâmetro de construtor sem tipo em modo `typed` |
+| `invalid/typed_method_param.gk` | parâmetro de método sem tipo em modo `typed` |
+| `invalid/typed_method_result.gk` | retorno de método com valor sem tipo em modo `typed` |
+| `invalid/struct.gk` | `struct` não é sintaxe Gecko |
+| `invalid/template_expr.gk` | expressão vazia em template string |
+| `invalid/catch.gk` | `catch` sem `try` |
+| `invalid/try.gk` | `try` sem `catch` ou `finally` |
+| `invalid/arrow.gk` | arrow sem bloco `{ ... }` |
+| `invalid/import.gk` | lista de nomes de import vazia |
+| `invalid/import_no_from.gk` | sintaxe de import inválida (sem `from "module"`) |
+| `invalid/go_import.gk` | import sem `from "module"` |
+| `invalid/grouped_import.gk` | bloco de imports agrupados |
+| `invalid/typed_func_param.gk` | parâmetro de função sem tipo em modo `typed` |
+| `invalid/typed_func_result.gk` | retorno de função com valor sem tipo em modo `typed` |
+| `invalid/type_error.gk` | literal numérico atribuído a `string` (`TypeError` com carets) |
+| `invalid/gkdoc.gk` | `@param` de GkDoc com nome que não existe na função |
+| `invalid/gkdoc_type.gk` | tipo de GkDoc desconhecido |
+| `invalid/gkdoc_mismatch.gk` | tipo de GkDoc diferente da anotação explícita |
+| `invalid/nil.gk` | `nil` não é sintaxe Gecko (use `null`) |
+| `invalid/null_deref.gk` | acesso direto a valor provadamente `null` |
+| `invalid/const_for.gk` | `const` como variável de loop |
+| `invalid/const_no_value.gk` | `const` sem valor |
+| `invalid/var_no_value.gk` | `var` sem tipo e sem valor |
+| `invalid/for_empty.gk` | `for ()` não é laço infinito (use `for (true)`) |
+| `invalid/for_literal.gk` | variável de loop que não é nome |
+| `invalid/for_range_pair.gk` | par `= range` (use `for (k, v of xs)`) |
+| `invalid/while_nonbool.gk` | condição de `while` que não é `bool` |
+| `invalid/range_arity.gk` | `range(...)` com aridade errada |
+| `invalid/export_nonexistent.gk` | exportar símbolo inexistente |
+| `invalid/export_duplicate.gk` | export duplicado |
+| `invalid/export_duplicate_prefix.gk` | export duplicado via prefixo |
+| `invalid/throw_null.gk` | `throw null` (use `throw error(...)`) |
+| `invalid/throw_print.gk` | `throw print(...)` não constrói erro |
+| `invalid/print_error.gk` | `print(error, ...)` não constrói erro |
+| `invalid/template_format.gk` | especificador de formato inválido em template |
+| `invalid/template_format_args.gk` | argumentos dinâmicos de formato em falta |
+| `invalid/slice_compare.gk` | comparar slices com `==` |
+| `invalid/missing_method.gk` | método/campo inexistente em classe |
+| `invalid/enum.gk` | variante duplicada em `enum` |
 
 Blocos GkDoc (`/** ... */`) são preservados pelo formatador; `@param { Tipo }
 nome - descrição` é validado contra a assinatura e pode fornecer um tipo

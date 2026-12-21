@@ -1,7 +1,7 @@
 # Gecko Syntax Reference
 
 Verified against Gecko `v1.0.0` (`doc/gecko-syntax.md`,
-`doc/next/2-language.md`, the `examples/*.gk` suite, `examples/check.sh`, and
+`doc/next/2-language.md`, the `examples/` suite, `examples/check.sh`, and
 end-to-end builds with `bin/gecko`). Gecko syntax is parsed by Gecko's own
 frontend; the Go toolchain is only the current code-generation bridge.
 
@@ -22,7 +22,7 @@ func main() {
 - Statements are normally one per line. A trailing `;` is an **optional
   terminator** after declarations, simple statements, and braced statements;
   leading or repeated `;` are ignored as empty statements. The semicolons in
-  `for (...;...;...)` keep their loop meaning. `examples/semicolons.gk` is the
+  `for (...;...;...)` keep their loop meaning. `examples/common/semicolons.gk` is the
   verified reference. Comments use `//`, `/* ... */`, and GkDoc `/** ... */`.
 - Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
   syntax, including files copied from installed packages.
@@ -34,7 +34,7 @@ func main() {
 ```gecko
 var name = "gecko"           // inferred string
 var count: int = 3           // explicit type
-var ready: boolean           // zero value
+var ready: bool           // zero value
 const limit = 3
 
 const (
@@ -206,9 +206,9 @@ while (n > 0) {
 }
 ```
 
-`while (cond)` is its own loop with one boolean condition, not a `for`
+`while (cond)` is its own loop with one bool condition, not a `for`
 alias: parentheses are required, init/post clauses and `in`/`of` are
-rejected with the `for` spelling, and a non-boolean condition is an error.
+rejected with the `for` spelling, and a non-bool condition is an error.
 
 ### `switch`
 
@@ -227,7 +227,7 @@ default {
 ```
 
 - `switch (value)`, not `switch value`.
-- `switch ()` is a switch with no tag; its cases are boolean expressions.
+- `switch ()` is a switch with no tag; its cases are bool expressions.
 - Every `case`/`default` requires a braced block. `default` takes no
   colon (`default { ... }` only; `default: { ... }` is a compile error),
   in `switch` and `select`. `public case` and `private case` are rejected.
@@ -286,7 +286,7 @@ func split(n: int): (int, int) {
 	return n / 2, n % 2
 }
 
-func classify(n: int): (label: string, ok: boolean) {
+func classify(n: int): (label: string, ok: bool) {
 	if (n > 0) {
 		label = "positive"
 		ok = true
@@ -321,7 +321,7 @@ Rules:
 
 - Parameters use `name: Type`; a variadic parameter is `items: ...string`.
 - Results use `): Type`; multiple results use `): (int, int)`; named results
-  use `): (label: string, ok: boolean)`.
+  use `): (label: string, ok: bool)`.
 - In common mode, top-level functions may omit parameter and result
   annotations: `func auth(name, pass) { ... }`. Untyped parameters are inferred
   from body uses and call sites, including callbacks passed as values;
@@ -365,7 +365,7 @@ type is required even in common mode, where only the method's parameters and
 results may be inferred. Interface and class declaration names are
 `PascalCase`; `String()` above is a method identifier, not a type name. Methods
 are declarations like any other and are private unless exported. Export the
-whole interface with `export Point`; capitalized fields such as `X`/`Y` are
+whole interface with `export { Point }`; capitalized fields such as `X`/`Y` are
 exported with it and must not be exported by name.
 
 ### Arrow functions
@@ -740,7 +740,7 @@ func (e: *ValidationError) Error(): string {
 	return `invalid ${e.field}`
 }
 
-export Error
+export { Error }
 
 func validate(age: int): error {
 	if (age < 0) {
@@ -755,7 +755,7 @@ func validate(age: int): error {
 sentinel values. `throw print(...)` and `print(error, ...)` are rejected:
 print does not build an error. To implement Go's
 `error` interface, the `Error` method must be exported: Gecko lowers private
-method names, so without `export Error` the build fails with
+method names, so without `export { Error }` the build fails with
 `*ValidationError does not implement error (missing method Error)`.
 
 ### `defer`, `panic`, `recover` (legacy, still supported)
@@ -909,8 +909,8 @@ A lowercase name keeps its spelling in the bridge. A declared `PascalCase`
 name that is **not** exported is lowered (`X` becomes `x`), so a literal such
 as `point{X: 1}` fails with `unknown field X in struct literal ... but does
 have x` even in the same package. For an interface, declare the field lowercase
-or export the whole type: `export Point`. For a class field, export the field
-itself: `export X`.
+or export the whole type: `export { Point }`. For a class field, export the field
+itself: `export { X }`.
 
 The rule applies to class fields and methods too. Export any method
 that must be visible outside the package or satisfy a Go interface, such as
@@ -928,9 +928,9 @@ unknown field URL in struct literal of type models.Proxy, but does have unexport
 p.URL undefined (type models.Proxy has no field or method URL, but does have unexported field uRL)
 ```
 
-Add `export Box` or `export Proxy` as appropriate. Export the interface, never
-its fields by name: `export URL` is rejected with
-`cannot export interface field "URL" directly: use 'export Proxy'`.
+Add `export { Box }` or `export { Proxy }` as appropriate. Export the interface, never
+its fields by name: `export { URL }` is rejected with
+`cannot export interface field "URL" directly: use 'export { Proxy }'`.
 Real external struct literals such as `http.Client{Timeout: ...}` use the
 library's own exported fields and are unaffected.
 
@@ -948,8 +948,7 @@ interface User {
 	Age: number
 }
 
-export Point
-export User
+export { Point, User }
 ```
 
 ```gecko
@@ -1049,7 +1048,7 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   bare/aliased quoted imports are rejected.
 - **PascalCase type declarations:** declared `interface`/`class` names and
   parents in `extends` must start with an uppercase letter.
-- **Lowercase primitives are canonical:** write `string`, `number`, `boolean`,
+- **Lowercase primitives are canonical:** write `string`, `number`, `bool`,
   `int`, `byte`, and `any`; the uppercase aliases are accepted but legacy.
 - **Every case is braced:** `public case`/`private case` are rejected. Shared
   switch values are `var` declarations before the first `case`.
@@ -1078,4 +1077,4 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
 - **Gecko interfaces are data shapes:** do not model Go method-set interfaces
   with them.
 - **Capitalized unexported fields are lowered:** export the owning interface
-  (`export Type`), export class fields individually, or use lowercase.
+  (`export { Type }`), export class fields individually, or use lowercase.

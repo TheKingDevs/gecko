@@ -18,7 +18,7 @@ and unbuildable files.
 | `var x int` | `var x: int` |
 | `var x int = 1` | `var x: int = 1` |
 | `const n int = 3` | `const n: int = 3` |
-| `func f(a int, b string) bool` | `func f(a: int, b: string): boolean` |
+| `func f(a int, b string) bool` | `func f(a: int, b: string): bool` |
 | `func f() (int, error)` | `func f(): (int, error)` |
 | `func f() (n int, err error)` | `func f(): (n: int, err: error)` |
 | `func (p *Point) Move(dx int)` | `func (p: *Point) Move(dx: int)` |
@@ -57,7 +57,7 @@ and unbuildable files.
 | Go interface method set | Gecko `interface` is a data shape; redesign behavior with a class or concrete type |
 
 Primitive annotations use the lowercase canonical spellings `string`, `number`,
-`boolean`, `int`, `byte`, and `any`. The uppercase forms (`String`, `Number`,
+`bool`, `int`, `byte`, and `any`. The uppercase forms (`String`, `Number`,
 `Boolean`, `Int`, `Byte`, `Any`) are accepted for compatibility but are legacy;
 do not introduce them in translated code.
 
@@ -181,12 +181,12 @@ if (err != null) {
 
 ```gecko
 var (
-	verbose: boolean
+	verbose: bool
 	count: int = 3
 )
 ```
 
-is valid. `var ( verbose: boolean; count: int = 3 )` fails at build time with:
+is valid. `var ( verbose: bool; count: int = 3 )` fails at build time with:
 
 ```text
 ./main.go:10:7: syntax error: unexpected :, expected type
@@ -331,7 +331,7 @@ export func Greet(name: string): string {
 Or collect the public names in one end-of-file list:
 `export { Greet, Other }`. The legacy `export Greet` still works.
 
-Export an interface as a whole with `export Type`; its fields are exported with
+Export an interface as a whole with `export { Type }`; its fields are exported with
 it and must not be exported by name. For a class, export the type **and** each
 field/method consumers need. The frontend generates an exported `New<Class>`
 constructor helper, so cross-package code calls `model.NewPerson("Ana")`; do not
@@ -425,7 +425,7 @@ example coverage: do not introduce them in new code.
 
 `;` is an optional statement terminator in Gecko, not an error. Go's automatic
 semicolons need no translation, but an explicit trailing `;` is accepted after
-declarations, simple statements, and braced statements (`examples/semicolons.gk`).
+declarations, simple statements, and braced statements (`examples/common/semicolons.gk`).
 
 ## Do not rewrite these (verified no-op constructs)
 
@@ -483,11 +483,11 @@ once any imports are written as ES-style `from` imports:
 - [ ] Declare interface/class names and `extends` parents in PascalCase.
 - [ ] Add `:` to every written type: variables, parameters, results, receivers,
       fields, generics, function types. Use lowercase canonical primitive
-      names (`string`, `number`, `boolean`, `int`, `byte`, `any`); uppercase
+      names (`string`, `number`, `bool`, `int`, `byte`, `any`); uppercase
       aliases are legacy. In grouped `var`/`const`, keep each annotated name on
       its own line.
 - [ ] If a `PascalCase` interface field is used in a literal, export the whole
-      interface (`export Type`) or use lowercase fields. For a class field,
+      interface (`export { Type }`) or use lowercase fields. For a class field,
       export the class and the field separately.
 - [ ] Parenthesize `if`, `else if`, `for`, `while`, and `switch`; leave
       `select` unparenthesized.

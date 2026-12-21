@@ -1,4 +1,4 @@
-// Command parity is the Go reference for examples/parity/gecko/main.gk.
+// Command parity is the Go reference for examples/projects/parity/gecko/main.gk.
 package main
 
 import "fmt"
