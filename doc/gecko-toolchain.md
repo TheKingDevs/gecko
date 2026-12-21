@@ -102,7 +102,8 @@ self-contained, relocatable, no Go required for users
 ```
 
 A clean checkout starts with `make bootstrap` (pinned tree from a stable
-Go + git + network) or, with a previous distribution,
+Go 1.26.0 or newer + git + network; an older bootstrap is refused
+before anything is fetched) or, with a previous distribution,
 `GKBOOTSTRAP=/path/to/distribution make build`. The build preflight
 refuses a non-pinned Go before touching any file and teaches both exits;
 the distribution is staged and swapped in only on success.

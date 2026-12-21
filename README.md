@@ -62,7 +62,7 @@ func main() {
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
 cd gecko
-make bootstrap                 # once: pinned reference tree (stable Go + git + network)
+make bootstrap                 # once: pinned reference tree (stable Go 1.26.0+ + git + network)
 export PATH="$PWD/.bootstrap/go-tip/bin:$PATH"
 make dist                      # self-contained distribution in dist/gecko
 export PATH="$PWD/dist/gecko/bin:$PATH"
@@ -76,7 +76,7 @@ GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
 
 Go só entra no bootstrap/pacotamento interno: `make bootstrap` usa um
-Go estável para construir a árvore pinada e `make dist` usa só essa
+Go estável 1.26.0 ou mais novo para construir a árvore pinada e `make dist` usa só essa
 árvore — um Go estável sozinho não builda a distribuição (o preflight
 diz isso antes de tocar em qualquer arquivo). Com uma distribuição
 Gecko anterior, `make build` dispensa os dois: `GKBOOTSTRAP=/caminho/da/distribuicao make build`. Quem recebe a distribuição — `bin/gecko`, `bin/gpm`,

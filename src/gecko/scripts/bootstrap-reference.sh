@@ -12,9 +12,10 @@
 #
 # The reference is the Go 1.28 release-candidate tree pinned in
 # src/gecko/compiler/BOOTSTRAP_GO_VERSION; apply-overlay.sh refuses any
-# other tree. Building it needs a stable Go on PATH (used only as
-# GOROOT_BOOTSTRAP) plus git and network access to fetch the pinned
-# commit. End users never run this: the distribution needs no Go.
+# other tree. Building it needs a stable Go 1.26.0 or newer on PATH
+# (used only as GOROOT_BOOTSTRAP: the 1.28 tree refuses an older
+# bootstrap) plus git and network access to fetch the pinned commit.
+# End users never run this: the distribution needs no Go.
 #
 # The script is idempotent: a target that already reports the pinned
 # version is left untouched. Default target is .bootstrap/go-tip in the
@@ -42,10 +43,66 @@ if [[ -x "$target/bin/go" ]] && [[ "$("$target/bin/go" version | awk '{print $3}
 fi
 
 command -v git >/dev/null || { echo "gecko: git not found on PATH" >&2; exit 1; }
-command -v go >/dev/null || {
-	echo "gecko: a stable Go on PATH is required to build the pinned reference tree (contributors only; end users need no Go)" >&2
+
+# Preflight, before fetching anything: the pinned 1.28 tree only
+# bootstraps from Go 1.26.0 or newer, so an older stable Go would
+# fetch the whole tree and fail inside its make.bash. Say that first,
+# with the exact way out, instead of finding out after the download.
+if ! command -v go >/dev/null; then
+	cat >&2 <<EOF
+gecko: no Go on PATH, and building the pinned reference tree
+($pinned) needs a stable Go 1.26.0 or newer once, as its bootstrap.
+End users never need this: a Gecko distribution runs without Go.
+To build from this checkout, install Go 1.26.0 or newer, put it on
+PATH, then run:
+  make bootstrap
+  export PATH="\$PWD/.bootstrap/go-tip/bin:\$PATH"
+  make dist
+EOF
 	exit 1
-}
+fi
+bootstrap_version="$(go version | sed -n 's/.*\(go[0-9][0-9.]*[a-z0-9_-]*\).*/\1/p' | head -n 1)"
+bootstrap_numbers="${bootstrap_version#go}"
+bootstrap_major="${bootstrap_numbers%%.*}"
+bootstrap_rest="${bootstrap_numbers#*.}"
+bootstrap_minor="${bootstrap_rest%%[^0-9]*}"
+bootstrap_patch=0
+bootstrap_suffix=""
+if [[ "$bootstrap_rest" == *.* ]]; then
+	bootstrap_patch_and_suffix="${bootstrap_rest#*.}"
+	bootstrap_patch="${bootstrap_patch_and_suffix%%[^0-9]*}"
+	bootstrap_suffix="${bootstrap_patch_and_suffix#"$bootstrap_patch"}"
+else
+	bootstrap_suffix="${bootstrap_rest#"$bootstrap_minor"}"
+fi
+[[ "$bootstrap_major" =~ ^[0-9]+$ ]] || bootstrap_major=0
+[[ "$bootstrap_minor" =~ ^[0-9]+$ ]] || bootstrap_minor=0
+[[ "$bootstrap_patch" =~ ^[0-9]+$ ]] || bootstrap_patch=0
+# A prerelease of 1.26 itself (go1.26rc1) predates 1.26.0 and does not
+# count; a prerelease of anything newer does.
+bootstrap_too_old=0
+if ((bootstrap_major < 1 || (bootstrap_major == 1 && bootstrap_minor < 26))); then
+	bootstrap_too_old=1
+fi
+if ((bootstrap_major == 1 && bootstrap_minor == 26 && bootstrap_patch == 0)) &&
+	[[ -n "$bootstrap_suffix" ]]; then
+	bootstrap_too_old=1
+fi
+if ((bootstrap_too_old)); then
+	cat >&2 <<EOF
+gecko: building the pinned reference tree ($pinned) needs a stable
+Go 1.26.0 or newer as its bootstrap, but the Go on PATH is
+${bootstrap_version:-unknown}. The 1.28 tree refuses an older
+bootstrap, so this would only fail after fetching it.
+End users never need this: a Gecko distribution runs without Go.
+To build from this checkout, install Go 1.26.0 or newer, put it on
+PATH ahead of ${bootstrap_version:-the current Go}, then run:
+  make bootstrap
+  export PATH="\$PWD/.bootstrap/go-tip/bin:\$PATH"
+  make dist
+EOF
+	exit 1
+fi
 bootstrap_goroot="$(go env GOROOT)"
 
 mkdir -p "$(dirname "$target")"
