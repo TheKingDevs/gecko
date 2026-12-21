@@ -26,6 +26,7 @@ import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
  * implemented by the `*Service` type.
  */
 interface Service {
+	jsonDiagnostics: bool
 }
 
 /**
@@ -300,7 +301,19 @@ func fastDriverArgs(): []string {
  * @param { []string } args - input paths (default: gecko.json "main").
  * @param { bool } doRun - whether the compiled binary is also run.
  */
+/**
+ * Build is the build/run entry point. With -json, a failure prints
+ * one JSON diagnostic object per line to stderr (schemaVersion 1,
+ * see doc/gecko-diagnostics.md) and nothing else; the exit code is
+ * the same 1 the text form produces.
+ */
 func (s: *Service) Build(args: []string, doRun: bool): error {
+	s.jsonDiagnostics = scanJSONFlag(args, doRun)
+	var err: error = s.buildCommand(args, doRun)
+	return s.renderJSONError(err)
+}
+
+func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 	var command: string = "build"
 	if (doRun) {
 		command = "run"
@@ -333,8 +346,9 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	var osFlag: *string = flags.String("os", "", "target operating system (GKOS)")
 	var archFlag: *string = flags.String("arch", "", "target architecture (GKARCH)")
 	var fastFlag: *bool = flags.Bool("fast", false, "dev-only fast build: most of std without inlining, user code optimized")
+	flags.Bool("json", false, "print diagnostics as JSON lines")
 	var err: error
-	if (err = parseFlags(flags, args, map[string]bool{"o": true, "module": true, "os": true, "arch": true, "fast": false}); err != null) {
+	if (err = parseFlags(flags, args, map[string]bool{"o": true, "module": true, "os": true, "arch": true, "fast": false, "json": false}); err != null) {
 		return err
 	}
 	if (*fastFlag && !doRun) {
@@ -449,7 +463,7 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	if (driverCode != 0) {
 		return driverError(driverOutput, staged.diag)
 	}
-	if (strings.TrimSpace(driverOutput) != "") {
+	if (strings.TrimSpace(driverOutput) != "" && !s.jsonDiagnostics) {
 		println(os.Stderr, translateDriverOutput(driverOutput, staged.diag))
 	}
 	if (len(mainDirs) == 0) {
@@ -481,7 +495,9 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		}
 		return null
 	}
-	println(os.Stderr, `gecko: built ${output}`)
+	if (!s.jsonDiagnostics) {
+		println(os.Stderr, `gecko: built ${output}`)
+	}
 	return null
 }
 
@@ -675,37 +691,110 @@ func translateDriverOutput(output: string, ctx: frontend.DiagContext): string {
 	var lines: []string = strings.Split(translated, "\n")
 	var i: int
 	for (i = 0; i < len(lines); i++) {
-		var line: string = lines[i]
-		if (strings.Contains(line, "unsupported GOOS/GOARCH pair")) {
-			var pair: string = ""
-			var fields: []string = strings.Fields(line)
-			var field: string
-			for (field of fields) {
-				if (strings.Contains(field, "/")) {
-					pair = field
-				}
-			}
-			lines[i] = `unsupported GKOS/GKARCH pair ${quote(pair)}: use a supported target such as linux/amd64, darwin/arm64 or windows/amd64 (set GKOS/GKARCH or -os/-arch)`
-			continue
-		}
-		if (strings.Contains(line, "main_main") || strings.Contains(line, "function main is undeclared")) {
-			lines[i] = "package main has no func main: add 'func main() { ... }' to the main package"
-			continue
-		}
-		line = strings.TrimPrefix(line, "go: ")
-		line = strings.ReplaceAll(line, "build constraints exclude all Go files", "build constraints exclude all Gecko files for this GKOS/GKARCH target")
-		lines[i] = line
+		lines[i] = translateDiagLine(lines[i])
 	}
 	return strings.Join(lines, "\n")
 }
 
-// driverError turns a failed driver run into the error the user sees.
+/**
+ * translateDiagLine applies the CLI-level spellings (GKOS/GKARCH,
+ * missing func main, no raw driver prefix) to one rendered line or
+ * one structured message, so text and JSON say the same thing.
+ */
+func translateDiagLine(line: string): string {
+	if (strings.Contains(line, "unsupported GOOS/GOARCH pair")) {
+		var pair: string = ""
+		var fields: []string = strings.Fields(line)
+		var field: string
+		for (field of fields) {
+			if (strings.Contains(field, "/")) {
+				pair = field
+			}
+		}
+		return `unsupported GKOS/GKARCH pair ${quote(pair)}: use a supported target such as linux/amd64, darwin/arm64 or windows/amd64 (set GKOS/GKARCH or -os/-arch)`
+	}
+	if (strings.Contains(line, "main_main") || strings.Contains(line, "function main is undeclared")) {
+		return "package main has no func main: add 'func main() { ... }' to the main package"
+	}
+	line = strings.TrimPrefix(line, "go: ")
+	line = strings.ReplaceAll(line, "build constraints exclude all Go files", "build constraints exclude all Gecko files for this GKOS/GKARCH target")
+	return line
+}
+
+/**
+ * driverError turns a failed driver run into the error the user
+ * sees, carrying the structured diagnostics beside the text so
+ * -json renders the same failure without parsing the frame.
+ */
 func driverError(output: string, ctx: frontend.DiagContext): error {
 	var translated: string = translateDriverOutput(output, ctx)
 	if (strings.TrimSpace(translated) == "") {
 		return error(`build failed`)
 	}
-	return error(translated)
+	var diags: []frontend.Diagnostic = frontend.CollectDiagnostics(output, ctx)
+	var i: int
+	for (i = 0; i < len(diags); i++) {
+		diags[i].Message = translateDiagLine(diags[i].Message)
+	}
+	if (len(diags) == 0) {
+		diags = []frontend.Diagnostic{{
+			SchemaVersion: frontend.DiagSchemaVersion, Severity: "error",
+			Message: translated,
+		}}
+	}
+	return &frontend.DiagnosticsError{Diagnostics: diags, Text: translated}
+}
+
+/**
+ * scanJSONFlag finds -json before flag parsing, so even a failure
+ * inside parsing or staging renders as JSON. For run, everything
+ * after '--' belongs to the program and is never scanned; a flag
+ * value that happens to read -json is not the flag.
+ */
+func scanJSONFlag(args: []string, doRun: bool): bool {
+	var i: int
+	for (i = 0; i < len(args); i++) {
+		var arg: string = args[i]
+		if (doRun && arg == "--") {
+			return false
+		}
+		switch (arg) {
+		case "-o", "-module", "-os", "-arch", "-name", "-timeout",
+			"--o", "--module", "--os", "--arch", "--name", "--timeout": {
+			i++
+			continue
+		}
+		}
+		if (arg == "-json" || arg == "--json" || arg == "-json=true" || arg == "--json=true") {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * renderJSONError prints err as JSON diagnostic lines when -json is
+ * on and converts it to a bare exit code; otherwise err passes
+ * through untouched for the text rendering in main.
+ */
+func (s: *Service) renderJSONError(err: error): error {
+	if (err == null || !s.jsonDiagnostics || err == ErrHelp) {
+		return err
+	}
+	if (var _, ok = err.(*ExitError); ok) {
+		return err
+	}
+	var diags: []frontend.Diagnostic
+	var structured: bool
+	diags, structured = frontend.DiagnosticsOf(err)
+	if (!structured) {
+		diags = []frontend.Diagnostic{{
+			SchemaVersion: frontend.DiagSchemaVersion, Severity: "error",
+			Message: err.Error(),
+		}}
+	}
+	print(os.Stderr, frontend.MarshalDiagnostics(diags))
+	return &ExitError{Code: 1}
 }
 
 /**

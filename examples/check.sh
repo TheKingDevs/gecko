@@ -457,7 +457,7 @@ check_invalid() {
 		die "$label did not print a numbered source frame: $output"
 	grep -Eq '^ *\| +[\\^]+$' <<<"$output" ||
 		die "$label did not underline the offending span: $output"
-	grep -Eq '^gecko: (error|TypeError|SyntaxError): ' <<<"$output" ||
+	grep -Eq '^gecko: (error(\[GK[0-9]+\])?|SyntaxError): ' <<<"$output" ||
 		die "$label did not print a single diagnostic headline: $output"
 	if [[ "$(grep -Fc 'main.gk' <<<"$output")" -ne 1 ]]; then
 		die "$label repeated the source path: $output"
@@ -529,8 +529,14 @@ check_type_error_diagnostic() {
 	local project="$tmpdir/invalid-type-error"
 	local output
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
-	grep -Fxq 'gecko: TypeError: Expected a value string in x' <<<"$output" ||
-		die "type mismatch did not print one typed headline: $output"
+	grep -Fxq 'gecko: error[GK1024]: incompatible types in x' <<<"$output" ||
+		die "type mismatch did not print one coded headline: $output"
+	grep -Fxq 'expected: string' <<<"$output" ||
+		die "type mismatch did not name the expected type: $output"
+	grep -Fxq 'received: int' <<<"$output" ||
+		die "type mismatch did not name the received type: $output"
+	grep -Fq 'help: convert the value to a string' <<<"$output" ||
+		die "type mismatch did not teach the conversion: $output"
 	grep -Fxq '  --> main.gk:4:18' <<<"$output" ||
 		die "type mismatch did not show the source location: $output"
 	grep -Fq '  03 | func main() {' <<<"$output" ||
@@ -547,7 +553,7 @@ check_type_error_diagnostic() {
 	if [[ "$(grep -Fc 'main.gk' <<<"$output")" -ne 1 ]]; then
 		die "type mismatch repeated the source path: $output"
 	fi
-	if [[ "$(grep -Fc 'Expected a value string in x' <<<"$output")" -ne 1 ]]; then
+	if [[ "$(grep -Fc 'incompatible types in x' <<<"$output")" -ne 1 ]]; then
 		die "type mismatch repeated the error message: $output"
 	fi
 	if grep -q $'\x1b\[' <<<"$output"; then
@@ -557,8 +563,8 @@ check_type_error_diagnostic() {
 	output="$(cd "$project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
 	grep -Fq $'\x1b[1m\x1b[31mgecko:\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the CLI prefix: $output"
-	grep -Fq $'\x1b[1m\x1b[95mTypeError\x1b[0m' <<<"$output" ||
-		die "forced color did not paint the exception label: $output"
+	grep -Fq $'\x1b[1m\x1b[91merror[GK1024]\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the coded error label: $output"
 	grep -Fq $'\x1b[96m-->\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the source pointer: $output"
 	grep -Fq $'\x1b[4m\x1b[36mmain.gk\x1b[0m' <<<"$output" ||
@@ -1167,7 +1173,7 @@ check_invalid typed-method-param "main.gk:4:9 typed mode requires explicit types
 check_invalid typed-method-result "main.gk:4:3 typed mode requires explicit types: use '): Type'" 'invalid/typed_method_result.gk'
 check_invalid typed-func-param "main.gk:3:11 typed mode requires explicit types: use 'name: Type'" 'invalid/typed_func_param.gk'
 check_invalid typed-func-result "main.gk:3:1 typed mode requires explicit types: use '): Type'" 'invalid/typed_func_result.gk'
-check_invalid type-error 'main.gk:4:18 Expected a value string in x' 'invalid/type_error.gk'
+check_invalid type-error 'main.gk:4:18 incompatible types in x' 'invalid/type_error.gk'
 check_invalid gkdoc 'main.gk:4:22 GkDoc @param "wrong" does not match a parameter in Auth' 'invalid/gkdoc.gk'
 check_invalid gkdoc-type 'main.gk:4:13 GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid/gkdoc_type.gk'
 check_invalid gkdoc-mismatch 'main.gk:4:13 GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid/gkdoc_mismatch.gk'

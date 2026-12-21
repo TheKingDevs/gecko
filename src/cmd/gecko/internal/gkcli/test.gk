@@ -34,14 +34,26 @@ import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
  * -timeout bounds each `Test<Name>` function.
  * @param { []string } args - options and paths.
  */
+/**
+ * Test is the test entry point. With -json, compile diagnostics
+ * and command failures print as JSON lines to stderr (see
+ * doc/gecko-diagnostics.md); test results themselves stay text.
+ */
 func (s: *Service) Test(args: []string): error {
+	s.jsonDiagnostics = scanJSONFlag(args, false)
+	var err: error = s.testCommand(args)
+	return s.renderJSONError(err)
+}
+
+func (s: *Service) testCommand(args: []string): error {
 	var flags: *flag.FlagSet = flag.NewFlagSet("test", flag.ContinueOnError)
 	var nameFlag: *string = flags.String("name", "", "only run cases whose name contains this text")
 	var timeoutFlag: *string = flags.String("timeout", "10s", "timeout per Test function")
 	var moduleFlag: *string = flags.String("module", "", "module path for the generated build")
 	var fastFlag: *bool = flags.Bool("fast", false, "dev-only fast build: most of std without inlining, user code optimized")
+	flags.Bool("json", false, "print diagnostics as JSON lines")
 	var err: error
-	if (err = parseFlags(flags, args, map[string]bool{"name": true, "timeout": true, "module": true, "fast": false}); err != null) {
+	if (err = parseFlags(flags, args, map[string]bool{"name": true, "timeout": true, "module": true, "fast": false, "json": false}); err != null) {
 		return err
 	}
 	var timeout: time.Duration
@@ -145,7 +157,7 @@ func (s: *Service) Test(args: []string): error {
 			return pkg.hardErr
 		}
 		var outcome: TestOutcome
-		outcome, err = runPreparedTestPackage(staged, pkg, runEnv, *nameFlag, timeout)
+		outcome, err = s.runPreparedTestPackage(staged, pkg, runEnv, *nameFlag, timeout)
 		if (err != null) {
 			return err
 		}
@@ -512,14 +524,23 @@ ${strings.Join(cases, "\n")}
  * run with the package directory as working directory, so testdata
  * paths resolve as written.
  */
-func runPreparedTestPackage(staged: *StagedProject, pkg: *PreparedTestPackage, runEnv: []string, nameFilter: string, timeout: time.Duration): (_gkret0: TestOutcome, _gkret1: error) {
+func (s: *Service) runPreparedTestPackage(staged: *StagedProject, pkg: *PreparedTestPackage, runEnv: []string, nameFilter: string, timeout: time.Duration): (_gkret0: TestOutcome, _gkret1: error) {
 	if (pkg.hasEarly) {
 		print(pkg.earlyOutput)
 		return pkg.earlyOutcome, null
 	}
 	if (pkg.compileFailed) {
 		println(pkg.label)
-		print(translateDriverOutput(pkg.compileOutput, staged.diag))
+		if (s.jsonDiagnostics) {
+			var diags: []frontend.Diagnostic = frontend.CollectDiagnostics(pkg.compileOutput, staged.diag)
+			var i: int
+			for (i = 0; i < len(diags); i++) {
+				diags[i].Message = translateDiagLine(diags[i].Message)
+			}
+			print(os.Stderr, frontend.MarshalDiagnostics(diags))
+		} else {
+			print(translateDriverOutput(pkg.compileOutput, staged.diag))
+		}
 		if (!strings.HasSuffix(pkg.compileOutput, "\n")) {
 			println()
 		}
