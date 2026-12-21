@@ -82,6 +82,28 @@ run_build "GKROOT=invalid fails" fail "GKROOT=$tmp/nope"
 run_build "GECKO_HOME=dist" ok "GECKO_HOME=$dist"
 run_build "GECKO_HOME=invalid fails" fail "GECKO_HOME=$tmp/nope"
 
+# --- bare binaries find a standard install with no variable set ---
+# The Termux failure: gecko/gpm copied alone into $PREFIX/bin, the
+# distribution installed under ~/.local, GECKO_HOME empty. Discovery
+# must cover the standard locations, and gpm scripts must resolve the
+# sibling gecko even when its directory is not on PATH.
+bare="$tmp/bare"
+mkdir -p "$bare/prefix/bin" "$bare/home/.local" "$bare/proj"
+cp "$dist/bin/gecko" "$dist/bin/gpm" "$bare/prefix/bin/"
+ln -s "$dist/libexec" "$bare/home/.local/libexec"
+if (cd "$bare/proj" && env -i HOME="$bare/home" PATH=/usr/bin:/bin TMPDIR="$tmp" \
+	"$bare/prefix/bin/gpm" init -y --entry src/main.gk >/dev/null && \
+	grep -q '"start": "gecko run src/main.gk"' gecko.json && \
+	grep -q '"test": "gecko test"' gecko.json && \
+	env -i HOME="$bare/home" PATH=/usr/bin:/bin TMPDIR="$tmp" \
+		"$bare/prefix/bin/gpm" start | grep -qx 'Hello, Gecko!' && \
+	env -i HOME="$bare/home" PATH=/usr/bin:/bin TMPDIR="$tmp" \
+		"$bare/prefix/bin/gecko" run src/main.gk | grep -qx 'Hello, Gecko!'); then
+	ok "bare binaries discover ~/.local install, init scripts run"
+else
+	bad "bare binaries discover ~/.local install, init scripts run"
+fi
+
 # --- target selection ---
 run_build "GKOS/GKARCH cross linux/arm64" ok GKOS=linux GKARCH=arm64
 if file "$proj/app" 2>/dev/null | grep -qi 'aarch64\|ARM'; then ok "cross binary is arm64"; else bad "cross binary is arm64"; fi

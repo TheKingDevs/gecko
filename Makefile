@@ -13,6 +13,11 @@ RESET  := \033[0m
 GECKO := ./bin/gecko
 GPM   := ./bin/gpm
 
+# Install root: $PREFIX on Termux (already in the environment there),
+# ~/.local elsewhere. The distribution layout (bin/ + libexec/gecko)
+# lands intact under it, which is what the binaries discover.
+PREFIX ?= $(HOME)/.local
+
 .PHONY: help build dist dist-archive bootstrap build-cross test smoke bench check-direct check-migrated-frontend security-check env-check migrate-check std-test test-check clean install
 
 help:
@@ -431,14 +436,15 @@ smoke: build
 		rm -rf "$$tmpdir"; \
 		exit $$status
 
-# Install the whole distribution under ~/.local: bin/gecko finds its
-# toolchain in ../libexec relative to itself, so copying only the two
-# binaries would install a CLI that cannot build anything.
+# Install the whole distribution under $(PREFIX) (~/.local, or the
+# Termux $PREFIX): bin/gecko finds its toolchain in ../libexec relative
+# to itself, so copying only the two binaries would install a CLI that
+# cannot build anything.
 install: dist
-	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing the Gecko distribution into ~/.local...$(RESET)"
-	@mkdir -p "$(HOME)/.local"
-	@cp -R dist/gecko/. "$(HOME)/.local/"
-	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Installed gecko and gpm in $(HOME)/.local/bin$(RESET)"
+	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing the Gecko distribution into $(PREFIX)...$(RESET)"
+	@mkdir -p "$(PREFIX)"
+	@cp -R dist/gecko/. "$(PREFIX)/"
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Installed gecko and gpm in $(PREFIX)/bin$(RESET)"
 
 clean:
 	@echo "$(BOLD)$(YELLOW)[CLEAN]$(RESET) $(DARK)Removing build artifacts...$(RESET)"

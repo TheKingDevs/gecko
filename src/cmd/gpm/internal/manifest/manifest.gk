@@ -18,65 +18,103 @@ const (
   defaultVersion = "1.0.0"
 )
 
-func parseInitArgs(args: []string): (dir: string, yes: bool, err: error) {
-  dir = "."
-  yes = false
+interface InitOptions {
+  dir: string
+  yes: bool
+  name: string
+  description: string
+  entry: string
+}
+
+func parseInitArgs(args: []string): (opts: InitOptions, err: error) {
+  opts = { dir: ".", yes: false, name: "", description: "", entry: "" }
   var seenDir = false
   var literal = false
-  var arg: string
-  for (arg of args) {
+  var i: int
+  for (i = 0; i < len(args); i++) {
+    var arg = args[i]
     if (!literal && arg == "--") {
       literal = true
       continue
     }
-    if (!literal) {
-      switch (arg) {
+    if (!literal && strings.HasPrefix(arg, "-")) {
+      var flag = arg
+      var value = ""
+      var hasValue = false
+      if (var eq: int = strings.Index(arg, "="); eq > 0) {
+        flag = arg[:eq]
+        value = arg[eq+1:]
+        hasValue = true
+      }
+      switch (flag) {
         case "-y", "--yes", "--defaults": {
-          yes = true
+          opts.yes = true
+          continue
+        }
+        case "--name", "--description", "--entry", "--main": {
+          if (!hasValue) {
+            i++
+            if (i >= len(args)) {
+              return opts, domain.NewUsageError(`init flag ${flag} requires a value`)
+            }
+            value = args[i]
+          }
+          switch (flag) {
+            case "--name": {
+              opts.name = value
+            }
+            case "--description": {
+              opts.description = value
+            }
+            default {
+              opts.entry = value
+            }
+          }
           continue
         }
       }
-      if (strings.HasPrefix(arg, "-")) {
-        return "", false, domain.NewUsageError(`unknown init flag ${quote(arg)}`)
-      }
+      return opts, domain.NewUsageError(`unknown init flag ${quote(arg)}`)
     }
     if (arg == "") {
-      return "", false, domain.NewUsageError("gpm init requires a non-empty directory name")
+      return opts, domain.NewUsageError("gpm init requires a non-empty directory name")
     }
     if (seenDir) {
-      return "", false, domain.NewUsageError(`unexpected init argument ${quote(arg)}: 'gpm init' takes at most one directory`)
+      return opts, domain.NewUsageError(`unexpected init argument ${quote(arg)}: 'gpm init' takes at most one directory`)
     }
     seenDir = true
-    dir = arg
+    opts.dir = arg
   }
-  return dir, yes, null
+  return opts, null
 }
 
 /**
  * scaffoldEntry creates the entry point when it does not exist yet, so a
  * fresh project builds and runs as created. An existing entry point is
  * never overwritten, and an entry path escaping the project directory is
- * refused instead of written.
+ * refused instead of written. Reports whether it created the file.
  */
-func scaffoldEntry(dir: string, main: string): error {
+func scaffoldEntry(dir: string, main: string): (bool, error) {
+  var err: error
   var clean: string = filepath.Clean(main)
   if (main == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator))) {
-    return domain.NewUsageError(`invalid entry point ${quote(main)}: use a relative path inside the project`)
+    return false, domain.NewUsageError(`invalid entry point ${quote(main)}: use a relative path inside the project`)
   }
   var path: string = filepath.Join(dir, clean)
   var statErr: error
   // Lstat: an existing entry, symlink included, is never written through.
   if (_, statErr = os.Lstat(path); statErr == null) {
-    return null
+    return false, null
   } else if (!errors.Is(statErr, os.ErrNotExist)) {
-    return statErr
+    return false, statErr
   }
-  var err: error
   if (err = os.MkdirAll(filepath.Dir(path), 0o755); err != null) {
-    return err
+    return false, err
   }
   var content = "package main\n\nfunc main() {\n\tprintln(\"Hello, Gecko!\")\n}\n"
-  return os.WriteFile(path, []byte(content), 0o644)
+  if (err = os.WriteFile(path, []byte(content), 0o644); err != null) {
+    return false, err
+  }
+  return true, null
 }
 
 /**
@@ -95,12 +133,14 @@ func interactiveInput(stdin: *os.File): (reader: *bufio.Reader, interactive: boo
   return reader, info.Mode()&os.ModeCharDevice != 0
 }
 
-func promptDefault(reader: *bufio.Reader, label: string, value: string): string {
-  var padded: string = label
-  while (len(padded) < 14) {
-    padded += " "
+// prompt asks one compact question; ENTER keeps the suggested value,
+// shown in parentheses only when there is one.
+func prompt(reader: *bufio.Reader, label: string, value: string): string {
+  if (value != "") {
+    print(`  ${label} (${value}): `)
+  } else {
+    print(`  ${label}: `)
   }
-  print(`  ${padded} (${value}): `)
   var line: string
   var err: error
   line, err = reader.ReadString('\n')
@@ -114,16 +154,34 @@ func promptDefault(reader: *bufio.Reader, label: string, value: string): string 
   return line
 }
 
+/**
+ * scriptsFor derives the project scripts from the entry point, so the
+ * manifest never carries a generic command that does not run this
+ * project: start runs it, dev runs the fast tier, build compiles it
+ * and test runs the project tests.
+ */
+func scriptsFor(entry: string): map[string]string {
+  var target = entry
+  if (strings.ContainsAny(target, " \t\"'")) {
+    target = "'" + strings.ReplaceAll(target, "'", "'\\''") + "'"
+  }
+  return map[string]string{
+    "start": `gecko run ${target}`,
+    "dev":   `gecko run -fast ${target}`,
+    "build": "gecko build",
+    "test":  "gecko test",
+  }
+}
+
 func Init(args: []string): error {
-  var dirArg: string
-  var yes: bool
+  var opts: InitOptions
   var err: error
-  dirArg, yes, err = parseInitArgs(args)
+  opts, err = parseInitArgs(args)
   if (err != null) {
     return err
   }
   var dir: string
-  dir, err = filepath.Abs(dirArg)
+  dir, err = filepath.Abs(opts.dir)
   if (err != null) {
     return err
   }
@@ -133,7 +191,7 @@ func Init(args: []string): error {
   var configPath: string = filepath.Join(dir, "gecko.json")
   var statErr: error
   if (_, statErr = os.Stat(configPath); statErr == null) {
-    println(`gpm: ${configPath} already exists`)
+    println(`gpm: ${configPath} already exists; nothing changed`)
     return null
   } else if (!errors.Is(statErr, os.ErrNotExist)) {
     return statErr
@@ -145,54 +203,57 @@ func Init(args: []string): error {
   var cfg: domain.Config = {
     Name:        name,
     Version:     defaultVersion,
-    Description: "",
+    Description: opts.description,
     Main:        defaultMain,
     Type:        "common",
-    Scripts: {
-      "start": "gecko run",
-      "dev":   "gecko run",
-      "build": "gecko build",
-      "test":  "echo \"Error: no test specified\" && exit 1",
-    },
   }
-  var interactive = false
-  if (!yes) {
-    var reader: *bufio.Reader
-    reader, interactive = interactiveInput(os.Stdin)
-    if (interactive) {
-      println("gpm init — new Gecko project")
-      println()
-      println("Answer a few questions to create gecko.json.")
-      println("Press ENTER to keep the suggested value.")
-      println()
-      cfg.Name = domain.Sanitize(promptDefault(reader, "Name", cfg.Name))
-      if (cfg.Name == "") {
-        cfg.Name = name
-      }
-      cfg.Version = promptDefault(reader, "Version", cfg.Version)
-      cfg.Description = promptDefault(reader, "Description", cfg.Description)
-      cfg.Main = promptDefault(reader, "Entry point", cfg.Main)
-      cfg.Scripts["start"] = promptDefault(reader, "start script", cfg.Scripts["start"])
-      cfg.Scripts["dev"] = promptDefault(reader, "dev script", cfg.Scripts["dev"])
-      cfg.Scripts["build"] = promptDefault(reader, "build script", cfg.Scripts["build"])
-      cfg.Scripts["test"] = promptDefault(reader, "test script", cfg.Scripts["test"])
-      println()
+  if (opts.name != "") {
+    cfg.Name = domain.Sanitize(opts.name)
+    if (cfg.Name == "") {
+      return domain.NewUsageError(`invalid project name ${quote(opts.name)}`)
     }
   }
-  if (err = scaffoldEntry(dir, cfg.Main); err != null) {
+  if (opts.entry != "") {
+    cfg.Main = opts.entry
+  }
+  if (!opts.yes) {
+    var reader: *bufio.Reader
+    var interactive: bool
+    reader, interactive = interactiveInput(os.Stdin)
+    if (interactive) {
+      println("gpm init — new Gecko project (ENTER keeps the suggestion)")
+      if (opts.name == "") {
+        cfg.Name = domain.Sanitize(prompt(reader, "name", cfg.Name))
+        if (cfg.Name == "") {
+          cfg.Name = name
+        }
+      }
+      if (opts.description == "") {
+        cfg.Description = prompt(reader, "description", "")
+      }
+      if (opts.entry == "") {
+        cfg.Main = prompt(reader, "entry", cfg.Main)
+      }
+    }
+  }
+  if (!strings.HasSuffix(cfg.Main, ".gk")) {
+    cfg.Main += ".gk"
+  }
+  cfg.Scripts = scriptsFor(cfg.Main)
+  var created: bool
+  created, err = scaffoldEntry(dir, cfg.Main)
+  if (err != null) {
     return err
   }
   if (err = domain.WriteJSON(configPath, cfg); err != null) {
     return err
   }
-  println(`gpm: created ${configPath}`)
-  if (interactive) {
-    println()
-    println("Your project is ready. Next steps:")
-    println("  gpm start           run the project")
-    println("  gpm build           build the project")
-    println("  gpm add <package>   add a dependency")
+  var files = "gecko.json"
+  if (created) {
+    files += " + " + cfg.Main
   }
+  println(`✓ ${files} (${cfg.Name})`)
+  println("  gpm start · gpm build · gpm test · gpm add <package>")
   return null
 }
 

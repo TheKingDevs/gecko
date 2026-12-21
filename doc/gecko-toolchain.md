@@ -47,7 +47,13 @@ native executable
 - Environment variables use the `GK` prefix: 35 `GK*` variables are mapped
   into the driver environment, plus `GKROOT`/`GKVERSION`/`GECKO_HOME`
   handled by toolchain discovery (`GKROOT` locates the bundled toolchain
-  and takes precedence over `GECKO_HOME`). Variables that would silently
+  and takes precedence over `GECKO_HOME`). Neither variable is needed for
+  a standard install: discovery also covers the layout relative to the
+  binary, the Termux `$PREFIX`, `~/.local`, `~/.gecko`, `/usr/local` and
+  `/opt/gecko`, so a bare `bin/gecko` copied into `$PREFIX/bin` still
+  finds the distribution installed in any of those places. `make install`
+  installs the whole distribution under `$PREFIX` (Termux) or `~/.local`.
+  Variables that would silently
   disable module checksum verification are intentionally not mapped.
   `gecko env` prints the GK* variables in effect; `make env-check` exercises all of them
   against the distribution.

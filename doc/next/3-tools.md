@@ -12,6 +12,16 @@ and the `exit` notification terminates the server.
 
 ### gpm {#gpm}
 
+`gpm init` asks only name, description and entry point (or takes
+`-y`/`--name`/`--description`/`--entry`), derives the scripts from the
+entry (`start` runs it, `dev` runs the `-fast` tier, `build` compiles,
+`test` runs `gecko test`) and prints a two-line summary. A bare
+`gecko`/`gpm` binary copied into `$PREFIX/bin` (Termux) now finds the
+distribution in the standard install locations (`$PREFIX`, `~/.local`,
+`/usr/local`, `/opt/gecko`) with no `GECKO_HOME` set, and gpm scripts
+resolve the sibling `gecko` even when its directory is not on `PATH`.
+`make install` honors `$PREFIX`.
+
 `gpm add` and `gpm install` now use a compact progress report: a progress line,
 a `Packages: +N` counter, a grouped `dependencies` / `devDependencies` summary
 and a final timing line. The progress line is redrawn in place on a terminal
