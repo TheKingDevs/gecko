@@ -386,16 +386,63 @@ func toolchainInDist(dist: string): *Toolchain {
 }
 
 /**
+ * distCandidates lists every directory that may hold a distribution
+ * (bin/ + libexec/gecko) without the user setting any variable: the
+ * layout relative to this executable (including a symlinked binary and
+ * the lib/share splits packagers use), the Termux $PREFIX the binary was
+ * copied into alone, the per-user install roots, and the system roots.
+ * A bare bin/gecko in $PREFIX/bin or ~/.local/bin must still find the
+ * toolchain installed beside it.
+ */
+func distCandidates(): []string {
+	var candidates: []string = []string{}
+	var exe: string
+	var err: error
+	exe, err = os.Executable()
+	if (err == null) {
+		var dirs: []string = []string{filepath.Dir(exe)}
+		var resolved: string
+		resolved, err = filepath.EvalSymlinks(exe)
+		if (err == null && filepath.Dir(resolved) != dirs[0]) {
+			dirs = append(dirs, filepath.Dir(resolved))
+		}
+		var dir: string
+		for (dir of dirs) {
+			candidates = append(candidates,
+				filepath.Join(dir, ".."),
+				filepath.Join(dir, "..", "lib", "gecko"),
+				filepath.Join(dir, "..", "share", "gecko"),
+				filepath.Join(dir, "..", "dist", "gecko"),
+				filepath.Join(dir, "..", "..", "dist", "gecko"),
+			)
+		}
+	}
+	var prefix: string = os.Getenv("PREFIX")
+	if (prefix != "") {
+		candidates = append(candidates, prefix, filepath.Join(prefix, "lib", "gecko"), filepath.Join(prefix, "share", "gecko"))
+	}
+	var home: string
+	home, err = os.UserHomeDir()
+	if (err == null && home != "") {
+		candidates = append(candidates,
+			filepath.Join(home, ".local"),
+			filepath.Join(home, ".local", "share", "gecko"),
+			filepath.Join(home, ".gecko"),
+		)
+	}
+	candidates = append(candidates, "/usr/local", "/usr/local/lib/gecko", "/opt/gecko", "/usr", "/usr/lib/gecko")
+	return candidates
+}
+
+/**
  * FindToolchain locates the bundled Gecko toolchain. Search order:
- * GKROOT, GECKO_HOME, the distribution layout relative to this
- * executable (including a share/gecko tree next to bin/, the layout
- * a system prefix install produces), the in-repo dist/ tree used
- * during development, the standard install prefixes ($PREFIX, as
- * Termux exports it, and ~/.local), and finally a previously built
- * direct-toolchain cache. A lone binary copied into a prefix bin/
- * therefore still finds the distribution installed into that prefix,
- * with no GECKO_HOME to set by hand. It never falls back to a Go on
- * PATH.
+ * GKROOT, GECKO_HOME, every standard install location (see
+ * distCandidates: beside this executable including lib/share splits,
+ * the $PREFIX and ~/.local prefixes, and the system roots), and
+ * finally a previously built direct-toolchain cache. A lone binary
+ * copied into a prefix bin/ therefore still finds the distribution
+ * installed into that prefix, with no GECKO_HOME to set by hand. It
+ * never falls back to a Go on PATH.
  */
 func FindToolchain(): (_gkret0: *Toolchain, _gkret1: error) {
 	/**
@@ -421,37 +468,14 @@ func FindToolchain(): (_gkret0: *Toolchain, _gkret1: error) {
 		}
 		return null, error(`GECKO_HOME does not contain a Gecko toolchain: ${home}`)
 	}
-	var exe: string
-	var err: error
-	exe, err = os.Executable()
-	if (err == null) {
-		var exeDir: string = filepath.Dir(exe)
-		var candidates: []string = []string{
-			filepath.Join(exeDir, ".."),
-			filepath.Join(exeDir, "..", "share", "gecko"),
-			filepath.Join(exeDir, "..", "dist", "gecko"),
-			filepath.Join(exeDir, "..", "..", "dist", "gecko"),
-		}
-		// Standard install prefixes: a binary in $PREFIX/bin (Termux)
-		// or ~/.local/bin finds the distribution installed into the
-		// same prefix even when it was copied there on its own.
-		var prefix: string = os.Getenv("PREFIX")
-		if (prefix != "") {
-			candidates = append(candidates, prefix, filepath.Join(prefix, "share", "gecko"))
-		}
-		var userHome: string
-		userHome, err = os.UserHomeDir()
-		if (err == null && userHome != "") {
-			candidates = append(candidates, filepath.Join(userHome, ".local"), filepath.Join(userHome, ".local", "share", "gecko"))
-		}
-		var candidate: string
-		for (candidate of candidates) {
-			var found__gk2: *Toolchain = toolchainInDist(filepath.Clean(candidate))
-			if (found__gk2 != null) {
-				return found__gk2, null
-			}
+	var candidate: string
+	for (candidate of distCandidates()) {
+		var found__gk2: *Toolchain = toolchainInDist(filepath.Clean(candidate))
+		if (found__gk2 != null) {
+			return found__gk2, null
 		}
 	}
+	var err: error
 	// Development cache produced by the direct-toolchain builder.
 	var cacheHome: string
 	cacheHome, err = os.UserCacheDir()
@@ -487,7 +511,7 @@ func FindToolchain(): (_gkret0: *Toolchain, _gkret1: error) {
 			}
 		}
 	}
-	return null, error("Gecko toolchain not found: this binary needs the Gecko distribution (libexec/gecko) next to it. Install the whole distribution into a prefix (make install, which uses $PREFIX on Termux and ~/.local elsewhere), or set GECKO_HOME to the distribution directory. Copying bin/gecko alone is not an install")
+	return null, error("Gecko toolchain not found beside this binary or in the standard install locations (~/.local, $PREFIX, /usr/local, /opt/gecko): install the whole distribution (bin/ and libexec/ together, e.g. make install, which uses $PREFIX on Termux and ~/.local elsewhere), or point GECKO_HOME at a distribution directory. Copying bin/gecko alone is not an install")
 }
 
 // SetEnvValue returns env with key set to value.
