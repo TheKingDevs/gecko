@@ -1675,6 +1675,94 @@ func main() {
 }
 EOF
 
+cat > "$fixtures/shorthand-expected.gk" <<'EOF'
+package main
+
+interface User {
+	name: string
+	age: int
+}
+
+interface Holder {
+	user: *User
+	users: []User
+	byName: map[string]User
+}
+
+class Person {
+	friend: *User
+
+	constructor(public name: string, public age: int) {}
+
+	label(): string {
+		return this.name
+	}
+
+	adopt() {
+		this.friend = {name: "friend", age: 40}
+	}
+}
+
+func makeUser(): *User {
+	return {name: "ana", age: 20}
+}
+
+func makeUsers(): []User {
+	return [{name: "bia", age: 25}]
+}
+
+func makePerson(): *Person {
+	return {name: "cid", age: 30}
+}
+
+func makePair(): (*User, error) {
+	return {name: "duda", age: 22}, null
+}
+
+func reassign(u: *User): *User {
+	u = {name: "eva", age: 28}
+	return u
+}
+
+func main() {
+	var u: *User
+	u = {name: "fabio", age: 31}
+	*u = {name: "fabio2", age: 32}
+	var users: []User
+	users = [{name: "gabi", age: 26}]
+	users[0] = {name: "lara", age: 27}
+	var byName: map[string]User
+	byName = {"ana": {name: "ana", age: 20}}
+	byName["ana"] = {name: "ana2", age: 21}
+	var nums: [3]int
+	nums = [4, 5, 6]
+	var p: *Person
+	p = {name: "helo", age: 33}
+	p.adopt()
+	var h: Holder
+	h.user = {name: "igor", age: 35}
+	h.users = [{name: "julia", age: 24}]
+	h.byName = {"kai": {name: "kai", age: 29}}
+	var a: *User
+	var b: []User
+	a, b = {name: "maria", age: 36}, [{name: "nina", age: 23}]
+	var shadow: *User = {name: "outer", age: 50}
+	{
+		var shadow: []User
+		shadow = [{name: "inner", age: 18}]
+		println(shadow[0].name, shadow[0].age)
+	}
+	shadow = {name: "outer2", age: 51}
+	var pair: *User
+	var err: error
+	pair, err = makePair()
+	println(u.name, u.age, users[0].name, byName["ana"].name, nums[0], nums[2])
+	println(p.label(), p.age, p.friend.name, h.user.name, h.users[0].name, h.byName["kai"].age)
+	println(a.name, b[0].name, shadow.name, shadow.age)
+	println(makeUser().name, makeUsers()[0].name, makePerson().label(), pair.name, err == null, reassign(u).name)
+}
+EOF
+
 cat > "$fixtures/class-basic.gk" <<'EOF'
 package main
 
@@ -2105,6 +2193,16 @@ func main() {
 }
 EOF
 
+cat > "$fixtures/shorthand-positional.gk" <<'EOF'
+package main
+
+func main() {
+	var nums: [3]int
+	nums = {1, 2, 3}
+	println(nums)
+}
+EOF
+
 cat > "$fixtures/void-value.gk" <<'EOF'
 package main
 
@@ -2497,6 +2595,7 @@ expect_invalid range-invalid.gk 'range(...) takes 1 to 3 arguments'
 expect_parity const-runtime.gk
 expect_invalid const-invalid.gk 'cannot assign to const "double"'
 expect_parity shorthand.gk
+expect_parity shorthand-expected.gk
 expect_invalid class-unknown-parent.gk 'is not declared in this package'
 expect_invalid class-shape-parent.gk 'is not declared in this package'
 expect_invalid class-std-parent.gk 'is not an exported Gecko class the build can see'
@@ -2512,7 +2611,8 @@ expect_invalid override-near-miss.gk 'did you mean speak?'
 expect_invalid override-no-parent.gk 'has no parent class'
 expect_invalid export-as.gk 'export rename is not supported'
 expect_invalid export-from.gk 're-export is not supported'
-expect_invalid shorthand-entry.gk "expected : after shortcut literal key"
+expect_invalid shorthand-entry.gk "shorthand literal entries are keyed: use 'name: name'"
+expect_invalid shorthand-positional.gk "shorthand literal entries are keyed: use 'name: value', positional values are not a shorthand literal"
 expect_invalid void-value.gk 'used as value'
 expect_invalid keyword-member.gk 'map is a keyword and cannot be a field or method name'
 expect_invalid join-arity.gk 'not enough arguments'

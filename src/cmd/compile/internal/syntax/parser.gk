@@ -33,6 +33,18 @@ const debug = false
 const trace = false
 
 /**
+ * GeckoShapeField is one field of a shape or class as written, kept
+ * so an assignment target (holder.user = { ... }) can name the type
+ * a shorthand literal must take. An embedded field carries the
+ * embedded type and no name.
+ */
+interface GeckoShapeField {
+	name: string
+	typ: Expr
+	embedded: bool
+}
+
+/**
  * Migration note: shape name is PascalCase; it lowers to the
  * unexported parser type, as before the migration.
  * Migration note: embedding is an explicit field in the same
@@ -69,6 +81,12 @@ interface Parser {
 	geckoNoArrowResult: int // ':' after ')' belongs to the context, not an arrow result
 	geckoConstDecls: map[Decl]bool // const declarations, lowered or not, for immutability checks
 	geckoExpected: Expr // expected type for shorthand literals
+	geckoVarTypes: []map[string]Expr // declared type per name, scope stack (null entry: declared, type unreadable)
+	geckoShapeFields: map[string][]*GeckoShapeField // shape/class name as written -> fields, for assignment targets
+	geckoShapeParams: map[string][]string // generic shape name -> type parameter names
+	geckoTypeAliases: map[string]Expr // type name as written -> the type it names
+	geckoFuncResults: map[string][]Expr // function name -> annotated result types
+	geckoCurrentClass: string // class whose members are being parsed, "" outside
 	geckoClassInfo: map[string]*GeckoClassInfo // classes of this file, by source and lowered name
 	geckoMethodResults: map[string]string // class method -> inferred result type
 	geckoNameMap: map[string]string // source identifier -> lowered identifier
@@ -181,6 +199,13 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.geckoReceiver = ""
 	p.geckoParent = ""
 	p.geckoInCtor = false
+	p.geckoExpected = null
+	p.geckoVarTypes = []map[string]Expr{make(map[string]Expr)}
+	p.geckoShapeFields = make(map[string][]*GeckoShapeField)
+	p.geckoShapeParams = make(map[string][]string)
+	p.geckoTypeAliases = make(map[string]Expr)
+	p.geckoFuncResults = make(map[string][]Expr)
+	p.geckoCurrentClass = ""
 	// The driver hands the compiler the rest of the package (and of
 	// every imported package) through the environment: the package
 	// graph is what lets a hierarchy split across files, or extended
@@ -189,6 +214,9 @@ func (p: *Parser) init(file: *PosBase, r: io.Reader, errh: ErrorHandler, pragh: 
 	p.geckoExportedFields = geckoParseExportedFields(geckoBuildMetadata("exportedFields", "GECKO_EXPORTED_FIELDS"))
 	p.geckoPackageGlobals = geckoEnvNamesForFile(geckoBuildMetadata("packageGlobals", "GECKO_PACKAGE_GLOBALS"), file.Filename())
 	p.geckoGraph, p.geckoGraphs = geckoLoadPackageGraphs(file.Filename())
+	if (p.gecko) {
+		p.geckoSeedExpectedTypes()
+	}
 	p.base = file
 	p.first = null
 	p.errcnt = 0
@@ -1270,6 +1298,16 @@ func (p: *Parser) geckoInterfaceDecl(): *TypeDecl {
 	}
 	p.want(_Rbrace)
 	d.Type = styp
+	p.geckoNoteStructFields(d.Name.Value, styp)
+	if (len(d.TParamList) > 0) {
+		var params: []string
+		for (var field of d.TParamList) {
+			if (field != null && field.Name != null) {
+				params = append(params, field.Name.Value)
+			}
+		}
+		p.geckoShapeParams[d.Name.Value] = params
+	}
 	return d
 }
 
@@ -1476,16 +1514,24 @@ func (p: *Parser) constDecl(group: *Group): Decl {
 	if (p.gecko && p.got(_Colon)) {
 		d.Type = p.type_()
 		if (p.gotAssign()) {
+			var oldExpected = p.geckoExpected
+			p.geckoExpected = d.Type
 			d.Values = p.exprList()
+			p.geckoExpected = oldExpected
 		}
+		p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 		return d
 	}
 	if (p.scanner.tok != _EOF && p.scanner.tok != _Semi && p.scanner.tok != _Rparen) {
 		d.Type = p.typeOrNil()
 		if (p.gotAssign()) {
+			var oldExpected = p.geckoExpected
+			p.geckoExpected = d.Type
 			d.Values = p.exprList()
+			p.geckoExpected = oldExpected
 		}
 	}
+	p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 	return d
 }
 
@@ -1579,6 +1625,22 @@ func (p: *Parser) typeDecl(group: *Group): Decl {
 		d.Type = p.badExpr()
 		p.syntaxError("in type declaration")
 		p.advance(_Semi, _Rparen)
+	}
+	if (p.gecko && d.Name != null) {
+		if (var st, ok = d.Type.(*StructType); ok) {
+			p.geckoNoteStructFields(d.Name.Value, st)
+		} else {
+			p.geckoTypeAliases[d.Name.Value] = d.Type
+		}
+		if (len(d.TParamList) > 0) {
+			var params: []string
+			for (var field of d.TParamList) {
+				if (field != null && field.Name != null) {
+					params = append(params, field.Name.Value)
+				}
+			}
+			p.geckoShapeParams[d.Name.Value] = params
+		}
 	}
 	return d
 }
@@ -1729,6 +1791,7 @@ func (p: *Parser) varDecl(group: *Group): Decl {
 			d.Values = p.exprList()
 			p.geckoExpected = oldExpected
 		}
+		p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 		return d
 	}
 	if (p.gotAssign()) {
@@ -1745,6 +1808,7 @@ func (p: *Parser) varDecl(group: *Group): Decl {
 			p.geckoExpected = oldExpected
 		}
 	}
+	p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 	return d
 }
 
@@ -1795,8 +1859,21 @@ func (p: *Parser) funcDeclOrNil(): *FuncDecl {
 		p.syntaxError(msg)
 		p.advance(_Lbrace, _Semi)
 	}
+	if (p.gecko && !hasRecv && f.Name != null && f.Type != null &&
+		len(f.Type.ResultList) > 0) {
+		var results: []Expr
+		for (var field of f.Type.ResultList) {
+			if (field != null) {
+				results = append(results, field.Type)
+			}
+		}
+		p.geckoFuncResults[f.Name.Value] = results
+	}
 	if (p.scanner.tok == _Lbrace) {
 		var frame = p.geckoPushTryFrame(f.Type, false)
+		if (f.Recv != null && f.Recv.Name != null) {
+			p.geckoDeclareVar(f.Recv.Name.Value, f.Recv.Type)
+		}
 		f.Body = p.funcBody()
 		p.geckoPopTryFrame()
 		var inferred = ""
@@ -3866,7 +3943,21 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 				return p.newRangeClause(lhs, op == Def)
 			}
 			// expr_list op= expr_list
-			var rhs = p.exprList()
+			// An assignment supplies the expected type of each
+			// target, so a shorthand literal on the right takes
+			// the target's type: u = { name: "bia" } is a *User
+			// when u is one. A declaration (:=) has no target
+			// type yet and keeps the anonymous literal.
+			var rhs: Expr
+			if (p.gecko && op != Def) {
+				var expected: []Expr
+				for (var target of UnpackListExpr(lhs)) {
+					expected = append(expected, p.geckoTargetType(target))
+				}
+				rhs = p.geckoExprListExpected(expected)
+			} else {
+				rhs = p.exprList()
+			}
 			{
 				var x, ok = rhs.(*TypeSwitchGuard)
 				if (ok && keyword == _Switch && op == Def) {
@@ -3875,12 +3966,30 @@ func (p: *Parser) simpleStmt(lhs: Expr, keyword: token): SimpleStmt {
 						if (ok) {
 							// switch … lhs := rhs.(type)
 							x.Lhs = lhs
+							p.geckoDeclareVar(lhs.Value, null)
 							var s = new(ExprStmt)
 							s.simpleStmt.stmt.node.pos = x.Pos()
 							s.X = x
 							return s
 						}
 					}
+				}
+			}
+			if (p.gecko && op == Def) {
+				var names: []*Name
+				for (var target of UnpackListExpr(lhs)) {
+					if (var name, isName = target.(*Name); isName) {
+						names = append(names, name)
+					}
+				}
+				p.geckoDeclareNames(names, null, rhs)
+			} else if (p.gecko && keyword == _For) {
+				// A bare for-header name is created for the loop
+				// when it does not already exist; record the
+				// initializer's type for the loop body.
+				if (var name, isName = lhs.(*Name); isName &&
+					p.geckoLookupVar(name.Value) == null) {
+					p.geckoDeclareVar(name.Value, p.geckoValueType(rhs))
 				}
 			}
 			return p.newAssignStmt(pos, op, lhs, rhs)
@@ -3963,6 +4072,19 @@ func (p: *Parser) geckoInOfClause(lhs: Expr): SimpleStmt {
 	}
 	r.Lhs = list
 	r.X = p.expr()
+	if (len(targets) == 2) {
+		p.geckoDeclareRangeTargets(targets, r.X)
+	} else if (keyword == "in") {
+		var key, _ = p.geckoRangeTypes(r.X)
+		if (var name, ok = targets[0].(*Name); ok) {
+			p.geckoDeclareVar(name.Value, key)
+		}
+	} else {
+		var _, value = p.geckoRangeTypes(r.X)
+		if (var name, ok = targets[0].(*Name); ok) {
+			p.geckoDeclareVar(name.Value, value)
+		}
+	}
 	return r
 }
 
@@ -4031,6 +4153,9 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 		stmt.Op = Def
 		stmt.Lhs = names[0]
 		stmt.Rhs = NewName(pos, "nil")
+		for (var name of names) {
+			p.geckoDeclareVar(name.Value, null)
+		}
 		return stmt
 	}
 	if (p.scanner.tok == _Range) {
@@ -4057,9 +4182,19 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 			r.Lhs = list
 		}
 		r.X = p.expr()
+		var targets: []Expr
+		for (var name of names) {
+			targets = append(targets, name)
+		}
+		p.geckoDeclareRangeTargets(targets, r.X)
 		return r
 	}
+	var oldExpected = p.geckoExpected
+	if (typ != null) {
+		p.geckoExpected = typ
+	}
 	var values = p.exprList()
+	p.geckoExpected = oldExpected
 	if (typ != null) {
 		if (len(names) != 1) {
 			p.syntaxErrorAt(pos, "a typed var in a "+keyword.String()+" initializer declares one variable: use '"+keyword.String()+" (var i: Type = value; ...)'")
@@ -4097,6 +4232,7 @@ func (p: *Parser) geckoHeaderVarInit(keyword: token): SimpleStmt {
 	stmt.Op = Def
 	stmt.Lhs = lhs
 	stmt.Rhs = values
+	p.geckoDeclareNames(names, typ, values)
 	return stmt
 }
 
@@ -4107,6 +4243,9 @@ func (p: *Parser) newRangeClause(lhs: Expr, def: bool): *RangeClause {
 	r.Lhs = lhs
 	r.Def = def
 	r.X = p.expr()
+	if (lhs != null) {
+		p.geckoDeclareRangeTargets(UnpackListExpr(lhs), r.X)
+	}
 	return r
 }
 
@@ -4164,7 +4303,9 @@ func (p: *Parser) blockStmt(context: string): *BlockStmt {
 			return s
 		}
 	}
+	p.geckoPushVarScope()
 	s.List = p.stmtList()
+	p.geckoPopVarScope()
 	s.Rbrace = p.pos()
 	p.want(_Rbrace)
 	return s
@@ -4192,6 +4333,7 @@ func (p: *Parser) forStmt(): Stmt {
 	s.stmt.node.pos = p.pos()
 	s.Init, s.Cond, s.Post = p.header(_For)
 	s.Body = p.blockStmt("for clause")
+	p.geckoPopVarScope()
 	return s
 }
 
@@ -4249,6 +4391,9 @@ func (p: *Parser) geckoWhileStmt(): Stmt {
 }
 
 func (p: *Parser) header(keyword: token): (init: SimpleStmt, cond: Expr, post: SimpleStmt) {
+	// The header scope holds init/range declarations for the whole
+	// statement; the caller pops it after the body.
+	p.geckoPushVarScope()
 	p.want(keyword)
 	var end = _Lbrace
 	// Gecko: parenthesized header
@@ -6718,7 +6863,14 @@ func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
 			key = geckoStringLit(ident.Value, ident.Pos())
 		}
 		if (!p.got(_Colon)) {
-			p.syntaxError("expected : after shortcut literal key")
+			// Entries are keyed, never positional: {1, 2} binds
+			// nothing, and a bare {name} has no value to bind.
+			if (var bare, isName = key.(*Name); isName) {
+				p.syntaxError("shorthand literal entries are keyed: use '" +
+					bare.Value + ": " + bare.Value + "', a bare name has no value")
+			} else {
+				p.syntaxError("shorthand literal entries are keyed: use 'name: value', positional values are not a shorthand literal")
+			}
 			p.advance(_Comma, _Rbrace)
 			continue
 		}
@@ -6784,6 +6936,859 @@ func (p: *Parser) geckoBraceLiteral(pos: Pos): Expr {
 		return geckoUnaryNode(pos, And, lit)
 	}
 	return lit
+}
+
+/**
+ * Expected types in assignment and return.
+ *
+ * A shorthand literal takes the type its site expects: a declaration
+ * annotation has always supplied it (var u: *User = { name: "ana" }),
+ * and an assignment target or a declared result supplies it the same
+ * way (u = { name: "bia" }, return { name: "cid" }). The parser is
+ * the one place that knows a literal is shorthand, so it reads the
+ * expected type syntactically while parsing: a scope stack of
+ * declared types (parameters, results, annotated and inferred
+ * variables, range bindings), the fields of every shape and class
+ * declared so far, and the package graph for the rest of the package.
+ * A site whose type cannot be read keeps the anonymous literal and
+ * the type checker reports it, exactly as before. The positional
+ * form stays an error: entries are keyed, { name: value }.
+ */
+
+// geckoPushVarScope opens a declaration scope. The map is created on
+// first declaration, so a block that declares nothing allocates
+// nothing.
+func (p: *Parser) geckoPushVarScope() {
+	if (!p.gecko) {
+		return
+	}
+	p.geckoVarTypes = append(p.geckoVarTypes, null)
+}
+
+func (p: *Parser) geckoPopVarScope() {
+	if (!p.gecko || len(p.geckoVarTypes) <= 1) {
+		return
+	}
+	p.geckoVarTypes = p.geckoVarTypes[:len(p.geckoVarTypes)-1]
+}
+
+// geckoDeclareVar records a declared name and its type in the
+// innermost scope. A null type still shadows an outer declaration:
+// the name is declared here, its type just cannot be read.
+func (p: *Parser) geckoDeclareVar(name: string, typ: Expr) {
+	if (!p.gecko || name == "" || name == "_" || len(p.geckoVarTypes) == 0) {
+		return
+	}
+	var top = len(p.geckoVarTypes) - 1
+	if (p.geckoVarTypes[top] == null) {
+		p.geckoVarTypes[top] = make(map[string]Expr)
+	}
+	p.geckoVarTypes[top][name] = typ
+}
+
+// geckoLookupVar reads the declared type of a name, or null when it
+// is undeclared or its type cannot be read.
+func (p: *Parser) geckoLookupVar(name: string): Expr {
+	for (var i = len(p.geckoVarTypes) - 1; i >= 0; i--) {
+		if (p.geckoVarTypes[i] == null) {
+			continue
+		}
+		if (var typ, ok = p.geckoVarTypes[i][name]; ok) {
+			return typ
+		}
+	}
+	return null
+}
+
+// geckoDeclareFields declares the named parameters and results of a
+// signature in the current scope.
+func (p: *Parser) geckoDeclareFields(ft: *FuncType) {
+	if (ft == null) {
+		return
+	}
+	for (var field of ft.ParamList) {
+		if (field != null && field.Name != null) {
+			p.geckoDeclareVar(field.Name.Value, field.Type)
+		}
+	}
+	for (var field of ft.ResultList) {
+		if (field != null && field.Name != null) {
+			p.geckoDeclareVar(field.Name.Value, field.Type)
+		}
+	}
+}
+
+// geckoDeclareNames declares a var/const name list: the annotated
+// type when written, otherwise the syntactic type of each value.
+func (p: *Parser) geckoDeclareNames(names: []*Name, typ: Expr, values: Expr) {
+	if (!p.gecko) {
+		return
+	}
+	if (typ != null) {
+		for (var name of names) {
+			if (name != null) {
+				p.geckoDeclareVar(name.Value, typ)
+			}
+		}
+		return
+	}
+	if (var list, ok = values.(*ListExpr); ok) {
+		for (var i, name of names) {
+			if (name != null && i < len(list.ElemList)) {
+				p.geckoDeclareVar(name.Value, p.geckoValueType(list.ElemList[i]))
+			}
+		}
+		return
+	}
+	if (len(names) == 1 && names[0] != null) {
+		var declared: Expr
+		if (var call, ok = values.(*CallExpr); ok) {
+			if (var results = p.geckoCallResults(call); len(results) == 1) {
+				declared = results[0]
+			}
+		}
+		if (declared == null) {
+			declared = p.geckoValueType(values)
+		}
+		p.geckoDeclareVar(names[0].Value, declared)
+		return
+	}
+	// Several names from one call: each takes its result type when
+	// the callee's signature is readable.
+	if (var call, ok = values.(*CallExpr); ok) {
+		var results = p.geckoCallResults(call)
+		for (var i, name of names) {
+			if (name != null && i < len(results)) {
+				p.geckoDeclareVar(name.Value, results[i])
+			} else if (name != null) {
+				p.geckoDeclareVar(name.Value, null)
+			}
+		}
+		return
+	}
+	for (var name of names) {
+		if (name != null) {
+			p.geckoDeclareVar(name.Value, null)
+		}
+	}
+}
+
+// geckoNoteShapeFields records the fields of a shape or class under
+// its written name, replacing any earlier note of the same name.
+func (p: *Parser) geckoNoteShapeFields(name: string, fields: []*GeckoShapeField) {
+	if (!p.gecko || name == "") {
+		return
+	}
+	p.geckoShapeFields[name] = fields
+}
+
+// geckoNoteStructFields records a struct type's fields under a name.
+func (p: *Parser) geckoNoteStructFields(name string, st: *StructType) {
+	if (st == null) {
+		return
+	}
+	var fields: []*GeckoShapeField
+	for (var field of st.FieldList) {
+		if (field == null) {
+			continue
+		}
+		if (field.Name != null) {
+			fields = append(fields, &GeckoShapeField{name: field.Name.Value, typ: field.Type})
+		} else {
+			fields = append(fields, &GeckoShapeField{typ: field.Type, embedded: true})
+		}
+	}
+	p.geckoNoteShapeFields(name, fields)
+}
+
+// geckoNoteShapeField records one more field of a shape or class
+// being declared, so a method parsed after the field can already
+// assign through it.
+func (p: *Parser) geckoNoteShapeField(shape: string, name: string, typ: Expr) {
+	if (!p.gecko || shape == "" || name == "") {
+		return
+	}
+	for (var field of p.geckoShapeFields[shape]) {
+		if (!field.embedded && field.name == name) {
+			field.typ = typ
+			return
+		}
+	}
+	p.geckoShapeFields[shape] = append(p.geckoShapeFields[shape],
+		&GeckoShapeField{name: name, typ: typ})
+}
+
+/**
+ * geckoSeedExpectedTypes seeds the registries from the package
+ * graph: globals, function results and shape/class fields of the
+ * whole package, so a declaration in another file types an
+ * assignment here exactly like one in this file. Imports are not
+ * parsed yet, so only this package is seeded; an imported package
+ * is read through its graph at the assignment site instead.
+ */
+func (p: *Parser) geckoSeedExpectedTypes() {
+	var graph = p.geckoGraph
+	if (graph == null) {
+		return
+	}
+	var pos = MakePos(p.file, 1, 1)
+	for (var i = range graph.Globals) {
+		var global = &graph.Globals[i]
+		if (len(global.Params) > 0 || len(global.Results) > 0) {
+			continue
+		}
+		if (global.Type != "" && global.Type != "func") {
+			var typ = p.geckoGraphType(global.Type)
+			if (typ != "" && typ != "any") {
+				p.geckoDeclareVar(global.Name, geckoTypeExpr(pos, typ))
+			}
+		}
+	}
+	for (var i = range graph.Funcs) {
+		var fn = &graph.Funcs[i]
+		if (len(fn.Results) == 0) {
+			continue
+		}
+		var results: []Expr
+		for (var result of fn.Results) {
+			var typ = p.geckoGraphType(result)
+			if (typ == "" || typ == "any") {
+				results = append(results, null)
+			} else {
+				results = append(results, geckoTypeExpr(pos, typ))
+			}
+		}
+		p.geckoFuncResults[fn.Name] = results
+	}
+	for (var i = range graph.Shapes) {
+		var shape = &graph.Shapes[i]
+		var fields: []*GeckoShapeField
+		for (var field of shape.Fields) {
+			var typ = p.geckoGraphType(field.Type)
+			if (typ == "" || typ == "any") {
+				continue
+			}
+			fields = append(fields, &GeckoShapeField{
+				name: field.Name, typ: geckoTypeExpr(pos, typ),
+				embedded: field.Embedded,
+			})
+		}
+		if (len(fields) > 0) {
+			p.geckoShapeFields[shape.Name] = fields
+		}
+	}
+	for (var i = range graph.Classes) {
+		var class = &graph.Classes[i]
+		var fields: []*GeckoShapeField
+		for (var field of class.Fields) {
+			var typ = p.geckoGraphType(field.Type)
+			if (typ == "" || typ == "any") {
+				continue
+			}
+			fields = append(fields, &GeckoShapeField{
+				name: field.Name, typ: geckoTypeExpr(pos, typ),
+			})
+		}
+		if (class.Parent != "") {
+			fields = append(fields, &GeckoShapeField{
+				typ: geckoTypeExpr(pos, p.geckoGraphType(class.Parent)),
+				embedded: true,
+			})
+		}
+		if (len(fields) > 0) {
+			p.geckoShapeFields[class.Name] = fields
+		}
+	}
+	for (var i = range graph.Aliases) {
+		var alias = &graph.Aliases[i]
+		var typ = p.geckoGraphType(alias.Target)
+		if (typ != "" && typ != "any") {
+			p.geckoTypeAliases[alias.Name] = geckoTypeExpr(pos, typ)
+		}
+	}
+}
+
+// geckoCallResults reads the annotated result types of a call whose
+// callee signature is known: a function of this package, or a method
+// whose result was recorded. Anything else is unreadable.
+func (p: *Parser) geckoCallResults(call: *CallExpr): []Expr {
+	if (call == null) {
+		return null
+	}
+	if (var name, ok = call.Fun.(*Name); ok) {
+		if (var results, known = p.geckoFuncResults[name.Value]; known) {
+			var out: []Expr
+			for (var result of results) {
+				out = append(out, cloneType(result))
+			}
+			return out
+		}
+		// A variable holding a function: its declared type is the
+		// signature.
+		if (var ft, isFunc = p.geckoLookupVar(name.Value).(*FuncType); isFunc) {
+			var out: []Expr
+			for (var field of ft.ResultList) {
+				if (field != null) {
+					out = append(out, cloneType(field.Type))
+				}
+			}
+			return out
+		}
+		return null
+	}
+	if (var sel, ok = call.Fun.(*SelectorExpr); ok) {
+		if (var base, isName = sel.X.(*Name); isName) {
+			if (var path, isPackage = p.geckoImportPaths[base.Value]; isPackage) {
+				if (var graph = p.geckoGraphs[path]; graph != null) {
+					for (var i = range graph.Funcs) {
+						var fn = &graph.Funcs[i]
+						if (fn.Name == sel.Sel.Value && len(fn.Results) > 0) {
+							var out: []Expr
+							for (var result of fn.Results) {
+								var typ = p.geckoGraphTypeIn(graph, result)
+								if (typ == "" || typ == "any") {
+									out = append(out, null)
+								} else {
+									out = append(out, geckoTypeExpr(call.Pos(), typ))
+								}
+							}
+							return out
+						}
+					}
+				}
+				return null
+			}
+		}
+		if (p.geckoMethodResults != null) {
+			if (var result, known = p.geckoMethodResults[sel.Sel.Value]; known && result != "") {
+				return []Expr{geckoTypeExpr(call.Pos(), result)}
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * geckoValueType reads the syntactic type of a value expression, or
+ * null when it cannot be read: a composite literal's type, a class
+ * construction, a declared name, a field, an element, a call with a
+ * known signature. It never guesses.
+ */
+func (p: *Parser) geckoValueType(x: Expr): Expr {
+	if (x == null) {
+		return null
+	}
+	if (var lit, ok = x.(*CompositeLit); ok) {
+		return cloneType(lit.Type)
+	}
+	if (var paren, ok = x.(*ParenExpr); ok) {
+		return p.geckoValueType(paren.X)
+	}
+	if (var name, ok = x.(*Name); ok) {
+		if (name.Value == "true" || name.Value == "false") {
+			return NewName(x.Pos(), "bool")
+		}
+		return cloneType(p.geckoLookupVar(name.Value))
+	}
+	if (var lit, ok = x.(*BasicLit); ok) {
+		switch (lit.Kind) {
+		case StringLit: {
+			return NewName(x.Pos(), "string")
+		}
+		case IntLit: {
+			return NewName(x.Pos(), "int")
+		}
+		case FloatLit: {
+			return NewName(x.Pos(), "float64")
+		}
+		case RuneLit: {
+			return NewName(x.Pos(), "rune")
+		}
+		}
+		return null
+	}
+	if (var op, ok = x.(*Operation); ok && op.Y == null) {
+		if (op.Op == And) {
+			var inner = p.geckoValueType(op.X)
+			if (inner == null) {
+				inner = p.geckoTargetType(op.X)
+			}
+			if (inner != null) {
+				return geckoUnaryNode(x.Pos(), Mul, inner)
+			}
+			return null
+		}
+		if (op.Op == Mul) {
+			return p.geckoTargetType(x)
+		}
+		if (op.Op == Not) {
+			return NewName(x.Pos(), "bool")
+		}
+		return null
+	}
+	if (var call, ok = x.(*CallExpr); ok) {
+		if (p.geckoCtorLike(call)) {
+			return p.geckoInferTypeExpr(call, x.Pos())
+		}
+		if (var results = p.geckoCallResults(call); len(results) == 1) {
+			return results[0]
+		}
+		return null
+	}
+	if (var lit, ok = x.(*FuncLit); ok) {
+		return cloneType(lit.Type)
+	}
+	if (var assert, ok = x.(*AssertExpr); ok) {
+		return cloneType(assert.Type)
+	}
+	return p.geckoTargetType(x)
+}
+
+// geckoDerefType strips one pointer level from a type, or returns
+// null when the type is not a pointer.
+func geckoDerefType(typ: Expr): Expr {
+	if (var op, ok = typ.(*Operation); ok && op.Op == Mul && op.Y == null) {
+		return cloneType(op.X)
+	}
+	if (var paren, ok = typ.(*ParenExpr); ok) {
+		return geckoDerefType(paren.X)
+	}
+	return null
+}
+
+// geckoElemTypeOf reads the element or value type of a slice, array
+// or map type, through one pointer level.
+func geckoElemTypeOf(typ: Expr): Expr {
+	if (typ == null) {
+		return null
+	}
+	if (var slice, ok = typ.(*SliceType); ok) {
+		return cloneType(slice.Elem)
+	}
+	if (var array, ok = typ.(*ArrayType); ok) {
+		return cloneType(array.Elem)
+	}
+	if (var mapType, ok = typ.(*MapType); ok) {
+		return cloneType(mapType.Value)
+	}
+	if (var paren, ok = typ.(*ParenExpr); ok) {
+		return geckoElemTypeOf(paren.X)
+	}
+	if (var inner = geckoDerefType(typ); inner != null) {
+		return geckoElemTypeOf(inner)
+	}
+	return null
+}
+
+/**
+ * geckoTargetType reads the declared type of an assignment target:
+ * a name, a field (holder.user, this.user, an imported global), an
+ * element (users[0], byName["ana"]) or a dereference (*p). Anything
+ * unreadable is null and the literal keeps its anonymous type.
+ */
+func (p: *Parser) geckoTargetType(x: Expr): Expr {
+	if (x == null) {
+		return null
+	}
+	if (var name, ok = x.(*Name); ok) {
+		if (name.Value == "_") {
+			return null
+		}
+		return cloneType(p.geckoLookupVar(name.Value))
+	}
+	if (var paren, ok = x.(*ParenExpr); ok) {
+		return p.geckoTargetType(paren.X)
+	}
+	if (var op, ok = x.(*Operation); ok && op.Op == Mul && op.Y == null) {
+		var base = p.geckoValueType(op.X)
+		if (base == null) {
+			base = p.geckoTargetType(op.X)
+		}
+		return geckoDerefType(base)
+	}
+	if (var sel, ok = x.(*SelectorExpr); ok) {
+		if (var base, isName = sel.X.(*Name); isName) {
+			if ((base.Value == "this" || base.Value == "_geckoThis") && p.geckoCurrentClass != "") {
+				return p.geckoFieldType(NewName(x.Pos(), p.geckoCurrentClass), sel.Sel.Value, 0)
+			}
+			if (var path, isPackage = p.geckoImportPaths[base.Value]; isPackage) {
+				if (var graph = p.geckoGraphs[path]; graph != null) {
+					for (var i = range graph.Globals) {
+						var global = &graph.Globals[i]
+						if (global.Name == sel.Sel.Value && global.Type != "" &&
+							global.Type != "func" && len(global.Params) == 0) {
+							var typ = p.geckoGraphTypeIn(graph, global.Type)
+							if (typ != "" && typ != "any") {
+								return geckoTypeExpr(x.Pos(), typ)
+							}
+						}
+					}
+				}
+				return null
+			}
+		}
+		var baseType = p.geckoValueType(sel.X)
+		if (baseType == null) {
+			baseType = p.geckoTargetType(sel.X)
+		}
+		return p.geckoFieldType(baseType, sel.Sel.Value, 0)
+	}
+	if (var index, ok = x.(*IndexExpr); ok) {
+		var baseType = p.geckoValueType(index.X)
+		if (baseType == null) {
+			baseType = p.geckoTargetType(index.X)
+		}
+		return geckoElemTypeOf(baseType)
+	}
+	return null
+}
+
+/**
+ * geckoFieldType reads one field's type from a base type: a shape
+ * or class of this package (embedded fields promote), a generic
+ * instantiation (the field type with the type arguments
+ * substituted), an alias, or a shape or class of an imported
+ * package through its graph.
+ */
+func (p: *Parser) geckoFieldType(base: Expr, field: string, depth: int): Expr {
+	if (base == null || depth > 8) {
+		return null
+	}
+	if (var inner = geckoDerefType(base); inner != null) {
+		return p.geckoFieldType(inner, field, depth+1)
+	}
+	if (var paren, ok = base.(*ParenExpr); ok) {
+		return p.geckoFieldType(paren.X, field, depth+1)
+	}
+	if (var st, ok = base.(*StructType); ok) {
+		for (var f of st.FieldList) {
+			if (f != null && f.Name != null && f.Name.Value == field) {
+				return cloneType(f.Type)
+			}
+		}
+		for (var f of st.FieldList) {
+			if (f != null && f.Name == null) {
+				if (var typ = p.geckoFieldType(f.Type, field, depth+1); typ != null) {
+					return typ
+				}
+			}
+		}
+		return null
+	}
+	if (var index, ok = base.(*IndexExpr); ok) {
+		var params: []string
+		var shapeName = ""
+		if (var name, isName = index.X.(*Name); isName) {
+			shapeName = name.Value
+			params = p.geckoShapeParams[shapeName]
+		}
+		var typ = p.geckoFieldType(index.X, field, depth+1)
+		if (typ == null || len(params) == 0) {
+			return typ
+		}
+		var args: []Expr
+		if (var list, isList = index.Index.(*ListExpr); isList) {
+			args = list.ElemList
+		} else if (index.Index != null) {
+			args = []Expr{index.Index}
+		}
+		return geckoSubstituteType(typ, params, args)
+	}
+	if (var sel, ok = base.(*SelectorExpr); ok) {
+		if (var pkg, isName = sel.X.(*Name); isName) {
+			if (var path, isPackage = p.geckoImportPaths[pkg.Value]; isPackage) {
+				if (var graph = p.geckoGraphs[path]; graph != null) {
+					return p.geckoGraphFieldType(graph, sel.Sel.Value, field, base.Pos())
+				}
+			}
+		}
+		return null
+	}
+	if (var name, ok = base.(*Name); ok) {
+		if (var fields, known = p.geckoShapeFields[name.Value]; known) {
+			for (var f of fields) {
+				if (!f.embedded && f.name == field) {
+					return cloneType(f.typ)
+				}
+			}
+			for (var f of fields) {
+				if (f.embedded) {
+					if (var typ = p.geckoFieldType(f.typ, field, depth+1); typ != null) {
+						return typ
+					}
+				}
+			}
+			return null
+		}
+		if (var alias, known = p.geckoTypeAliases[name.Value]; known) {
+			return p.geckoFieldType(alias, field, depth+1)
+		}
+		if (var path, isNamed = p.geckoNamedImportPaths[name.Value]; isNamed) {
+			if (var graph = p.geckoGraphs[path]; graph != null) {
+				var original = name.Value
+				if (var orig, renamed = p.geckoNamedImportOrig[name.Value]; renamed) {
+					original = orig
+				}
+				return p.geckoGraphFieldType(graph, original, field, base.Pos())
+			}
+		}
+		if (p.geckoGraph != null) {
+			return p.geckoGraphFieldType(p.geckoGraph, name.Value, field, base.Pos())
+		}
+	}
+	return null
+}
+
+// geckoGraphFieldType reads a field type from a package graph's
+// shape or class, following a class parent for promoted fields.
+func (p: *Parser) geckoGraphFieldType(graph: *GeckoPackageGraph, shape: string, field: string, pos: Pos): Expr {
+	for (var i = range graph.Shapes) {
+		var candidate = &graph.Shapes[i]
+		if (candidate.Name != shape) {
+			continue
+		}
+		for (var f of candidate.Fields) {
+			if (!f.Embedded && f.Name == field) {
+				var typ = p.geckoGraphTypeIn(graph, f.Type)
+				if (typ != "" && typ != "any") {
+					return geckoTypeExpr(pos, typ)
+				}
+				return null
+			}
+		}
+		for (var f of candidate.Fields) {
+			if (f.Embedded) {
+				if (var typ = p.geckoGraphFieldType(graph, f.Name, field, pos); typ != null) {
+					return typ
+				}
+			}
+		}
+		return null
+	}
+	for (var i = range graph.Classes) {
+		var candidate = &graph.Classes[i]
+		if (candidate.Name != shape) {
+			continue
+		}
+		for (var f of candidate.Fields) {
+			if (f.Name == field) {
+				var typ = p.geckoGraphTypeIn(graph, f.Type)
+				if (typ != "" && typ != "any") {
+					return geckoTypeExpr(pos, typ)
+				}
+				return null
+			}
+		}
+		if (candidate.Parent != "") {
+			var parent = candidate.Parent
+			if (var at = strings.LastIndex(parent, "."); at > 0) {
+				parent = parent[at+1:]
+			}
+			return p.geckoGraphFieldType(graph, parent, field, pos)
+		}
+		return null
+	}
+	return null
+}
+
+// geckoSubstituteType replaces type parameter names in a field type
+// with the instantiation's type arguments.
+func geckoSubstituteType(typ: Expr, params: []string, args: []Expr): Expr {
+	if (typ == null) {
+		return null
+	}
+	if (var name, ok = typ.(*Name); ok) {
+		for (var i, param of params) {
+			if (param == name.Value && i < len(args)) {
+				return cloneType(args[i])
+			}
+		}
+		return cloneType(typ)
+	}
+	var out = cloneType(typ)
+	switch () {
+	case isSliceType(out): {
+		var t, _ = out.(*SliceType)
+		t.Elem = geckoSubstituteType(t.Elem, params, args)
+	}
+	case isArrayType(out): {
+		var t, _ = out.(*ArrayType)
+		t.Elem = geckoSubstituteType(t.Elem, params, args)
+	}
+	case isMapType(out): {
+		var t, _ = out.(*MapType)
+		t.Key = geckoSubstituteType(t.Key, params, args)
+		t.Value = geckoSubstituteType(t.Value, params, args)
+	}
+	case isOperationType(out): {
+		var t, _ = out.(*Operation)
+		t.X = geckoSubstituteType(t.X, params, args)
+		if (t.Y != null) {
+			t.Y = geckoSubstituteType(t.Y, params, args)
+		}
+	}
+	case isSelectorType(out): {
+		var t, _ = out.(*SelectorExpr)
+		t.X = geckoSubstituteType(t.X, params, args)
+	}
+	case isIndexType(out): {
+		var t, _ = out.(*IndexExpr)
+		t.X = geckoSubstituteType(t.X, params, args)
+		t.Index = geckoSubstituteType(t.Index, params, args)
+	}
+	case isListType(out): {
+		var t, _ = out.(*ListExpr)
+		for (var i, elem of t.ElemList) {
+			t.ElemList[i] = geckoSubstituteType(elem, params, args)
+		}
+	}
+	}
+	return out
+}
+
+func isSliceType(x: Expr): bool {
+	var _, ok = x.(*SliceType)
+	return ok
+}
+
+func isArrayType(x: Expr): bool {
+	var _, ok = x.(*ArrayType)
+	return ok
+}
+
+func isMapType(x: Expr): bool {
+	var _, ok = x.(*MapType)
+	return ok
+}
+
+func isOperationType(x: Expr): bool {
+	var _, ok = x.(*Operation)
+	return ok
+}
+
+func isSelectorType(x: Expr): bool {
+	var _, ok = x.(*SelectorExpr)
+	return ok
+}
+
+func isIndexType(x: Expr): bool {
+	var _, ok = x.(*IndexExpr)
+	return ok
+}
+
+func isListType(x: Expr): bool {
+	var _, ok = x.(*ListExpr)
+	return ok
+}
+
+/**
+ * geckoExprListExpected parses an expression list with one expected
+ * type per element, for an assignment or a return: each shorthand
+ * literal in the list takes its target's or result's type.
+ */
+func (p: *Parser) geckoExprListExpected(expected: []Expr): Expr {
+	var saved = p.geckoExpected
+	var first: Expr
+	if (len(expected) > 0) {
+		p.geckoExpected = expected[0]
+	} else {
+		p.geckoExpected = null
+	}
+	first = p.expr()
+	p.geckoExpected = saved
+	if (!p.got(_Comma)) {
+		return first
+	}
+	var list = []Expr{first}
+	for (true) {
+		var index = len(list)
+		if (index < len(expected)) {
+			p.geckoExpected = expected[index]
+		} else {
+			p.geckoExpected = null
+		}
+		list = append(list, p.expr())
+		p.geckoExpected = saved
+		if (!p.got(_Comma)) {
+			break
+		}
+	}
+	var t = new(ListExpr)
+	t.expr.node.pos = first.Pos()
+	t.ElemList = list
+	return t
+}
+
+// geckoRangeTypes reads the key and value types of a range
+// iterable when its declared type is syntactic: a map, slice, array,
+// string or channel, through a pointer or a type alias.
+func (p: *Parser) geckoRangeTypes(x: Expr): (key: Expr, value: Expr) {
+	var typ = p.geckoValueType(x)
+	if (typ == null) {
+		typ = p.geckoTargetType(x)
+	}
+	for (var depth = 0; typ != null && depth < 8; depth++) {
+		if (var name, ok = typ.(*Name); ok) {
+			if (name.Value == "string") {
+				return NewName(x.Pos(), "int"), NewName(x.Pos(), "rune")
+			}
+			if (var alias, known = p.geckoTypeAliases[name.Value]; known) {
+				typ = cloneType(alias)
+				continue
+			}
+			return null, null
+		}
+		if (var paren, ok = typ.(*ParenExpr); ok) {
+			typ = paren.X
+			continue
+		}
+		if (var inner = geckoDerefType(typ); inner != null) {
+			typ = inner
+			continue
+		}
+		if (var mapType, ok = typ.(*MapType); ok) {
+			return cloneType(mapType.Key), cloneType(mapType.Value)
+		}
+		if (var slice, ok = typ.(*SliceType); ok) {
+			return NewName(x.Pos(), "int"), cloneType(slice.Elem)
+		}
+		if (var array, ok = typ.(*ArrayType); ok) {
+			return NewName(x.Pos(), "int"), cloneType(array.Elem)
+		}
+		if (var channel, ok = typ.(*ChanType); ok) {
+			return null, cloneType(channel.Elem)
+		}
+		return null, null
+	}
+	return null, null
+}
+
+// geckoDeclareRangeTargets records range bindings in the header
+// scope. A single target is the key, except over a channel, where
+// it is the value; two targets are key and value.
+func (p: *Parser) geckoDeclareRangeTargets(targets: []Expr, x: Expr) {
+	if (!p.gecko || len(targets) == 0) {
+		return
+	}
+	var key, value = p.geckoRangeTypes(x)
+	var types: []Expr
+	if (len(targets) == 1) {
+		if (key == null && value != null) {
+			types = []Expr{value}
+		} else {
+			types = []Expr{key}
+		}
+	} else {
+		types = []Expr{key, value}
+	}
+	for (var i, target of targets) {
+		if (i >= len(types)) {
+			break
+		}
+		if (var name, ok = target.(*Name); ok) {
+			p.geckoDeclareVar(name.Value, types[i])
+		}
+	}
 }
 
 /**
@@ -10291,6 +11296,8 @@ func (p: *Parser) geckoPushTryFrame(ft: *FuncType, ctor: bool): *GeckoTryFrame {
 		}
 	}
 	p.geckoTryStack = append(p.geckoTryStack, frame)
+	p.geckoPushVarScope()
+	p.geckoDeclareFields(ft)
 	return frame
 }
 
@@ -10298,6 +11305,7 @@ func (p: *Parser) geckoPopTryFrame() {
 	if (len(p.geckoTryStack) > 0) {
 		p.geckoTryStack = p.geckoTryStack[:len(p.geckoTryStack)-1]
 	}
+	p.geckoPopVarScope()
 }
 
 func (p: *Parser) geckoCurrentTryFrame(): *GeckoTryFrame {
@@ -12146,7 +13154,15 @@ func (p: *Parser) geckoArrowLit(pos: Pos, parts: []Expr, fields: []*Field, resul
 			}
 		}
 	} else {
+		p.geckoPushVarScope()
+		p.geckoDeclareFields(ft)
+		var oldExpected = p.geckoExpected
+		if (len(results) == 1 && results[0] != null) {
+			p.geckoExpected = results[0].Type
+		}
 		var x = p.expr()
+		p.geckoExpected = oldExpected
+		p.geckoPopVarScope()
 		body = geckoBlockNode(pos, []Stmt{geckoReturnNode(x.Pos(), x)})
 		if (results != null) {
 			ft.ResultList = results
@@ -13683,6 +14699,19 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 	var ctorBody: *BlockStmt
 
 	var oldReceiver, oldParent, oldInCtor = p.geckoReceiver, p.geckoParent, p.geckoInCtor
+	var oldCurrentClass = p.geckoCurrentClass
+	p.geckoCurrentClass = name.Value
+	if (parent != "") {
+		// Promoted fields resolve through the parent shape.
+		var parentType: Expr
+		if (parentQual != "") {
+			parentType = geckoTypeExpr(pos, parentQual+"."+parentEmbed)
+		} else {
+			parentType = NewName(pos, geckoTitle(parent))
+		}
+		p.geckoShapeFields[name.Value] = append(p.geckoShapeFields[name.Value],
+			&GeckoShapeField{typ: parentType, embedded: true})
+	}
 	while (p.scanner.tok != _EOF && p.scanner.tok != _Rbrace) {
 		if (p.got(_Semi)) {
 			continue
@@ -13720,6 +14749,11 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			p.geckoInCtor = true
 			if (p.scanner.tok == _Lbrace) {
 				p.geckoPushTryFrame(null, true)
+				for (var field of ctorParams) {
+					if (field != null && field.Name != null) {
+						p.geckoDeclareVar(field.Name.Value, field.Type)
+					}
+				}
 				ctorBody = p.funcBody()
 				p.geckoPopTryFrame()
 			}
@@ -13733,6 +14767,10 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			}
 			var typ = p.type_()
 			var lower = geckoMemberName(member.Value)
+			p.geckoNoteShapeField(name.Value, member.Value, typ)
+			if (lower != member.Value) {
+				p.geckoNoteShapeField(name.Value, lower, typ)
+			}
 			fields = append(fields, geckoFieldExpr(memberPos, lower, typ))
 			info.fieldSources[lower] = member.Value
 			fieldTypes[member.Value] = geckoExprTypeName(typ)
@@ -13788,6 +14826,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 	}
 	p.want(_Rbrace)
 	p.geckoReceiver, p.geckoParent, p.geckoInCtor = oldReceiver, oldParent, oldInCtor
+	p.geckoCurrentClass = oldCurrentClass
 
 	var assignments = []GeckoFieldAssign{}
 	if (ctorBody != null) {
@@ -13816,6 +14855,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			fields = append(fields, geckoFieldNode(assignment.pos, lower, typ))
 			info.fieldSources[lower] = assignment.field
 			fieldTypes[assignment.field] = typ
+			p.geckoNoteShapeField(name.Value, assignment.field, geckoTypeExpr(assignment.pos, typ))
 		}
 	}
 	for (var param of promoted) {
@@ -13831,6 +14871,7 @@ func (p: *Parser) geckoClassDecl(): []Decl {
 			fields = append(fields, geckoFieldNode(pos, lower, typ))
 			info.fieldSources[lower] = param
 			fieldTypes[param] = typ
+			p.geckoNoteShapeField(name.Value, param, geckoTypeExpr(pos, typ))
 		}
 		if (lower != param) {
 			p.geckoNameMap[param] = lower
@@ -17880,6 +18921,7 @@ func (p: *Parser) ifStmt(): *IfStmt {
 		}
 		}
 	}
+	p.geckoPopVarScope()
 	return s
 }
 
@@ -17899,6 +18941,7 @@ func (p: *Parser) switchStmt(): *SwitchStmt {
 	}
 	s.Rbrace = p.pos()
 	p.want(_Rbrace)
+	p.geckoPopVarScope()
 	return s
 }
 
@@ -17923,6 +18966,7 @@ func (p: *Parser) geckoSwitchStmt(): Stmt {
 	}
 	s.Rbrace = p.pos()
 	p.want(_Rbrace)
+	p.geckoPopVarScope()
 	if (len(pre) == 0) {
 		return s
 	}
@@ -17990,7 +19034,9 @@ func (p: *Parser) caseClause(): *CaseClause {
 	} else {
 		p.want(_Colon)
 	}
+	p.geckoPushVarScope()
 	c.Body = p.stmtList()
+	p.geckoPopVarScope()
 	return c
 }
 
@@ -18000,6 +19046,7 @@ func (p: *Parser) commClause(): *CommClause {
 	}
 	var c = new(CommClause)
 	c.node.pos = p.pos()
+	p.geckoPushVarScope()
 	var isDefault = p.scanner.tok == _Default
 	switch (p.scanner.tok) {
 	case _Case: {
@@ -18040,6 +19087,7 @@ func (p: *Parser) commClause(): *CommClause {
 		p.want(_Colon)
 	}
 	c.Body = p.stmtList()
+	p.geckoPopVarScope()
 	return c
 }
 
@@ -18157,7 +19205,27 @@ func (p: *Parser) stmtOrNil(): Stmt {
 		s.stmt.node.pos = p.pos()
 		p.next()
 		if (p.scanner.tok != _Semi && p.scanner.tok != _Rbrace) {
-			s.Results = p.exprList()
+			// A declared result supplies the expected type, so
+			// return { name: "ana" } is the result type exactly
+			// as an annotated declaration is. A constructor has
+			// no result to supply.
+			var frame = p.geckoCurrentTryFrame()
+			if (p.gecko && frame != null && frame.ft != null) {
+				var expected: []Expr
+				for (var field of frame.ft.ResultList) {
+					if (field != null) {
+						expected = append(expected, cloneType(field.Type))
+					}
+				}
+				s.Results = p.geckoExprListExpected(expected)
+			} else if (p.gecko && frame != null) {
+				var oldExpected = p.geckoExpected
+				p.geckoExpected = null
+				s.Results = p.exprList()
+				p.geckoExpected = oldExpected
+			} else {
+				s.Results = p.exprList()
+			}
 		}
 		return s
 	}

@@ -770,11 +770,30 @@ var cid: user = {name: "cid", age: 30}
 A shorthand array is a `[]T` value, a shorthand map is a `map[K]V` value,
 and a shorthand object is an anonymous shape unless an explicit named type
 is expected. With an expected named type the object uses that type instead.
+The expected type comes from a declaration annotation, an assignment
+target or a declared result, so all three spellings below build a `*User`:
+
+```gecko
+var ana: *User = {name: "ana", age: 20}
+ana = {name: "bia", age: 25}
+
+func makeUser(): *User {
+  return {name: "cid", age: 30}
+}
+```
+
+The same propagation types a slice, map or array assignment and return
+(`users = [{name: "ana", age: 20}]` for a `[]User`, `nums = [4, 5, 6]` for
+a `[3]int`), a field, index or dereference target, and each position of a
+multiple assignment or return. An argument still constructs a class
+explicitly: `show(new Person("ana", 20))`, not `show({name: "ana"})`.
 Without expected type `{}` is an empty object; use `map[K]V{}` or an annotation
 to get an empty map. Keys in shorthand objects must be identifiers followed by
-`:`; map keys must be quoted or parenthesized. There is no key-only
-shorthand: `{name, age}` is rejected with a diagnostic teaching
-`{name: name, age: age}` — every entry spells its value.
+`:`; map keys must be quoted or parenthesized. Entries are always keyed:
+there is no positional form (`{1, 2}` is rejected teaching
+`{name: value}`) and no key-only shorthand (`{name, age}` is rejected with
+a diagnostic teaching `{name: name, age: age}`) — every entry spells its
+key and its value.
 
 Access follows the literal kind, not JavaScript habits. An object value
 is read by field (`ana.name`); indexing it with a string (`ana["name"]`)
@@ -782,8 +801,9 @@ is a compile error. A map is read by key (`scores["ana"]`); reading it
 by field (`scores.ana`) is a compile error. With an expected named type
 the literal takes that type, including a class: `var p: Person =
 {name: "ana", age: 20}` builds a `Person` value whose fields are the
-literal's entries (methods included); `new Person("ana", 20)` is the
-form that runs the constructor and yields a `*Person`.
+literal's entries (methods included), and assigning or returning the
+literal where a `*Person` is expected builds the pointer the same way;
+`new Person("ana", 20)` is the form that runs the constructor.
 
 The verbose forms are still valid Gecko source: `[]int{1, 2}`,
 `map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}`. `gecko fmt` preserves all

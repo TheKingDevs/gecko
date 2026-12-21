@@ -56,6 +56,12 @@ type parser struct {
 	geckoExportedFields   map[string]bool               // fields exposed by exported declarations
 	geckoFuncResult       bool                          // parsing a function result list
 	geckoExpected         Expr                          // expected type for shorthand literals
+	geckoVarTypes         []map[string]Expr             // declared type per name, scope stack (nil entry: declared, type unreadable)
+	geckoShapeFields      map[string][]*geckoShapeField // shape/class name as written -> fields, for assignment targets
+	geckoShapeParams      map[string][]string           // generic shape name -> type parameter names
+	geckoTypeAliases      map[string]Expr               // type name as written -> the type it names
+	geckoFuncResults      map[string][]Expr             // function name -> annotated result types
+	geckoCurrentClass     string                        // class whose members are being parsed, "" outside
 	geckoReceiver         string                        // current class method receiver
 	geckoParent           string                        // current class parent type
 	geckoInCtor           bool                          // parsing a constructor body
@@ -76,6 +82,16 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.geckoExportedFields = geckoParseExportedFields(geckoBuildMetadata("exportedFields", "GECKO_EXPORTED_FIELDS"))
 	p.geckoPackageGlobals = geckoEnvNamesForFile(geckoBuildMetadata("packageGlobals", "GECKO_PACKAGE_GLOBALS"), file.Filename())
 	p.geckoGraph, p.geckoGraphs = geckoLoadPackageGraphs(file.Filename())
+	p.geckoExpected = nil
+	p.geckoVarTypes = []map[string]Expr{make(map[string]Expr)}
+	p.geckoShapeFields = make(map[string][]*geckoShapeField)
+	p.geckoShapeParams = make(map[string][]string)
+	p.geckoTypeAliases = make(map[string]Expr)
+	p.geckoFuncResults = make(map[string][]Expr)
+	p.geckoCurrentClass = ""
+	if p.gecko {
+		p.geckoSeedExpectedTypes()
+	}
 	p.errh = errh
 	p.mode = mode
 	p.pragh = pragh
@@ -724,16 +740,24 @@ func (p *parser) constDecl(group *Group) Decl {
 	if p.gecko && p.got(_Colon) { // Gecko: "const x: T = v"
 		d.Type = p.type_()
 		if p.gotAssign() {
+			oldExpected := p.geckoExpected
+			p.geckoExpected = d.Type
 			d.Values = p.exprList()
+			p.geckoExpected = oldExpected
 		}
+		p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 		return d
 	}
 	if p.tok != _EOF && p.tok != _Semi && p.tok != _Rparen {
 		d.Type = p.typeOrNil()
 		if p.gotAssign() {
+			oldExpected := p.geckoExpected
+			p.geckoExpected = d.Type
 			d.Values = p.exprList()
+			p.geckoExpected = oldExpected
 		}
 	}
+	p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 
 	return d
 }
@@ -825,6 +849,22 @@ func (p *parser) typeDecl(group *Group) Decl {
 		d.Type = p.badExpr()
 		p.syntaxError("in type declaration")
 		p.advance(_Semi, _Rparen)
+	}
+	if p.gecko && d.Name != nil {
+		if st, ok := d.Type.(*StructType); ok {
+			p.geckoNoteStructFields(d.Name.Value, st)
+		} else {
+			p.geckoTypeAliases[d.Name.Value] = d.Type
+		}
+		if len(d.TParamList) > 0 {
+			var params []string
+			for _, field := range d.TParamList {
+				if field != nil && field.Name != nil {
+					params = append(params, field.Name.Value)
+				}
+			}
+			p.geckoShapeParams[d.Name.Value] = params
+		}
 	}
 
 	return d
@@ -933,6 +973,7 @@ func (p *parser) varDecl(group *Group) Decl {
 			d.Values = p.exprList()
 			p.geckoExpected = oldExpected
 		}
+		p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 		return d
 	}
 	if p.gotAssign() {
@@ -949,6 +990,7 @@ func (p *parser) varDecl(group *Group) Decl {
 			p.geckoExpected = oldExpected
 		}
 	}
+	p.geckoDeclareNames(d.NameList, d.Type, d.Values)
 
 	return d
 }
@@ -999,8 +1041,20 @@ func (p *parser) funcDeclOrNil() *FuncDecl {
 		p.advance(_Lbrace, _Semi)
 	}
 
+	if p.gecko && !hasRecv && f.Name != nil && f.Type != nil && len(f.Type.ResultList) > 0 {
+		var results []Expr
+		for _, field := range f.Type.ResultList {
+			if field != nil {
+				results = append(results, field.Type)
+			}
+		}
+		p.geckoFuncResults[f.Name.Value] = results
+	}
 	if p.tok == _Lbrace {
 		frame := p.geckoPushTryFrame(f.Type, false)
+		if f.Recv != nil && f.Recv.Name != nil {
+			p.geckoDeclareVar(f.Recv.Name.Value, f.Recv.Type)
+		}
 		f.Body = p.funcBody()
 		p.geckoPopTryFrame()
 		inferred := ""
@@ -3032,16 +3086,42 @@ func (p *parser) simpleStmt(lhs Expr, keyword token) SimpleStmt {
 		}
 
 		// expr_list op= expr_list
-		rhs := p.exprList()
+		// An assignment supplies the expected type of each target,
+		// so a shorthand literal on the right takes the target's
+		// type. A declaration (:=) has no target type yet.
+		var rhs Expr
+		if p.gecko && op != Def {
+			var expected []Expr
+			for _, target := range UnpackListExpr(lhs) {
+				expected = append(expected, p.geckoTargetType(target))
+			}
+			rhs = p.geckoExprListExpected(expected)
+		} else {
+			rhs = p.exprList()
+		}
 
 		if x, ok := rhs.(*TypeSwitchGuard); ok && keyword == _Switch && op == Def {
 			if lhs, ok := lhs.(*Name); ok {
 				// switch … lhs := rhs.(type)
 				x.Lhs = lhs
+				p.geckoDeclareVar(lhs.Value, nil)
 				s := new(ExprStmt)
 				s.pos = x.Pos()
 				s.X = x
 				return s
+			}
+		}
+		if p.gecko && op == Def {
+			var names []*Name
+			for _, target := range UnpackListExpr(lhs) {
+				if name, isName := target.(*Name); isName {
+					names = append(names, name)
+				}
+			}
+			p.geckoDeclareNames(names, nil, rhs)
+		} else if p.gecko && keyword == _For {
+			if name, isName := lhs.(*Name); isName && p.geckoLookupVar(name.Value) == nil {
+				p.geckoDeclareVar(name.Value, p.geckoValueType(rhs))
 			}
 		}
 
@@ -3068,6 +3148,9 @@ func (p *parser) newRangeClause(lhs Expr, def bool) *RangeClause {
 	r.Lhs = lhs
 	r.Def = def
 	r.X = p.expr()
+	if lhs != nil {
+		p.geckoDeclareRangeTargets(UnpackListExpr(lhs), r.X)
+	}
 	return r
 }
 
@@ -3133,7 +3216,9 @@ func (p *parser) blockStmt(context string) *BlockStmt {
 		}
 	}
 
+	p.geckoPushVarScope()
 	s.List = p.stmtList()
+	p.geckoPopVarScope()
 	s.Rbrace = p.pos()
 	p.want(_Rbrace)
 
@@ -3168,11 +3253,15 @@ func (p *parser) forStmt() Stmt {
 
 	s.Init, s.Cond, s.Post = p.header(_For)
 	s.Body = p.blockStmt("for clause")
+	p.geckoPopVarScope()
 
 	return s
 }
 
 func (p *parser) header(keyword token) (init SimpleStmt, cond Expr, post SimpleStmt) {
+	// The header scope holds init/range declarations for the whole
+	// statement; the caller pops it after the body.
+	p.geckoPushVarScope()
 	p.want(keyword)
 
 	end := _Lbrace
@@ -3362,6 +3451,7 @@ func (p *parser) ifStmt() *IfStmt {
 			p.advance(_Name, _Rbrace)
 		}
 	}
+	p.geckoPopVarScope()
 
 	return s
 }
@@ -3385,6 +3475,7 @@ func (p *parser) switchStmt() *SwitchStmt {
 	}
 	s.Rbrace = p.pos()
 	p.want(_Rbrace)
+	p.geckoPopVarScope()
 
 	return s
 }
@@ -3449,7 +3540,9 @@ func (p *parser) caseClause() *CaseClause {
 	} else {
 		p.want(_Colon)
 	}
+	p.geckoPushVarScope()
 	c.Body = p.stmtList()
+	p.geckoPopVarScope()
 
 	return c
 }
@@ -3461,6 +3554,7 @@ func (p *parser) commClause() *CommClause {
 
 	c := new(CommClause)
 	c.pos = p.pos()
+	p.geckoPushVarScope()
 	isDefault := p.tok == _Default
 
 	switch p.tok {
@@ -3501,6 +3595,7 @@ func (p *parser) commClause() *CommClause {
 		p.want(_Colon)
 	}
 	c.Body = p.stmtList()
+	p.geckoPopVarScope()
 
 	return c
 }
@@ -3618,7 +3713,27 @@ func (p *parser) stmtOrNil() Stmt {
 		s.pos = p.pos()
 		p.next()
 		if p.tok != _Semi && p.tok != _Rbrace {
-			s.Results = p.exprList()
+			// A declared result supplies the expected type, so
+			// return { name: "ana" } is the result type exactly
+			// as an annotated declaration is. A constructor has
+			// no result to supply.
+			frame := p.geckoCurrentTryFrame()
+			if p.gecko && frame != nil && frame.ft != nil {
+				var expected []Expr
+				for _, field := range frame.ft.ResultList {
+					if field != nil {
+						expected = append(expected, cloneType(field.Type))
+					}
+				}
+				s.Results = p.geckoExprListExpected(expected)
+			} else if p.gecko && frame != nil {
+				oldExpected := p.geckoExpected
+				p.geckoExpected = nil
+				s.Results = p.exprList()
+				p.geckoExpected = oldExpected
+			} else {
+				s.Results = p.exprList()
+			}
 		}
 		return s
 
