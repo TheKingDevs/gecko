@@ -27,8 +27,8 @@ native executable
   `src/cmd/gecko/internal/gkfrontend` provides diagnostics, formatting and validation only.
 - End users do not need Go installed. The distribution built by `make dist`
   is self-contained: `bin/gecko`, `bin/gpm`, `bin/gecko-lsp` (the
-  semantic-token language server from `tools/gecko-lsp`, highlighting
-  only) and `libexec/gecko`
+  language server from `tools/gecko-lsp`: diagnostics from the same
+  `gecko build -json` check, hover, go-to-definition and highlighting) and `libexec/gecko`
   (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`).
   The driver registers only its internal `build` command: there is no
   `fix`/`vet`/`doc`/`tool`/`mod`/`work`/`telemetry` surface in it

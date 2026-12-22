@@ -911,9 +911,11 @@ PY
 	[[ $status -eq 0 ]] || die "gecko is slower than go in the parity benchmark"
 }
 
-# The shipped language server answers initialize with a semantic-token
-# provider, returns tokens for an opened document, rejects unknown
-# methods with -32601 and terminates on the exit notification.
+# The shipped language server answers initialize with semantic-token,
+# hover and definition providers, returns tokens for an opened
+# document, rejects unknown methods with -32601 and terminates on the
+# exit notification. Notifications (publishDiagnostics) may interleave
+# with responses, so recv skips them when waiting for an id.
 check_lsp() {
 	python3 - "$lsp" <<'PYEOF' || die "gecko-lsp JSON-RPC smoke failed"
 import json
@@ -927,18 +929,21 @@ def send(obj):
     proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
     proc.stdin.flush()
 
-def recv():
-    headers = {}
+def recv(want_id=None):
     while True:
-        line = proc.stdout.readline().decode().strip()
-        if not line:
-            break
-        key, value = line.split(":", 1)
-        headers[key.strip().lower()] = value.strip()
-    return json.loads(proc.stdout.read(int(headers["content-length"])))
+        headers = {}
+        while True:
+            line = proc.stdout.readline().decode().strip()
+            if not line:
+                break
+            key, value = line.split(":", 1)
+            headers[key.strip().lower()] = value.strip()
+        msg = json.loads(proc.stdout.read(int(headers["content-length"])))
+        if want_id is None or msg.get("id") == want_id:
+            return msg
 
 send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-init = recv()
+init = recv(1)
 caps = init["result"]["capabilities"]
 assert init["result"]["serverInfo"]["name"] == "gecko-lsp", init
 assert caps["semanticTokensProvider"]["full"] is True, caps
@@ -949,17 +954,19 @@ send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
                      "text": "package main\n\nfunc main() {\n\tprintln(\"oi\")\n}\n"}}})
 send({"jsonrpc": "2.0", "id": 2, "method": "textDocument/semanticTokens/full",
       "params": {"textDocument": {"uri": "file:///tmp/main.gk"}}})
-tokens = recv()["result"]["data"]
+tokens = recv(2)["result"]["data"]
 assert len(tokens) >= 5 and len(tokens) % 5 == 0, tokens
 # First token is the `package` keyword: deltaLine 0, deltaCol 0, len 7, type 15.
 assert tokens[:5] == [0, 0, 7, 15, 0], tokens[:5]
 
-send({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {}})
-unknown = recv()
+assert caps["hoverProvider"] is True, caps
+assert caps["definitionProvider"] is True, caps
+send({"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {}})
+unknown = recv(3)
 assert unknown["error"]["code"] == -32601, unknown
 
 send({"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
-assert recv()["result"] is None
+assert recv(4)["result"] is None
 send({"jsonrpc": "2.0", "method": "exit"})
 # The exit notification alone must terminate the server (no EOF needed).
 assert proc.wait(timeout=10) == 0

@@ -297,8 +297,9 @@ No Go installation is required: `gecko build` compiles `.gk` sources
 directly to a native executable with the bundled Gecko toolchain in
 `libexec/gecko`, and Go module dependencies are resolved by `gpm` and the
 bundled module driver. `bin/gecko-lsp` is the Gecko language server for
-editors: it provides semantic-token syntax highlighting for `.gk` files
-(it does not type-check; `gecko fmt` and `gecko build` do that). Point
+editors: it publishes diagnostics from the same `gecko build -json`
+check the CLI runs, plus hover, go-to-definition and semantic-token
+highlighting for `.gk` files. Point
 your editor's LSP client at `bin/gecko-lsp` for the `gecko` language.
 
 A native distribution also carries a prebuilt standard-library build

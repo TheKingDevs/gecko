@@ -81,7 +81,7 @@ a stable Go to build the pinned tree and `make dist` uses only that
 tree — a stable Go alone cannot build the distribution (the preflight
 says so before touching any file). With a previous Gecko distribution,
 `make build` needs neither: `GKBOOTSTRAP=/path/to/distribution make build`. Whoever receives the distribution — `bin/gecko`,
-`bin/gpm`, `bin/gecko-lsp` (editor highlighting via semantic tokens) and
+`bin/gpm`, `bin/gecko-lsp` (editor diagnostics, hover, go-to-definition and highlighting) and
 `libexec/gecko` — needs no Go, Python or bash to build.
 
 ## Performance

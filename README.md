@@ -80,7 +80,7 @@ Go estável 1.26.0 ou mais novo para construir a árvore pinada e `make dist` us
 árvore — um Go estável sozinho não builda a distribuição (o preflight
 diz isso antes de tocar em qualquer arquivo). Com uma distribuição
 Gecko anterior, `make build` dispensa os dois: `GKBOOTSTRAP=/caminho/da/distribuicao make build`. Quem recebe a distribuição — `bin/gecko`, `bin/gpm`,
-`bin/gecko-lsp` (highlighting via semantic tokens no editor) e
+`bin/gecko-lsp` (diagnósticos, hover, go-to-definition e highlighting no editor) e
 `libexec/gecko` — não precisa de Go, Python nem bash para buildar.
 
 ## Performance
