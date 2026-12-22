@@ -296,6 +296,42 @@ func fastDriverArgs(): []string {
 }
 
 /**
+ * defaultDriverArgs is the flag set every driver invocation starts
+ * from. -trimpath is the default because sources are staged into a
+ * fresh temporary directory per build: without it that random path
+ * is part of every user package's compile action, so nothing the
+ * user wrote is ever reused from the build cache, the link reruns,
+ * and two builds of the same program produce different binaries.
+ * With it, panic traces still name the original files (the staged
+ * copies carry //line directives), standard-library paths were
+ * already trimmed, and identical inputs hit the cache and produce
+ * identical binaries. An explicit -trimpath or -trimpath=false in
+ * GKFLAGS wins: the default is only added when GKFLAGS does not
+ * mention the flag at all, because a command-line flag would
+ * otherwise override the user's GKFLAGS setting.
+ */
+func defaultDriverArgs(): []string {
+	var rawFlags: string
+	var hasFlags: bool
+	if (rawFlags, hasFlags = os.LookupEnv("GKFLAGS"); hasFlags) {
+		var parsedFlags: []string
+		var flagsErr: error
+		parsedFlags, flagsErr = toolchain.ParseGKFLAGS(rawFlags)
+		if (flagsErr == null) {
+			var flag: string
+			for (flag of parsedFlags) {
+				if (flag == "-trimpath" || flag == "--trimpath" ||
+					strings.HasPrefix(flag, "-trimpath=") ||
+					strings.HasPrefix(flag, "--trimpath=")) {
+					return null
+				}
+			}
+		}
+	}
+	return []string{"-trimpath"}
+}
+
+/**
  * Compiles the Gecko packages described by gecko.json; with `doRun`, also
  * runs the compiled main package.
  * @param { []string } args - input paths (default: gecko.json "main").
@@ -446,8 +482,20 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 		}
 	}
 	var buildArgs: []string = []string{"build"}
+	buildArgs = append(buildArgs, defaultDriverArgs()...)
 	if (*fastFlag) {
 		buildArgs = append(buildArgs, fastDriverArgs()...)
+	}
+	if (doRun) {
+		/**
+		 * A run binary lives in the staging directory, so the driver
+		 * cannot skip the link by finding an up-to-date output file
+		 * the way a repeated 'gecko build -o' does. Cache the linked
+		 * executable instead (the driver only does this on request:
+		 * executables are large and a shipped binary is not reused),
+		 * so an unchanged 'gecko run' relinks nothing.
+		 */
+		staged.buildEnv = toolchain.SetEnvValue(staged.buildEnv, "GECKO_CACHE_EXECUTABLE", "1")
 	}
 	if (len(mainDirs) == 1) {
 		buildArgs = append(buildArgs, "-o", output, "./"+filepath.ToSlash(mainDirs[0]))
@@ -1022,6 +1070,9 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 	if (err != null) {
 		return null, err
 	}
+	// First build on a machine: seed the build cache from the
+	// distribution's prebuilt standard library, when it carries one.
+	toolchain.SeedBuildCache(tc.Root, buildEnv)
 	work, err = os.MkdirTemp("", "gecko-build-")
 	if (err != null) {
 		return null, err
