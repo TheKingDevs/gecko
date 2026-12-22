@@ -407,6 +407,17 @@ Compiler diagnostics are framed on the original source in the names as
 written, with the correction named, the same as frontend diagnostics:
 generated names, staged paths and backend vocabulary never reach the
 user, and secondary errors caused by the first are not repeated.
+Diagnostics also carry a stable category code in both renderings —
+`error[GK1002]: undefined: nope` in text, `"code":"GK1002"` with
+`-json` — from one catalog shared by the frontend and the compiler
+translation: syntax, undefined names, null safety, enum, export,
+arity, missing members, the `boolean` spelling, legacy loop forms,
+imports, redeclarations, assignment to `const`/`readonly`,
+conversions, returns, `void` used as a value, and the existing
+`GK1024` for incompatible types. The catalog is documented in
+`doc/gecko-diagnostics.md`. The underlined span now covers the whole
+token the compiler points at (a string literal, a selector member),
+with `endColumn` in JSON naming the column just past it.
 `string(n)` with an integer other than `byte`/`rune` is rejected
 teaching both readings: `strconv.Itoa(n)` for the decimal text and
 `string(rune(n))` for the character it names.

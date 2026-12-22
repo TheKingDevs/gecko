@@ -519,8 +519,12 @@ done
 
 # 14. Diagnostics battery: the evaluated error cases render the same
 # headline in text and as one JSON object per diagnostic with -json
-# (schemaVersion 1). The incompatible-types case carries the stable
-# code GK1024 with expected/received/help in both forms.
+# (schemaVersion 1). Every catalog code (doc/gecko-diagnostics.md)
+# is proved in both forms here: error[GKxxxx] in the text headline
+# and "code":"GKxxxx" in the JSON object. The incompatible-types
+# case also carries expected/received/help in both forms, and the
+# span cases pin the underlined token (string literal, selector
+# member) through the caret run and endColumn.
 proj="$tmp/diag"
 new_project "$proj"
 diag_case() { # diag_case <name> <source> <text-substring> <json-substring>
@@ -547,7 +551,7 @@ func main() {
 	var user: User? = null
 	println(user.name)
 }
-' "use 'user?.name'" '"schemaVersion":1,"severity":"error","message":"\"user\" is always null here'
+' 'error[GK1003]: "user" is always null here' '"code":"GK1003","message":"\"user\" is always null here'
 diag_case enum 'package main
 
 enum Color { Red, Green, Blue }
@@ -559,32 +563,32 @@ func main() {
 	case Color.Green: { println("g") }
 	}
 }
-' 'missing Color.Blue' 'switch over Color is not exhaustive: missing Color.Blue'
+' 'error[GK1004]: switch over Color is not exhaustive: missing Color.Blue' '"code":"GK1004","message":"switch over Color is not exhaustive: missing Color.Blue'
 diag_case loop-old 'package main
 
 func main() {
 	for () { break }
 }
-' "use 'for (true) { ... }'" 'for () is not an infinite loop'
+' 'error[GK1009]: for () is not an infinite loop' '"code":"GK1009","message":"for () is not an infinite loop'
 diag_case boolean 'package main
 
 func main() {
 	var ok: boolean = true
 	println(ok)
 }
-' 'boolean is not a type in Gecko: use bool' '"message":"boolean is not a type in Gecko: use bool"'
+' 'error[GK1008]: boolean is not a type in Gecko: use bool' '"code":"GK1008","message":"boolean is not a type in Gecko: use bool"'
 diag_case export 'package main
 
 export { missing }
 
 func main() {}
-' 'cannot export "missing"' 'cannot export \"missing\"'
+' 'error[GK1005]: cannot export "missing"' '"code":"GK1005","message":"cannot export \"missing\"'
 diag_case undefined 'package main
 
 func main() {
 	println(nope)
 }
-' 'undefined: nope' '"message":"undefined: nope'
+' 'error[GK1002]: undefined: nope' '"code":"GK1002","message":"undefined: nope'
 diag_case span-string 'package main
 
 func f(): int {
@@ -592,7 +596,7 @@ func f(): int {
 }
 
 func main() { println(f()) }
-' 'error[GK1024]: cannot use "twenty" as int' '"code":"GK1024"'
+' '^^^^^^^^' '"code":"GK1024","message":"cannot use \"twenty\" as int: it has type string; return a int or change the declared result type","file":"main.gk","line":4,"column":9,"endColumn":17'
 diag_case selector 'package main
 
 class Dog {
@@ -603,11 +607,11 @@ func main() {
 	var d = new Dog()
 	d.speek()
 }
-' 'has no field or method "speek"' 'has no field or method \"speek\"'
+' 'error[GK1007]: *Dog has no field or method "speek"' '"code":"GK1007","message":"*Dog has no field or method \"speek\" (in d.speek): check the spelling, or declare speek on Dog","file":"main.gk","line":9,"column":3,"endColumn":9'
 diag_case syntax-eof 'package main
 
 func main( {
-' 'missing function body' '"message":"missing function body"'
+' 'error[GK1001]: missing function body' '"code":"GK1001","message":"missing function body"'
 diag_case cannot-use 'package main
 
 func take(n: int) {}
@@ -616,6 +620,98 @@ func main() {
 	take("x")
 }
 ' 'error[GK1024]: cannot use "x" as int' '"expected":"int","received":"string"'
+diag_case arity 'package main
+
+func take(n: int) {}
+
+func main() {
+	take(1, 2)
+}
+' 'error[GK1006]: take expects 1 argument' '"code":"GK1006","message":"take expects 1 argument'
+diag_case import-missing 'package main
+
+import nope from "nope/nope"
+
+func main() {
+	println(nope.X)
+}
+' 'error[GK1010]: cannot find package "nope/nope"' '"code":"GK1010","message":"cannot find package \"nope/nope\"'
+diag_case redeclared 'package main
+
+func f() {}
+func f() {}
+
+func main() { f() }
+' 'error[GK1011]: "f" is already declared' '"code":"GK1011","message":"\"f\" is already declared'
+diag_case const-assign 'package main
+
+const limit = 3
+
+func main() {
+	limit = 4
+	println(limit)
+}
+' 'error[GK1012]: syntax error: cannot assign to const "limit"' '"code":"GK1012","message":"syntax error: cannot assign to const \"limit\"'
+diag_case readonly-assign 'package main
+
+class Person {
+	constructor(readonly name: string) {}
+}
+
+func main() {
+	var p = new Person("Ana")
+	p.name = "Bia"
+	println(p.name)
+}
+' 'error[GK1012]: name is readonly in class Person' '"code":"GK1012","message":"name is readonly in class Person'
+diag_case conversion 'package main
+
+func main() {
+	var xs = []int{1}
+	var n = int(xs)
+	println(n)
+}
+' 'error[GK1013]: cannot convert xs to int' '"code":"GK1013","message":"cannot convert xs to int'
+diag_case missing-return 'package main
+
+func f(n: int): int {
+	if (n > 0) { return n }
+}
+
+func main() { println(f(1)) }
+' 'error[GK1014]: missing return' '"code":"GK1014","message":"missing return'
+diag_case void-value 'package main
+
+func noop(): void { println("x") }
+
+func main() {
+	var x = noop()
+	println(x)
+}
+' 'error[GK1015]: noop() (no value) used as value' '"code":"GK1015","message":"noop() (no value) used as value'
+diag_case enum-variant 'package main
+
+enum Color { Red, Green, Blue }
+
+func main() {
+	var c: Color = Color.Purple
+	println(c)
+}
+' 'error[GK1004]: Color has no variant Purple' '"code":"GK1004","message":"Color has no variant Purple'
+diag_case loop-range-old 'package main
+
+func main() {
+	var xs = []int{1, 2}
+	for (var i, v = range xs) { println(i, v) }
+}
+' 'error[GK1009]: for (var key, value = range xs) is not Gecko syntax' '"code":"GK1009","message":"for (var key, value = range xs) is not Gecko syntax'
+diag_case syntax-short-decl 'package main
+
+func main() {
+	x := 1
+	println(x)
+}
+' "error[GK1001]: ':=' is not Gecko syntax" '"code":"GK1001","message":"'"'"':='"'"' is not Gecko syntax'
 # Multiple driver errors: JSON is one object per line.
 printf 'package main\n\nfunc main() {\n\tprintln(nope)\n\tprintln(alsono)\n}\n' >"$proj/main.gk"
 out="$(run_gecko "$proj" build -json 2>&1)"
@@ -633,7 +729,7 @@ printf 'package main\n\nfunc main() {}\n' >"$proj/main.gk"
 printf 'package main\n\nimport { expect } from "gecko/test"\n\nfunc TestBroken() {\n\texpect(missingSymbol()).toBe(1)\n}\n' >"$proj/main.test.gk"
 out="$(run_gecko "$proj" test -json 2>&1)"
 code=$?
-check "diag test json" 1 "$code" '"schemaVersion":1,"severity":"error","message":"undefined: missingSymbol' "$out"
+check "diag test json" 1 "$code" '"schemaVersion":1,"severity":"error","code":"GK1002","message":"undefined: missingSymbol' "$out"
 rm -f "$proj/main.test.gk"
 
 if [[ "$fail" != 0 ]]; then

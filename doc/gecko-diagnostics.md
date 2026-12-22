@@ -62,11 +62,43 @@ todos os que o compilador reportou.
 ## Códigos estáveis
 
 Código é promessa de estabilidade, então o catálogo cresce por
-categoria, não por mensagem. Hoje:
+categoria, não por mensagem: um código nomeia a categoria do erro e
+não muda quando a frase do diagnóstico é reescrita. Hoje:
 
-| Código | Categoria |
-|---|---|
-| `GK1024` | tipos incompatíveis (literal contra anotação, valor contra tipo esperado) |
+| Código | Categoria | Exemplo |
+|---|---|---|
+| `GK1001` | sintaxe (a fonte não é sintaxe Gecko) | `error[GK1001]: ':=' is not Gecko syntax: use 'var name = value'` |
+| `GK1002` | nome indefinido | `error[GK1002]: undefined: nope` |
+| `GK1003` | null-safety (uso sem guarda de valor que pode ser `null`; `null` onde só um opcional cabe) | `error[GK1003]: "user" is always null here: use 'user?.name'` |
+| `GK1004` | enum inválido (switch não-exaustivo, variante inexistente, duplicada ou com valor) | `error[GK1004]: switch over Color is not exhaustive: missing Color.Blue` |
+| `GK1005` | export inválido (nome inexistente, duplicado ou forma sem suporte) | `error[GK1005]: cannot export "missing"` |
+| `GK1006` | aridade (número de argumentos diferente do declarado) | `error[GK1006]: take expects 1 argument (int), but got 2` |
+| `GK1007` | membro inexistente ou inacessível (field, método ou membro de pacote) | `error[GK1007]: *Dog has no field or method "speek"` |
+| `GK1008` | grafia `boolean` (o único nome é `bool`) | `error[GK1008]: boolean is not a type in Gecko: use bool` |
+| `GK1009` | forma antiga de loop | `error[GK1009]: for () is not an infinite loop: use 'for (true) { ... }'` |
+| `GK1010` | import não resolvido ou não usado | `error[GK1010]: cannot find package "nope/nope"` |
+| `GK1011` | redeclaração ou duplicado no mesmo escopo | `error[GK1011]: "f" is already declared in this package` |
+| `GK1012` | atribuição a `const`, a field `readonly` ou a alvo que não é variável | `error[GK1012]: name is readonly in class Person` |
+| `GK1013` | conversão inválida | `error[GK1013]: cannot convert xs to int` |
+| `GK1014` | retorno faltante ou inválido (número de valores diferente do declarado) | `error[GK1014]: missing return` |
+| `GK1015` | uso de valor `void` como valor | `error[GK1015]: noop() (no value) used as value` |
+| `GK1024` | tipos incompatíveis (literal contra anotação, valor contra tipo esperado) | `error[GK1024]: incompatible types in age` |
 
 O mesmo código vale venha o diagnóstico do frontend ou da tradução
-do compilador: é a categoria que tem dono, não o sítio.
+do compilador: é a categoria que tem dono, não o sítio. A
+classificação é uma tabela única no frontend
+(`gkDiagCodeFor`), consultada pelas duas camadas, então texto e
+JSON nunca discordam do código.
+
+O span sublinhado cobre o token apontado na fonte original —
+identificador, literal string/char/template, número ou membro de
+selector (`.speek`) — e o `endColumn` do JSON é a coluna logo após
+esse mesmo span. Operadores e chaves apontados pelo compilador
+continuam com um caractere, que é o tamanho do token.
+
+Categorias ainda sem código, de propósito: exigência de tipo
+explícito do modo `typed`, divergência de GkDoc, nome declarado e
+não usado, limites de complexidade de expressão e erros sem forma
+de diagnóstico (manifesto, import duplicado). Sem código, o título
+é só `error:` e o campo `code` não aparece no JSON — código errado
+seria pior que código nenhum.

@@ -135,7 +135,7 @@ smoke: build
 		mkdir -p "$$tmpdir"; \
 		printf 'package main\n\nfunc main() {\n\tif true {\n\t}\n}\n' > "$$tmpdir/main.gk"; \
 		printf '{\n  "name": "gecko-bad",\n  "version": "1.0.0",\n  "description": "",\n  "main": "main.gk",\n  "scripts": {}\n}\n' > "$$tmpdir/gecko.json"; \
-		(cd "$$tmpdir" && output="$$("$(abspath $(GECKO))" run 2>&1 || true)" && printf '%s\n' "$$output" | grep -q 'gecko: error: if requires parentheses' && printf '%s\n' "$$output" | grep -q -- '--> main.gk:4:2'); \
+		(cd "$$tmpdir" && output="$$("$(abspath $(GECKO))" run 2>&1 || true)" && printf '%s\n' "$$output" | grep -q 'gecko: error\[GK1001\]: if requires parentheses' && printf '%s\n' "$$output" | grep -q -- '--> main.gk:4:2'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status

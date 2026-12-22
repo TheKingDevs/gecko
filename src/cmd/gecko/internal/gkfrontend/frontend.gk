@@ -41,11 +41,12 @@ interface GkToken {
 }
 
 /**
- * GkError is one structured diagnostic. Code, expected, received and
+ * GkError is one structured diagnostic. Expected, received and
  * help are optional: they are set only where the category is clear
- * enough to promise them (the code catalog grows category by
- * category, never message by message). The same fields feed the
- * text frame and the -json output, so the two cannot diverge.
+ * enough to promise them. The code comes from the shared catalog
+ * below (gkDiagCodeFor), never from the site that raised the
+ * error. The same fields feed the text frame and the -json
+ * output, so the two cannot diverge.
  */
 interface GkError {
 	sourceFile: string
@@ -59,6 +60,243 @@ interface GkError {
 	expected: string
 	received: string
 	help: string
+}
+
+/**
+ * The stable diagnostic code catalog. A code names a category, never
+ * one message: gkDiagCodeFor below is the single table that maps a
+ * diagnostic message shape to its code, and both diagnostic layers
+ * consult it -- frontend GkError values through diagCode, compiler
+ * diagnostics in gkCollectDiags after translation. No call site
+ * assigns a code of its own, so the same category carries the same
+ * code wherever it is diagnosed, in text and in -json alike.
+ * Categories with no clear shape yet return "" and render without a
+ * code rather than guessing. The catalog is documented for users in
+ * doc/gecko-diagnostics.md; keep the two in step.
+ *
+ * GK1001 syntax            GK1009 legacy loop form
+ * GK1002 undefined name    GK1010 unresolved or unused import
+ * GK1003 null safety       GK1011 redeclaration or duplicate
+ * GK1004 invalid enum      GK1012 assign to const or readonly
+ * GK1005 invalid export    GK1013 invalid conversion
+ * GK1006 wrong arity       GK1014 missing or invalid return
+ * GK1007 missing member    GK1015 void value used as a value
+ * GK1008 boolean spelling  GK1024 incompatible types
+ */
+const (
+	gkCodeSyntax       = "GK1001"
+	gkCodeUndefined    = "GK1002"
+	gkCodeNullSafety   = "GK1003"
+	gkCodeEnum         = "GK1004"
+	gkCodeExport       = "GK1005"
+	gkCodeArity        = "GK1006"
+	gkCodeMember       = "GK1007"
+	gkCodeBoolSpelling = "GK1008"
+	gkCodeLegacyLoop   = "GK1009"
+	gkCodeImport       = "GK1010"
+	gkCodeRedeclared   = "GK1011"
+	gkCodeAssignConst  = "GK1012"
+	gkCodeConversion   = "GK1013"
+	gkCodeReturn       = "GK1014"
+	gkCodeVoidValue    = "GK1015"
+	gkCodeTypeMismatch = "GK1024"
+)
+
+// gkDiagHasPrefix reports whether msg starts with any of prefixes.
+func gkDiagHasPrefix(msg: string, prefixes: []string): bool {
+	var prefix: string
+	for (prefix of prefixes) {
+		if (strings.HasPrefix(msg, prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// gkDiagContains reports whether msg contains any of needles.
+func gkDiagContains(msg: string, needles: []string): bool {
+	var needle: string
+	for (needle of needles) {
+		if (strings.Contains(msg, needle)) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * gkDiagCodeFor classifies one diagnostic message into the catalog
+ * above, by message shape. Specific categories are tested before
+ * the general ones they overlap (a duplicate enum variant is an
+ * enum error before it is a duplicate; cannot assign to const is
+ * not generic syntax), and syntax comes last. It returns "" for a
+ * category the catalog does not cover yet.
+ */
+func gkDiagCodeFor(msg: string): string {
+	// GK1008: boolean is the retired spelling; bool is the one name.
+	if (strings.HasPrefix(msg, "boolean is not a type")) {
+		return gkCodeBoolSpelling
+	}
+	// GK1009: loop spellings Gecko removed, each teaching its form.
+	if (gkDiagHasPrefix(msg, []string{
+		"for () is not an infinite loop",
+		"for (;;) is not an infinite loop",
+		"while does not iterate",
+		"in/of iteration needs",
+	}) || (strings.HasPrefix(msg, "for (") &&
+		strings.Contains(msg, "is not Gecko syntax"))) {
+		return gkCodeLegacyLoop
+	}
+	// GK1003: a possibly-null value used without a guard, and null
+	// itself offered where only an optional type can hold it.
+	if (gkDiagContains(msg, []string{
+		"is always null here", "may be null here",
+	}) || strings.HasPrefix(msg, "cannot use null as")) {
+		return gkCodeNullSafety
+	}
+	// GK1004: the closed enum set misused -- a missing or
+	// duplicated variant, a value carried by a variant, or a
+	// malformed enum declaration. A foreign variant in a switch
+	// reads as mismatched types and stays GK1024.
+	if (gkDiagContains(msg, []string{
+		"is not exhaustive: missing", "has no variant",
+		"duplicate variant", "in switch over",
+		"enum variants cannot", "generic enums are not supported",
+	}) || gkDiagHasPrefix(msg, []string{
+		"enum name must be PascalCase",
+		"enum variant must be PascalCase",
+		"expected enum name", "expected a variant name in enum",
+		"expected '{' after enum", "unterminated enum",
+	}) || (strings.HasPrefix(msg, "enum ") &&
+		strings.Contains(msg, "requires at least one variant"))) {
+		return gkCodeEnum
+	}
+	// GK1005: an export that names nothing, repeats a name, or is
+	// written in a form Gecko does not have.
+	if (gkDiagHasPrefix(msg, []string{
+		"cannot export", "duplicate export", "export ",
+		"re-export is not supported",
+		"expected a name in export list",
+	}) || strings.Contains(msg, "after export name")) {
+		return gkCodeExport
+	}
+	// GK1010: the imported package cannot be found, or the import
+	// is never used. Import spelling mistakes are syntax (GK1001).
+	if (gkDiagHasPrefix(msg, []string{
+		"cannot find package", "import alias \"",
+	}) || (strings.HasPrefix(msg, "import ") &&
+		strings.Contains(msg, "is not used"))) {
+		return gkCodeImport
+	}
+	// GK1007: a field, method or package member that does not
+	// exist, is not exported, or is not reachable from here.
+	if (gkDiagContains(msg, []string{
+		"has no field or method", "is not a field of",
+		"has no exported member", "is not an exported member",
+		"is not exported by its package", "is not available on",
+		"is private to class", "is protected to class",
+	})) {
+		return gkCodeMember
+	}
+	// GK1002: a name with no declaration in scope.
+	if (strings.HasPrefix(msg, "undefined: ")) {
+		return gkCodeUndefined
+	}
+	// GK1015: a call with no result used where a value is needed.
+	if (strings.Contains(msg, "(no value) used as value")) {
+		return gkCodeVoidValue
+	}
+	// GK1014: a return that is missing, or whose value count does
+	// not match the declared results.
+	if (gkDiagHasPrefix(msg, []string{
+		"missing return", "too many return values",
+		"not enough return values",
+		"func literal returns do not agree",
+		"constructor cannot declare a result",
+	})) {
+		return gkCodeReturn
+	}
+	// GK1006: a call (or type instantiation) with the wrong number
+	// of arguments.
+	if (gkDiagContains(msg, []string{
+		"match the declared parameters",
+		"arguments in call to",
+		"match the number of type arguments",
+	}) || strings.HasPrefix(msg, "range(...) takes")) {
+		return gkCodeArity
+	}
+	// GK1012: assignment to a binding that cannot be reassigned:
+	// a const, a readonly field, or any non-variable target.
+	if (gkDiagContains(msg, []string{
+		"cannot assign to const", "is readonly in class",
+		"const cannot be a for loop variable",
+	}) || strings.HasPrefix(msg, "cannot assign to ")) {
+		return gkCodeAssignConst
+	}
+	// GK1011: a name declared twice in one scope.
+	if (gkDiagContains(msg, []string{
+		"is already declared", "already has a constructor",
+		"cannot both be declared", " redeclared",
+	}) || strings.HasPrefix(msg, "duplicate ")) {
+		return gkCodeRedeclared
+	}
+	// GK1013: an explicit conversion the types do not allow. The
+	// string(int) refusal keeps GK1024, the code it was published
+	// with, instead of moving category after the fact.
+	if (strings.HasPrefix(msg, "cannot convert ")) {
+		return gkCodeConversion
+	}
+	// GK1024: a value whose type does not fit where it is used.
+	if (gkDiagHasPrefix(msg, []string{
+		"incompatible types in", "cannot use ",
+		"cannot combine ", "cannot index ", "cannot compare ",
+		"while condition must be boolean",
+	}) || gkDiagContains(msg, []string{
+		"does not turn", "does not satisfy the type constraint",
+		"(mismatched types ",
+	})) {
+		return gkCodeTypeMismatch
+	}
+	// GK1001: the source is not Gecko syntax, in the frontend's own
+	// spelling lessons or the compiler's syntax errors.
+	if (gkDiagHasPrefix(msg, []string{
+		"syntax error:", "expected ", "missing ",
+		"unterminated ", "unexpected token",
+		"invalid import syntax", "invalid template format spec",
+		"empty template expression",
+	}) || gkDiagContains(msg, []string{
+		"is not Gecko syntax", "requires parentheses",
+		"requires a braced block", "is not supported",
+		"is only valid", "must be PascalCase",
+		"go-style imports are not supported",
+		"grouped imports are not supported",
+		"import requires", "import name list cannot be empty",
+		"requires a ", "requires an ", "requires ':'",
+		"require ':'", "requires catch or finally",
+		"cannot be a catch variable name", "catch accepts",
+		"switch declarations", "switch supports one variable",
+		"switch variable cannot", "switch variable requires",
+		"shorthand object entries", "share a single type",
+		"must be a name", "for header takes",
+		"while takes a single condition",
+		"is a statement, not an expression",
+	})) {
+		return gkCodeSyntax
+	}
+	return ""
+}
+
+/**
+ * diagCode is this diagnostic's catalog code: the one a site set
+ * explicitly where the category was already known, else the shared
+ * classification of its message. Text and JSON both read it here.
+ */
+func (e: *GkError) diagCode(): string {
+	if (e.code != "") {
+		return e.code
+	}
+	var _, detail = gkErrorLabel(e.msg)
+	return gkDiagCodeFor(detail)
 }
 
 const (
@@ -86,11 +324,12 @@ const (
  */
 func (e: *GkError) Error(): string {
 	var label, detail = gkErrorLabel(e.msg)
-	if (e.code != "") {
-		label = "error[" + e.code + "]"
+	var code: string = e.diagCode()
+	if (code != "") {
+		label = "error[" + code + "]"
 	}
 	var labelColor: string = gkColorBold + gkColorBrightMagenta
-	if (label == "error" || e.code != "") {
+	if (label == "error" || code != "") {
 		labelColor = gkColorBold + gkColorBrightRed
 	}
 	var head: string = gkPaint(labelColor, label) + ": " + gkPaintMessage(detail)
@@ -1497,7 +1736,6 @@ func (s: *GkAnnotationScanner) checkVarType(name: GkToken, typeTokens: []GkToken
 	}
 	s.failSpan(s.tokens[first], s.tokens[last-1], `incompatible types in ${name.text}`)
 	if (var diagErr, ok = s.err.(*GkError); ok) {
-		diagErr.code = "GK1024"
 		diagErr.expected = expected
 		diagErr.received = received
 		diagErr.help = gkTypeMismatchHelp(expected, received)
@@ -13462,7 +13700,7 @@ func (e: *GkError) diagnostic(): Diagnostic {
 	}
 	return Diagnostic{
 		SchemaVersion: DiagSchemaVersion, Severity: "error",
-		Code: e.code, Message: detail, File: gkDisplayPath(e.sourceFile),
+		Code: e.diagCode(), Message: detail, File: gkDisplayPath(e.sourceFile),
 		Line: e.line, Column: e.col, EndColumn: endColumn,
 		Expected: e.expected, Received: e.received, Help: e.help,
 	}
@@ -13535,6 +13773,13 @@ func gkCollectDiags(output: string, ctx: DiagContext): (kept: []*GkDiag, plain: 
 			continue
 		}
 		diag2.msg = msg
+		if (diag2.code == "") {
+			// The catalog classifies the translated message, the
+			// same table the frontend reads, so a category keeps
+			// its code whichever layer diagnosed it.
+			var _, detail = gkErrorLabel(msg)
+			diag2.code = gkDiagCodeFor(detail)
+		}
 		var key: string = diag2.file + ":" + strconv.Itoa(diag2.line) + ":" + msg
 		if (seen[key]) {
 			continue
@@ -13636,13 +13881,7 @@ func (diag: *GkDiag) diagnostic(): Diagnostic {
 		var lineStart, lineEnd = gkLineBounds(diag.source.Src, diag.line)
 		var start: int = lineStart + col - 1
 		if (lineStart >= 0 && start >= lineStart && start < lineEnd) {
-			var end: int = start
-			while (end < lineEnd && gkIsDiagIdentByte(diag.source.Src[end])) {
-				end++
-			}
-			if (end == start) {
-				end = start + 1
-			}
+			var end: int = gkDiagSpanEnd(diag.source.Src, lineEnd, start)
 			endColumn = col + len([]rune(string(diag.source.Src[start:end])))
 		}
 	}
@@ -13772,13 +14011,7 @@ func gkRenderDiag(diag: *GkDiag): string {
 	var start: int = lineStart + col - 1
 	var end: int = start + 1
 	if (lineStart >= 0 && start < lineEnd) {
-		end = start
-		while (end < lineEnd && gkIsDiagIdentByte(diag.source.Src[end])) {
-			end++
-		}
-		if (end == start) {
-			end = start + 1
-		}
+		end = gkDiagSpanEnd(diag.source.Src, lineEnd, start)
 	}
 	// Driver messages already name expected/received in the sentence
 	// ("cannot use x as int: it has type string"); the structured
@@ -13800,6 +14033,63 @@ func gkRenderDiag(diag: *GkDiag): string {
 func gkIsDiagIdentByte(c: byte): bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 	(c >= '0' && c <= '9')
+}
+
+/**
+ * gkDiagSpanEnd extends a compiler diagnostic's column to the end
+ * of the token it points at on the original source line: an
+ * identifier, a string, char or template literal, a number, or a
+ * selector member behind its dot. The compiler reports one column;
+ * underlining one character of "twenty" or of speek would point at
+ * less than the mistake. Anything else (an operator, a brace)
+ * keeps its single character. The text frame and the -json
+ * endColumn share this, so the two spans cannot diverge.
+ */
+func gkDiagSpanEnd(src: []byte, lineEnd: int, start: int): int {
+	if (start < 0 || start >= lineEnd) {
+		return start + 1
+	}
+	var c: byte = src[start]
+	if (gkIsDiagIdentByte(c) && !(c >= '0' && c <= '9')) {
+		var end: int = start
+		while (end < lineEnd && gkIsDiagIdentByte(src[end])) {
+			end++
+		}
+		return end
+	}
+	if (c == '"' || c == '\'' || c == '`') {
+		var end2: int = start + 1
+		while (end2 < lineEnd) {
+			if (c != '`' && src[end2] == '\\' && end2+1 < lineEnd) {
+				end2 += 2
+				continue
+			}
+			end2++
+			if (src[end2-1] == c) {
+				break
+			}
+		}
+		return end2
+	}
+	if (c >= '0' && c <= '9') {
+		var end3: int = start
+		while (end3 < lineEnd && (gkIsDiagIdentByte(src[end3]) ||
+			(src[end3] == '.' && end3+1 < lineEnd &&
+				src[end3+1] >= '0' && src[end3+1] <= '9'))) {
+			end3++
+		}
+		return end3
+	}
+	if (c == '.' && start+1 < lineEnd &&
+		gkIsDiagIdentByte(src[start+1]) &&
+		!(src[start+1] >= '0' && src[start+1] <= '9')) {
+		var end4: int = start + 1
+		while (end4 < lineEnd && gkIsDiagIdentByte(src[end4])) {
+			end4++
+		}
+		return end4
+	}
+	return start + 1
 }
 
 // gkDiagSourceLine returns the source text of a diagnostic line.
@@ -14113,17 +14403,15 @@ func gkDiagShape(msg: string, diag: *GkDiag, ctx: DiagContext): string {
 		// (decimal text, character) the compiler cannot choose
 		// between; teach both spellings instead of its cause.
 		var text, want, got = gkDiagStringInt(msg)
-		diag.code = "GK1024"
 		diag.expected = want
 		diag.received = got
 		return text
 	}
 	if (strings.HasPrefix(msg, "cannot use ")) {
 		var text, want, got = gkDiagCannotUse(msg)
-		// Same category, same code as the frontend literal check:
-		// incompatible types is GK1024 wherever it is diagnosed.
+		// Expected/received are structured detail; the code itself
+		// comes from the shared catalog in gkCollectDiags.
 		if (want != "" && got != "" && want != got) {
-			diag.code = "GK1024"
 			diag.expected = want
 			diag.received = got
 		}
@@ -14456,7 +14744,7 @@ func gkDiagCannotConvert(msg: string): string {
 			rest = rest[at2+len(" to type "):]
 		}
 	}
-	var out: string = "cannot use " + value + " as " + gkDiagPlainType(rest)
+	var out: string = "cannot convert " + value + " to " + gkDiagPlainType(rest)
 	if (typ != "") {
 		out = out + ": it is " + gkDiagPlainType(typ)
 	}
