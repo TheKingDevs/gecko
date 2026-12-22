@@ -9,12 +9,14 @@
  */
 package toolchain
 
+import io from "io"
 import os from "os"
 import filepath from "path/filepath"
 import exec from "os/exec"
 import runtime from "runtime"
 import sort from "sort"
 import strings from "strings"
+import time from "time"
 
 func SortedEnvNames(): []string {
 	var names: []string = make([]string, 0, len(gkToGoEnv))
@@ -520,6 +522,196 @@ func SetEnvValue(env: []string, key: string, value: string): []string {
 }
 
 /**
+ * SeedBuildCache copies the distribution's prebuilt standard-library
+ * build cache into the user's build cache, once per distribution.
+ *
+ * A cold build otherwise spends most of its time compiling the
+ * standard library before it reaches user code. Packaging a native
+ * distribution therefore compiles the whole standard library once,
+ * with the exact tools it ships, and leaves the resulting cache in
+ * libexec/gecko/build-cache next to a seed id naming those tools.
+ * The entries are content-addressed by action id (tool identity,
+ * flags and source contents), so a seeded entry is only ever used
+ * for the exact compilation that produced it; anything else is a
+ * cache miss and compiles normally. That is also why a
+ * cross-built distribution carries no seed: its tools were built
+ * for another platform, their identities differ from the tools
+ * that prebuilt the cache on the packaging host, and no entry
+ * would ever hit.
+ *
+ * Seeding is best effort and never fails a build: a missing seed
+ * (cross distribution, development tree), a relative or disabled
+ * cache, or any copy error simply leaves the cold compile to
+ * happen as before. Existing user entries are never overwritten,
+ * files are hard-linked when the cache shares a filesystem with
+ * the distribution and copied otherwise, and a marker named by
+ * the seed id makes later builds skip the walk entirely. Seeded
+ * files are touched to now so the driver's cache trim counts
+ * their age from the seed, not from the packaging date.
+ */
+func SeedBuildCache(toolchainRoot: string, buildEnv: []string) {
+	var shipped: string = filepath.Join(toolchainRoot, "build-cache")
+	var idData: []byte
+	var err: error
+	idData, err = os.ReadFile(filepath.Join(shipped, ".gecko-seed-id"))
+	if (err != null) {
+		return
+	}
+	var seedID: string = strings.TrimSpace(string(idData))
+	if (!validSeedID(seedID)) {
+		return
+	}
+	var userCache: string = envValue(buildEnv, "GOCACHE")
+	if (userCache == "" || userCache == "off" || !filepath.IsAbs(userCache)) {
+		return
+	}
+	// Never seed into the distribution itself, and never seed for a
+	// build that bypasses the cache (-a) or only prints commands
+	// (-n): the marker stays unwritten and the next real build seeds.
+	if (userCache == shipped || strings.HasPrefix(userCache, toolchainRoot+string(os.PathSeparator))) {
+		return
+	}
+	var rawFlags: string
+	var hasFlags: bool
+	if (rawFlags, hasFlags = os.LookupEnv("GKFLAGS"); hasFlags) {
+		var parsedFlags: []string
+		var flagsErr: error
+		parsedFlags, flagsErr = ParseGKFLAGS(rawFlags)
+		if (flagsErr == null) {
+			var flag: string
+			for (flag of parsedFlags) {
+				if (flag == "-a" || flag == "--a" || flag == "-n" || flag == "--n") {
+					return
+				}
+			}
+		}
+	}
+	var marker: string = filepath.Join(userCache, ".gecko-seeded-"+seedID)
+	if (_, err = os.Stat(marker); err == null) {
+		return
+	}
+	if (err = os.MkdirAll(userCache, 0o755); err != null) {
+		return
+	}
+	var shards: []os.DirEntry
+	shards, err = os.ReadDir(shipped)
+	if (err != null) {
+		return
+	}
+	var now: time.Time = time.Now()
+	var shard: os.DirEntry
+	for (shard of shards) {
+		if (!shard.IsDir() || !validSeedID(shard.Name()) || len(shard.Name()) != 2) {
+			continue
+		}
+		var destDir: string = filepath.Join(userCache, shard.Name())
+		if (err = os.MkdirAll(destDir, 0o755); err != null) {
+			return
+		}
+		var entries: []os.DirEntry
+		entries, err = os.ReadDir(filepath.Join(shipped, shard.Name()))
+		if (err != null) {
+			return
+		}
+		var entry: os.DirEntry
+		for (entry of entries) {
+			if (!entry.Type().IsRegular()) {
+				continue
+			}
+			var src: string = filepath.Join(shipped, shard.Name(), entry.Name())
+			var dest: string = filepath.Join(destDir, entry.Name())
+			if (_, err = os.Lstat(dest); err == null) {
+				continue
+			}
+			if (err = os.Link(src, dest); err != null) {
+				if (err = copyCacheFile(src, dest); err != null) {
+					return
+				}
+			}
+			os.Chtimes(dest, now, now)
+		}
+	}
+	/**
+	 * The marker goes last and lands by rename, so an interrupted
+	 * seed is retried by the next build and concurrent seeds of
+	 * the same distribution converge on the same entries.
+	 */
+	var tmp: *os.File
+	tmp, err = os.CreateTemp(userCache, ".gecko-seeded-")
+	if (err != null) {
+		return
+	}
+	var tmpName: string = tmp.Name()
+	if (err = tmp.Close(); err != null) {
+		os.Remove(tmpName)
+		return
+	}
+	if (err = os.Rename(tmpName, marker); err != null) {
+		os.Remove(tmpName)
+	}
+}
+
+// validSeedID reports whether s is a short lowercase hex string, the
+// only shape a seed id or a cache shard name may take. Anything else
+// in a shipped marker is ignored rather than trusted as a path.
+func validSeedID(s: string): bool {
+	if (len(s) < 2 || len(s) > 64) {
+		return false
+	}
+	var i: int
+	for (i = 0; i < len(s); i++) {
+		var c: byte = s[i]
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+			return false
+		}
+	}
+	return true
+}
+
+// copyCacheFile copies one cache entry into place by temp file and
+// rename, keeping the source permissions, so a concurrent build
+// never observes a partial entry.
+func copyCacheFile(src: string, dest: string): error {
+	var info: os.FileInfo
+	var err: error
+	info, err = os.Stat(src)
+	if (err != null) {
+		return err
+	}
+	var in: *os.File
+	in, err = os.Open(src)
+	if (err != null) {
+		return err
+	}
+	defer in.Close()
+	var tmp: *os.File
+	tmp, err = os.CreateTemp(filepath.Dir(dest), ".gecko-seed-")
+	if (err != null) {
+		return err
+	}
+	var tmpName: string = tmp.Name()
+	if (_, err = io.Copy(tmp, in); err != null) {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = tmp.Chmod(info.Mode().Perm()); err != null) {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = tmp.Close(); err != null) {
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = os.Rename(tmpName, dest); err != null) {
+		os.Remove(tmpName)
+		return err
+	}
+	return null
+}
+
+/**
  * gkToGoEnv is the complete user-facing GK* environment surface.
  * Deliberately absent (ignored if set, for security): GKPRIVATE,
  * GKNOPROXY, GKNOSUMDB and GKINSECURE would silently disable the module
@@ -668,6 +860,7 @@ export {
 	DefaultGKEnvironment,
 	FindToolchain,
 	ParseGKFLAGS,
+	SeedBuildCache,
 	SetEnvValue,
 	Toolchain,
 	RunBinary,

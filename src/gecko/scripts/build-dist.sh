@@ -301,6 +301,12 @@ editors: it provides semantic-token syntax highlighting for `.gk` files
 (it does not type-check; `gecko fmt` and `gecko build` do that). Point
 your editor's LSP client at `bin/gecko-lsp` for the `gecko` language.
 
+A native distribution also carries a prebuilt standard-library build
+cache in `libexec/gecko/build-cache`: the first build seeds your build
+cache from it, so it does not spend its time compiling the standard
+library before reaching your code. Cross-built distributions do not
+carry one and compile the standard library on first use instead.
+
 ## Verify the download
 
 Every shipped file is listed in `SHA256SUMS`. From this directory run:
@@ -322,6 +328,39 @@ printf 'target: %s/%s\nbootstrap: %s\n' "$target_os" "$target_arch" \
 # order so identical trees produce identical manifests.
 if command -v sha256sum >/dev/null; then sha256_cmd=(sha256sum);
 else sha256_cmd=(shasum -a 256); fi
+
+# Prebuilt standard-library cache, native distributions only. A cold
+# build otherwise compiles the whole standard library before reaching
+# user code; packaging compiles it once here, with the exact tools
+# being shipped, and the CLI seeds the user's build cache from
+# libexec/gecko/build-cache on first use. Entries are
+# content-addressed by action id (tool identity, flags, sources), so
+# a seeded entry only hits for the exact compilation that produced
+# it. A cross distribution gets no seed: its tools cannot run on the
+# packaging host, their identities differ from the host tools that
+# would prebuild the cache, and no entry would ever hit on the
+# target. The seed id names the shipped tools so a new distribution
+# reseeds instead of trusting a previous one's marker.
+if [[ "$target_triplet" == "$host_triplet" ]]; then
+	seed_cache="$toolchain/build-cache"
+	mkdir -p "$seed_cache" "$dist/.prewarm"
+	(
+		cd "$dist/.prewarm"
+		env GOROOT="$toolchain" GOTOOLCHAIN=local GOENV=off GOWORK=off \
+			CGO_ENABLED=0 GOFLAGS= GOCACHE="$seed_cache" TMPDIR="$dist/.prewarm" \
+			GOPATH="$dist/.prewarm/gopath" GOMODCACHE="$dist/.prewarm/gopath/pkg/mod" \
+			"$toolchain/bin/driver$target_exe" build -trimpath std
+	)
+	rm -rf "$dist/.prewarm"
+	# Cache bookkeeping is per-machine state, not seed content: the
+	# driver's trim/size accounting starts fresh in the user cache.
+	rm -f "$seed_cache/README" "$seed_cache/trim.txt" \
+		"$seed_cache/size.txt" "$seed_cache/cache.log"
+	cat "$toolchain/bin/driver$target_exe" \
+		"$tool_dir/compile$target_exe" "$tool_dir/link$target_exe" \
+		"$tool_dir/asm$target_exe" "$tool_dir/cgo$target_exe" \
+		| "${sha256_cmd[@]}" | cut -c1-32 > "$seed_cache/.gecko-seed-id"
+fi
 (
 	cd "$dist"
 	find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z \

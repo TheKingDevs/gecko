@@ -106,6 +106,18 @@ rejects `-fast`. Details and trade-offs in `doc/gecko-testing.md`.
 `(default)`; the registry endpoint and toolchain internals are not part
 of the output.
 
+Builds are reproducible and reuse the build cache for user code: the
+driver now runs with `-trimpath` by default (an explicit
+`GKFLAGS=-trimpath=false` opts out), so the random staging directory
+no longer makes every build recompile and relink the program and
+produce a different binary. Panic traces still name the original
+files. An unchanged `gecko run` or `gecko test` also reuses its
+linked executable from the cache instead of relinking. A native
+distribution carries a prebuilt standard-library build cache and the
+first build seeds the user's cache from it, so a cold build no longer
+compiles the standard library before reaching user code; cross-built
+distributions compile it on first use as before.
+
 The lockfile is now version 2: it records `manifestSum` and package
 paths relative to the project, so `gecko-lock.json` travels between
 machines. Version 1 lockfiles are read and migrated on the next save;

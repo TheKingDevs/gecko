@@ -58,6 +58,31 @@ native executable
   disable module checksum verification are intentionally not mapped.
   `gecko env` prints the GK* variables in effect; `make env-check` exercises all of them
   against the distribution.
+- Builds are reproducible and cache-friendly by default. Sources are
+  staged into a fresh temporary directory per build, so the driver
+  always runs with `-trimpath` unless `GKFLAGS` sets the flag
+  explicitly (`GKFLAGS=-trimpath=false` opts out): without it the
+  random staging path would be part of every user package's compile
+  action, nothing user-written would ever hit the build cache, and
+  two builds of the same program would differ. Panic traces still
+  name the original files through the staged copies' `//line`
+  directives. `gecko run` and `gecko test` additionally cache their
+  linked executables (their binaries live in the staging directory,
+  so no up-to-date output file can skip the link); a plain
+  `gecko build` does not, because executables are large and a
+  shipped binary is not reused.
+- A native distribution carries a prebuilt standard-library build
+  cache in `libexec/gecko/build-cache`, compiled at packaging time
+  with the exact tools it ships. The first build seeds the user's
+  build cache from it (hard links when possible, copies otherwise,
+  once per distribution, best effort: any failure just leaves the
+  cold compile to happen). Entries are content-addressed by action
+  id — tool identity, flags and source contents — so a seeded entry
+  only hits for the exact compilation that produced it; a different
+  target, `GKFLAGS`, cgo or `-fast` tier simply misses and compiles.
+  A cross-built distribution carries no seed: its tools cannot run
+  on the packaging host and their identities differ from the host
+  tools, so no entry would ever hit on the target.
 
 ## Bootstrap and packaging (`make dist`)
 
