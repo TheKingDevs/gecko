@@ -21,7 +21,7 @@ ifeq ($(strip $(PREFIX)),)
 PREFIX := $(HOME)/.local
 endif
 
-.PHONY: help build dist dist-archive bootstrap build-cross test smoke bench check-direct check-migrated-frontend security-check env-check migrate-check std-test test-check clean install
+.PHONY: help build dist dist-archive bootstrap build-cross test smoke bench check-direct check-migrated-frontend security-check env-check migrate-check std-test test-check lsp-check clean install
 
 help:
 	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
@@ -45,6 +45,7 @@ help:
 	@echo "  $(CYAN)std-test$(RESET)     $(DARK)- Run inherited std test subset$(RESET)"
 	@echo "  $(CYAN)test-check$(RESET)   $(DARK)- Run gecko test fixtures$(RESET)"
 	@echo "  $(CYAN)security-check$(RESET) $(DARK)- Run security regression checks$(RESET)"
+	@echo "  $(CYAN)lsp-check$(RESET)    $(DARK)- Run the gecko-lsp protocol test against bin/$(RESET)"
 	@echo "  $(CYAN)install$(RESET)      $(DARK)- Install the distribution into ~/.local (bin + libexec)$(RESET)"
 	@echo "  $(CYAN)clean$(RESET)        $(DARK)- Remove build artifacts$(RESET)"
 	@echo "  $(CYAN)help$(RESET)         $(DARK)- Show this help message$(RESET)"
@@ -111,6 +112,10 @@ test-check:
 security-check: build
 	@echo "$(BOLD)$(GREEN)[SECURITY]$(RESET) $(DARK)Running security regression checks...$(RESET)"
 	@bash src/gecko/scripts/security-check.sh
+
+lsp-check: build
+	@echo "$(BOLD)$(GREEN)[LSP]$(RESET) $(DARK)Running gecko-lsp protocol checks...$(RESET)"
+	@bash src/gecko/scripts/lsp-check.sh
 
 check-direct: build
 	@echo "$(BOLD)$(GREEN)[CHECK-DIRECT]$(RESET) $(DARK)Running direct-build fixtures and fuzz gate...$(RESET)"

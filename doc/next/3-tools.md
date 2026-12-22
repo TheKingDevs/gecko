@@ -4,10 +4,16 @@
 
 The distribution now ships `bin/gecko-lsp`, the Gecko language server,
 next to `bin/gecko` and `bin/gpm`. It speaks JSON-RPC 2.0 over stdio and
-provides semantic-token syntax highlighting for `.gk` files in any editor
-with an LSP client. It does not type-check code; `gecko fmt` and
-`gecko build` remain the source of truth for correctness. Unknown
-requests now answer with the standard JSON-RPC method-not-found error,
+provides diagnostics, hover, go-to-definition and semantic-token syntax
+highlighting for `.gk` files in any editor with an LSP client.
+Diagnostics are the build's own: the server mirrors the project into a
+private temporary directory, overlays unsaved editor text there (your
+files are never written), runs the sibling `gecko build -json` and
+republishes its diagnostics with stable codes and UTF-16 positions, in
+both `"common"` and `"typed"` projects. Hover and definition read the
+declarations in the open document and its same-package siblings and
+show them as written, without inventing inferred types. Unknown
+requests answer with the standard JSON-RPC method-not-found error,
 and the `exit` notification terminates the server.
 
 ### gpm {#gpm}

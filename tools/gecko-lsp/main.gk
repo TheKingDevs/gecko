@@ -3,31 +3,56 @@
  * license that can be found in the LICENSE file. */
 
 /**
- * Command gecko-lsp is a minimal Language Server for Gecko sources.
+ * Command gecko-lsp is the Language Server for Gecko sources.
  *
- * It gives any editor or client that speaks LSP real Gecko highlighting:
- * the client asks for semantic tokens and this server classifies Gecko
- * keywords, types, declarations, strings, numbers and comments. It does
- * not type-check code; use `gecko fmt` and `gecko build` for that.
+ * Diagnostics come from the same check the CLI runs: the server locates
+ * the sibling `gecko` binary (falling back to PATH), copies the open
+ * document's project to a private temporary directory, overlays every
+ * open document's unsaved text on that copy, runs `gecko build -json`
+ * there and republishes the JSON diagnostics (schemaVersion 1) as LSP
+ * publishDiagnostics. The user's files are never written. There is no
+ * second, parallel analysis that could disagree with the build.
+ *
+ * Hover and go-to-definition read a lightweight symbol table built from
+ * the open document and its same-package sibling files (declarations,
+ * parameters and locals). They show the declaration as written and
+ * never invent a type the source does not state. Semantic tokens
+ * classify Gecko keywords, types, declarations, strings, numbers and
+ * comments for highlighting.
  */
 package main
 
+// One file on purpose: Gecko import names are unique per package,
+// so splitting this package would force aliased imports of the same
+// standard library in every sibling file.
 import bufio from "bufio"
+import bytes from "bytes"
+import context from "context"
 import json from "encoding/json"
+import exec from "os/exec"
 import io from "io"
+import fs from "io/fs"
+import url from "net/url"
 import os from "os"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import sort from "sort"
 import strconv from "strconv"
 import strings from "strings"
 import sync from "sync"
+import time from "time"
+import unicode from "unicode"
 import utf8 from "unicode/utf8"
-
 // Semantic token type indices, matching the legend advertised by initialize.
 const tokTypeType: uint32 = 1
 const tokTypeClass: uint32 = 2
+const tokTypeEnum: uint32 = 3
 const tokTypeInterface: uint32 = 4
 const tokTypeVariable: uint32 = 8
 const tokTypeProperty: uint32 = 9
+const tokTypeEnumMember: uint32 = 10
 const tokTypeFunction: uint32 = 12
+const tokTypeMethod: uint32 = 13
 const tokTypeKeyword: uint32 = 15
 const tokTypeComment: uint32 = 17
 const tokTypeString: uint32 = 18
@@ -43,44 +68,121 @@ var tokenTypes: []string = []string{
 
 var tokenModifiers: []string = []string{"declaration", "definition", "readonly", "static"}
 
+/**
+ * Hard keywords plus the contextual words that act as keywords in
+ * declaration position, following doc/gecko-syntax.md ("Keywords").
+ * Contextual words stay usable as ordinary names; the lexer demotes
+ * one back to a variable when it is plainly used as a name (assigned
+ * to, or reached through a selector).
+ */
 var keywords: map[string]bool = map[string]bool{
-	"break": true, "case": true, "catch": true, "class": true, "const": true,
-	"constructor": true, "continue": true, "default": true, "defer": true,
-	"else": true, "export": true, "extends": true, "false": true,
-	"finally": true, "for": true, "from": true, "func": true, "go": true, "if": true,
-	"import": true, "interface": true, "new": true, "null": true,
-	"package": true, "private": true, "protected": true, "public": true,
-	"range": true, "readonly": true, "return": true, "select": true,
-	"super": true, "switch": true, "this": true, "throw": true,
-	"true": true, "try": true, "type": true, "var": true, "while": true,
+	"break": true, "case": true, "catch": true, "chan": true, "class": true,
+	"const": true, "constructor": true, "continue": true, "default": true,
+	"defer": true, "else": true, "enum": true, "export": true,
+	"extends": true, "fallthrough": true, "false": true, "finally": true,
+	"for": true, "from": true, "func": true, "get": true, "go": true,
+	"goto": true, "if": true, "import": true, "in": true,
+	"interface": true, "map": true, "new": true, "null": true, "of": true,
+	"override": true, "package": true, "private": true, "protected": true,
+	"public": true, "range": true, "readonly": true, "return": true,
+	"select": true, "set": true, "struct": true, "super": true,
+	"switch": true, "this": true, "throw": true, "true": true, "try": true,
+	"type": true, "var": true, "void": true, "while": true,
 }
 
+/**
+ * The type names the language actually has: the lowercase Gecko
+ * spellings plus the backing numeric spellings accepted where a type
+ * is expected. `boolean` and the uppercase aliases are compile
+ * errors, so they are deliberately absent and highlight as ordinary
+ * names; `float` is not a type either.
+ */
 var builtinTypes: map[string]bool = map[string]bool{
-	"any": true, "bool": true, "boolean": true, "byte": true, "error": true,
-	"float": true, "float64": true, "int": true, "Int": true, "number": true,
-	"Number": true, "rune": true, "string": true, "String": true,
-	"Boolean": true, "Any": true, "Byte": true,
+	"any": true, "bool": true, "byte": true, "complex64": true,
+	"complex128": true, "error": true, "float32": true, "float64": true,
+	"int": true, "int8": true, "int16": true, "int32": true, "int64": true,
+	"number": true, "rune": true, "string": true, "uint": true,
+	"uint8": true, "uint16": true, "uint32": true, "uint64": true,
+	"uintptr": true,
 }
 
 var builtinFuncs: map[string]bool = map[string]bool{
-	"append": true, "input": true, "len": true, "make": true,
+	"append": true, "cap": true, "close": true, "copy": true,
+	"delete": true, "input": true, "len": true, "make": true,
 	"panic": true, "print": true, "println": true, "quote": true,
+	"recover": true,
 }
+// How long typing must pause before a diagnostic build starts. A build
+// takes about a second with a warm cache, so checks also run in the
+// background and a newer edit cancels the build it supersedes.
+const checkDebounce: time.Duration = 300 * time.Millisecond
+const checkTimeout: time.Duration = 120 * time.Second
 
+// Copy caps for the temporary project mirror. Sources and manifests are
+// always copied; only oversized non-source assets are left behind.
+const maxAssetBytes: int64 = 32 * 1024 * 1024
+const maxCopyBytes: int64 = 256 * 1024 * 1024
+/**
+ * One-line hover facts for names the language itself defines. Only
+ * what doc/gecko-syntax.md states; anything else resolves to a real
+ * declaration or to nothing.
+ */
+var builtinDocs: map[string]string = map[string]string{
+	"any":     "`any` — Gecko type accepting a value of any type",
+	"bool":    "`bool` — the Gecko truth type (the only spelling; `boolean` is an error)",
+	"boolean": "`boolean` is not a Gecko type: use `bool`",
+	"byte":    "`byte` — Gecko byte type",
+	"error":   "`error` — Gecko error type; `error(message, causes...)` builds an error value",
+	"input":   "`input(prompt?)` — native builtin reading one line from stdin as a string",
+	"int":     "`int` — Gecko integer type",
+	"nil":     "`nil` is not Gecko syntax: use `null`",
+	"null":    "`null` — the Gecko null literal",
+	"number":  "`number` — Gecko 64-bit floating-point type",
+	"print":   "`print(...)` — native builtin formatting text (no import needed)",
+	"println": "`println(...)` — native builtin formatting text with a newline (no import needed)",
+	"quote":   "`quote(x)` — native builtin rendering Go-style quoted text",
+	"range":   "`range(n)` — native builtin building the `[]int` it returns",
+	"rune":    "`rune` — Gecko rune type",
+	"string":  "`string` — Gecko string type",
+	"struct":  "`struct` is not Gecko syntax: use `interface Name { Field: Type }`",
+	"void":    "`void` — result type of a function that returns no value",
+}
 interface Token {
 	line: uint32
 	col: uint32
 	length: uint32
 	typ: uint32
 }
-
 interface Document {
+	uri: string
+	path: string
 	text: string
+	version: int
+	hasVersion: bool
 }
-
+/**
+ * ProjectState is one mirrored project: the real root, the private
+ * temporary copy builds run in, the reused build output (reusing it
+ * lets the driver skip relinking an unchanged program) and the URIs
+ * that currently carry published diagnostics.
+ */
+interface ProjectState {
+	root: string
+	tempDir: string
+	copyDir: string
+	output: string
+	published: map[string]bool
+}
 interface Server {
 	mu: sync.Mutex
+	writeMu: sync.Mutex
+	checkMu: sync.Mutex
 	docs: map[string]*Document
+	projects: map[string]*ProjectState
+	generations: map[string]int
+	cancels: map[string]context.CancelFunc
+	shutdown: bool
+	geckoBin: string
 }
 
 interface RpcRequest {
@@ -97,6 +199,12 @@ interface RpcResponse {
 	Error: *RpcError `json:"error,omitempty"`
 }
 
+interface RpcNotification {
+	JSONRPC: string `json:"jsonrpc"`
+	Method: string `json:"method"`
+	Params: any `json:"params"`
+}
+
 interface RpcError {
 	Code: int `json:"code"`
 	Message: string `json:"message"`
@@ -105,6 +213,7 @@ interface RpcError {
 interface TextDocumentItem {
 	URI: string `json:"uri"`
 	Text: string `json:"text"`
+	Version: *int `json:"version"`
 }
 
 interface ContentChange {
@@ -120,12 +229,71 @@ interface DidOpenParams {
 	TextDocument: TextDocumentItem `json:"textDocument"`
 }
 
-interface SemanticTokensParams {
+interface DidSaveParams {
+	TextDocument: TextDocumentItem `json:"textDocument"`
+	Text: *string `json:"text"`
+}
+
+interface TextDocumentRef {
 	TextDocument: TextDocumentItem `json:"textDocument"`
 }
 
+interface LspPosition {
+	Line: int `json:"line"`
+	Character: int `json:"character"`
+}
+
+interface LspRange {
+	Start: LspPosition `json:"start"`
+	End: LspPosition `json:"end"`
+}
+
+interface PositionParams {
+	TextDocument: TextDocumentItem `json:"textDocument"`
+	Position: LspPosition `json:"position"`
+}
+interface LspDiagnostic {
+	Range: LspRange `json:"range"`
+	Severity: int `json:"severity"`
+	Code: string `json:"code,omitempty"`
+	Source: string `json:"source"`
+	Message: string `json:"message"`
+}
+
+interface PublishParams {
+	URI: string `json:"uri"`
+	Version: *int `json:"version,omitempty"`
+	Diagnostics: []LspDiagnostic `json:"diagnostics"`
+}
+
+/**
+ * CliDiagnostic is one `gecko build -json` object (schemaVersion 1,
+ * see doc/gecko-diagnostics.md). Line and column are 1-based and the
+ * column counts bytes in the line, as the compiler reports them; the
+ * conversion to LSP UTF-16 positions happens against the open
+ * document's own line text.
+ */
+interface CliDiagnostic {
+	SchemaVersion: int `json:"schemaVersion"`
+	Severity: string `json:"severity"`
+	Code: string `json:"code"`
+	Message: string `json:"message"`
+	File: string `json:"file"`
+	Line: int `json:"line"`
+	Column: int `json:"column"`
+	EndColumn: int `json:"endColumn"`
+	Expected: string `json:"expected"`
+	Received: string `json:"received"`
+	Help: string `json:"help"`
+}
 func main() {
-	var server: *Server = &Server{docs: make(map[string]*Document)}
+	var server: *Server = &Server{
+		docs: make(map[string]*Document),
+		projects: make(map[string]*ProjectState),
+		generations: make(map[string]int),
+		cancels: make(map[string]context.CancelFunc),
+	}
+	defer server.cleanup()
 	var reader: *bufio.Reader = bufio.NewReader(os.Stdin)
 	for (true) {
 		var length: int
@@ -170,7 +338,7 @@ func main() {
 				raw = encoded
 			}
 		}
-		writeResponse(RpcResponse{JSONRPC: "2.0", ID: req.ID, Result: raw, Error: rpcErr})
+		server.writeMessage(RpcResponse{JSONRPC: "2.0", ID: req.ID, Result: raw, Error: rpcErr})
 		if (req.Method == "exit") {
 			return
 		}
@@ -202,18 +370,38 @@ func readHeader(reader: *bufio.Reader): (length: int, err: error) {
 	if (length < 0) {
 		return 0, error("missing Content-Length header")
 	}
+	if (length > 64*1024*1024) {
+		return 0, error(`Content-Length ${length} is too large`)
+	}
 	return length, null
 }
 
-func writeResponse(resp: RpcResponse) {
+// writeMessage is the only path to stdout; diagnostic builds finish on
+// a background goroutine, so every frame is written under one mutex.
+func (server: *Server) writeMessage(message: any) {
 	var body: []byte
 	var err: error
-	body, err = json.Marshal(resp)
+	body, err = json.Marshal(message)
 	if (err != null) {
 		return
 	}
+	server.writeMu.Lock()
 	print(`Content-Length: ${len(body)}` + "\r\n\r\n")
 	print(string(body))
+	server.writeMu.Unlock()
+}
+
+func (server: *Server) cleanup() {
+	server.mu.Lock()
+	var projects: []*ProjectState
+	var state: *ProjectState
+	for (state of server.projects) {
+		projects = append(projects, state)
+	}
+	server.mu.Unlock()
+	for (state of projects) {
+		os.RemoveAll(state.tempDir)
+	}
 }
 
 func (server: *Server) handleNotification(method: string, params: json.RawMessage) {
@@ -221,30 +409,111 @@ func (server: *Server) handleNotification(method: string, params: json.RawMessag
 	case "textDocument/didOpen": {
 		var p: DidOpenParams
 		if (json.Unmarshal(params, &p) == null) {
-			server.setDocument(p.TextDocument.URI, p.TextDocument.Text)
+			server.setDocument(p.TextDocument)
+			server.scheduleCheck(p.TextDocument.URI)
 		}
 	}
 	case "textDocument/didChange": {
 		var p: DidChangeParams
 		if (json.Unmarshal(params, &p) == null && len(p.ContentChanges) > 0) {
-			server.setDocument(p.TextDocument.URI, p.ContentChanges[len(p.ContentChanges)-1].Text)
+			var item: TextDocumentItem = p.TextDocument
+			item.Text = p.ContentChanges[len(p.ContentChanges)-1].Text
+			server.setDocument(item)
+			server.scheduleCheck(item.URI)
+		}
+	}
+	case "textDocument/didSave": {
+		var p: DidSaveParams
+		if (json.Unmarshal(params, &p) == null) {
+			if (p.Text != null) {
+				var item: TextDocumentItem = p.TextDocument
+				item.Text = *p.Text
+				server.setDocument(item)
+			}
+			server.scheduleCheck(p.TextDocument.URI)
 		}
 	}
 	case "textDocument/didClose": {
-		var p: SemanticTokensParams
+		var p: TextDocumentRef
 		if (json.Unmarshal(params, &p) == null) {
-			server.mu.Lock()
-			delete(server.docs, p.TextDocument.URI)
-			server.mu.Unlock()
+			server.closeDocument(p.TextDocument.URI)
 		}
 	}
 	}
 }
 
-func (server: *Server) setDocument(uri: string, text: string) {
+func (server: *Server) setDocument(item: TextDocumentItem) {
+	var doc: *Document = &Document{uri: item.URI, path: uriToPath(item.URI), text: item.Text}
+	if (item.Version != null) {
+		doc.version = *item.Version
+		doc.hasVersion = true
+	}
 	server.mu.Lock()
-	server.docs[uri] = &Document{text: text}
+	server.docs[item.URI] = doc
 	server.mu.Unlock()
+}
+
+func (server: *Server) lookupDocument(uri: string): *Document {
+	server.mu.Lock()
+	var doc: *Document = server.docs[uri]
+	server.mu.Unlock()
+	return doc
+}
+
+func (server: *Server) openDocuments(): []*Document {
+	server.mu.Lock()
+	var docs: []*Document
+	var doc: *Document
+	for (doc of server.docs) {
+		docs = append(docs, doc)
+	}
+	server.mu.Unlock()
+	return docs
+}
+
+/**
+ * closeDocument drops the document, clears its diagnostics at once,
+ * and re-checks the project through a remaining open document so a
+ * closed unsaved buffer stops contributing errors to its siblings.
+ * With nothing left open in the project, every published URI clears.
+ */
+func (server: *Server) closeDocument(uri: string) {
+	server.mu.Lock()
+	var doc: *Document = server.docs[uri]
+	delete(server.docs, uri)
+	server.mu.Unlock()
+	server.publish(uri, null, []LspDiagnostic{})
+	if (doc == null || doc.path == "") {
+		return
+	}
+	var root: string = findProjectRoot(doc.path)
+	if (root == "") {
+		return
+	}
+	var other: *Document
+	for (other of server.openDocuments()) {
+		if (other.path != "" && findProjectRoot(other.path) == root) {
+			server.scheduleCheck(other.uri)
+			return
+		}
+	}
+	server.mu.Lock()
+	var state: *ProjectState = server.projects[root]
+	var stale: []string
+	if (state != null) {
+		var publishedURI: string
+		for (publishedURI in state.published) {
+			stale = append(stale, publishedURI)
+		}
+		state.published = make(map[string]bool)
+	}
+	server.mu.Unlock()
+	var staleURI: string
+	for (staleURI of stale) {
+		if (staleURI != uri) {
+			server.publish(staleURI, null, []LspDiagnostic{})
+		}
+	}
 }
 
 func (server: *Server) handleRequest(method: string, params: json.RawMessage): (result: any, rpcErr: *RpcError) {
@@ -253,6 +522,8 @@ func (server: *Server) handleRequest(method: string, params: json.RawMessage): (
 		return map[string]any{
 			"capabilities": map[string]any{
 				"textDocumentSync": 1,
+				"hoverProvider": true,
+				"definitionProvider": true,
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{
 						"tokenTypes": tokenTypes,
@@ -264,36 +535,1935 @@ func (server: *Server) handleRequest(method: string, params: json.RawMessage): (
 			},
 			"serverInfo": map[string]any{
 				"name": "gecko-lsp",
-				"version": "1.0.0",
+				"version": "1.1.0",
 			},
 		}, null
 	}
-	case "shutdown", "exit": {
+	case "shutdown": {
+		server.mu.Lock()
+		server.shutdown = true
+		var cancel: context.CancelFunc
+		for (cancel of server.cancels) {
+			if (cancel != null) {
+				cancel()
+			}
+		}
+		server.mu.Unlock()
+		return null, null
+	}
+	case "exit": {
 		return null, null
 	}
 	case "textDocument/semanticTokens/full": {
-		var p: SemanticTokensParams
+		var p: TextDocumentRef
 		if (json.Unmarshal(params, &p) != null) {
 			return null, &RpcError{Code: -32602, Message: "invalid params"}
 		}
-		server.mu.Lock()
-		var doc: *Document = server.docs[p.TextDocument.URI]
 		var text: string = ""
+		var doc: *Document = server.lookupDocument(p.TextDocument.URI)
 		if (doc != null) {
 			text = doc.text
 		}
-		server.mu.Unlock()
 		return map[string]any{"data": encodeTokens(lex(text))}, null
+	}
+	case "textDocument/hover": {
+		var p: PositionParams
+		if (json.Unmarshal(params, &p) != null) {
+			return null, &RpcError{Code: -32602, Message: "invalid params"}
+		}
+		return server.hover(p), null
+	}
+	case "textDocument/definition": {
+		var p: PositionParams
+		if (json.Unmarshal(params, &p) != null) {
+			return null, &RpcError{Code: -32602, Message: "invalid params"}
+		}
+		return server.definition(p), null
 	}
 	default {
 		return null, &RpcError{Code: -32601, Message: `method not found: ${method}`}
 	}
 	}
 }
+/**
+ * Diagnostics.
+ *
+ * A check mirrors the project into a private temporary directory,
+ * overlays the unsaved text of every open document in that project,
+ * and runs the sibling `gecko build -json` in the mirror. Running the
+ * real build is the whole design: typed/common mode, imports, aliases
+ * and source roots behave exactly as they do in a terminal, and the
+ * user's tree is never written. The known limits follow from it:
+ * only packages reachable from the manifest's main entry are checked
+ * (an unimported library file reports nothing), a file with no
+ * gecko.json above it cannot be checked and says so, symlinked
+ * directories are not followed into the mirror, and a local dependency
+ * pointing outside the project root does not resolve inside it.
+ */
+
+// scheduleCheck debounces edits per project and cancels a build that
+// a newer edit has already superseded.
+func (server: *Server) scheduleCheck(uri: string) {
+	var doc: *Document = server.lookupDocument(uri)
+	if (doc == null) {
+		return
+	}
+	var key: string = checkKey(doc)
+	server.mu.Lock()
+	server.generations[key] = server.generations[key] + 1
+	var generation: int = server.generations[key]
+	var cancel: context.CancelFunc = server.cancels[key]
+	server.mu.Unlock()
+	if (cancel != null) {
+		cancel()
+	}
+	go func() {
+		time.Sleep(checkDebounce)
+		server.runCheck(key, uri, generation)
+	}()
+}
+
+func checkKey(doc: *Document): string {
+	if (doc.path != "") {
+		var root: string = findProjectRoot(doc.path)
+		if (root != "") {
+			return root
+		}
+	}
+	return "uri:" + doc.uri
+}
+
+func (server: *Server) isCurrent(key: string, generation: int): bool {
+	server.mu.Lock()
+	var current: bool = server.generations[key] == generation && !server.shutdown
+	server.mu.Unlock()
+	return current
+}
+
+func (server: *Server) runCheck(key: string, triggerURI: string, generation: int) {
+	if (!server.isCurrent(key, generation)) {
+		return
+	}
+	var trigger: *Document = server.lookupDocument(triggerURI)
+	if (trigger == null) {
+		return
+	}
+	var root: string = ""
+	if (trigger.path != "") {
+		root = findProjectRoot(trigger.path)
+	}
+	if (root == "") {
+		var message: string = "no gecko.json found above this file: diagnostics run `gecko build -json` in the project and need a manifest (create one with `gpm init`); hover, definition and semantic tokens still work"
+		if (trigger.path == "") {
+			message = "this document has no file path yet: diagnostics run `gecko build -json` in the project and need the file saved inside one; hover, definition and semantic tokens still work"
+		}
+		if (server.isCurrent(key, generation)) {
+			server.publish(triggerURI, versionOf(trigger), []LspDiagnostic{plainDiagnostic(2, message)})
+		}
+		return
+	}
+	// One build at a time: mirrors are per project, but parallel
+	// builds would fight over the shared build cache for no gain.
+	server.checkMu.Lock()
+	defer server.checkMu.Unlock()
+	if (!server.isCurrent(key, generation)) {
+		return
+	}
+	trigger = server.lookupDocument(triggerURI)
+	if (trigger == null) {
+		return
+	}
+	var state: *ProjectState
+	var stateErr: error
+	state, stateErr = server.stateForProject(root)
+	if (stateErr != null) {
+		server.publish(triggerURI, versionOf(trigger), []LspDiagnostic{plainDiagnostic(2, `gecko-lsp could not prepare a check: ${stateErr}`)})
+		return
+	}
+	var docs: []*Document = server.openDocuments()
+	var mirrorErr: error = mirrorProject(root, state.copyDir, docs)
+	if (mirrorErr != null) {
+		if (server.isCurrent(key, generation)) {
+			server.publish(triggerURI, versionOf(trigger), []LspDiagnostic{plainDiagnostic(2, `gecko-lsp could not mirror the project for checking: ${mirrorErr}`)})
+		}
+		return
+	}
+	var bin: string = server.geckoBinary()
+	if (bin == "") {
+		if (server.isCurrent(key, generation)) {
+			server.publish(triggerURI, versionOf(trigger), []LspDiagnostic{plainDiagnostic(2, "gecko binary not found next to gecko-lsp or on PATH: diagnostics need the sibling `gecko` from the same distribution")})
+		}
+		return
+	}
+	var ctx: context.Context
+	var cancel: context.CancelFunc
+	ctx, cancel = context.WithTimeout(context.Background(), checkTimeout)
+	server.mu.Lock()
+	server.cancels[key] = cancel
+	server.mu.Unlock()
+	defer cancel()
+	var cmd: *exec.Cmd = exec.CommandContext(ctx, bin, "build", "-json", "-o", state.output)
+	cmd.Dir = state.copyDir
+	var stdout: bytes.Buffer
+	var stderr: bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	var runErr: error = cmd.Run()
+	if (!server.isCurrent(key, generation)) {
+		return
+	}
+	var diagnostics: []CliDiagnostic
+	var plain: []string
+	var line: string
+	for (line of strings.Split(stderr.String(), "\n")) {
+		line = strings.TrimSpace(line)
+		if (line == "") {
+			continue
+		}
+		var diag: CliDiagnostic
+		if (strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &diag) == null && diag.SchemaVersion == 1 && diag.Message != "") {
+			diagnostics = append(diagnostics, diag)
+		} else {
+			plain = append(plain, line)
+		}
+	}
+	if (runErr != null && len(diagnostics) == 0 && len(plain) == 0) {
+		var detail: string = strings.TrimSpace(stdout.String())
+		if (detail == "") {
+			detail = runErr.Error()
+		}
+		plain = append(plain, `gecko build failed: ${firstLine(detail)}`)
+	}
+	server.publishCheck(key, generation, root, trigger, docs, diagnostics, plain)
+}
 
 /**
+ * publishCheck groups CLI diagnostics by file, converts positions to
+ * UTF-16 against the text the editor holds (or the file on disk for
+ * files that are not open), and clears URIs that no longer carry any.
+ */
+func (server: *Server) publishCheck(key: string, generation: int, root: string, trigger: *Document, docs: []*Document, diagnostics: []CliDiagnostic, plain: []string) {
+	var byURI: map[string][]LspDiagnostic = make(map[string][]LspDiagnostic)
+	var openByPath: map[string]*Document = make(map[string]*Document)
+	var doc: *Document
+	for (doc of docs) {
+		if (doc.path != "") {
+			openByPath[doc.path] = doc
+		}
+	}
+	var textCache: map[string]string = make(map[string]string)
+	var diag: CliDiagnostic
+	for (diag of diagnostics) {
+		var path: string = diagnosticPath(root, diag.File)
+		var uri: string = trigger.uri
+		var text: string = trigger.text
+		if (path != "") {
+			uri = pathToURI(path)
+			var open: *Document = openByPath[path]
+			if (open != null) {
+				uri = open.uri
+				text = open.text
+			} else if (textCache[path] != "") {
+				text = textCache[path]
+			} else {
+				var data: []byte
+				var readErr: error
+				data, readErr = os.ReadFile(path)
+				if (readErr == null) {
+					text = string(data)
+				} else {
+					text = ""
+				}
+				textCache[path] = text
+			}
+		}
+		byURI[uri] = append(byURI[uri], convertDiagnostic(diag, text))
+	}
+	var message: string
+	for (message of plain) {
+		byURI[trigger.uri] = append(byURI[trigger.uri], plainDiagnostic(1, message))
+	}
+	if (!server.isCurrent(key, generation)) {
+		return
+	}
+	server.mu.Lock()
+	var state: *ProjectState = server.projects[root]
+	var previous: map[string]bool = make(map[string]bool)
+	if (state != null) {
+		var publishedURI: string
+		for (publishedURI in state.published) {
+			previous[publishedURI] = true
+		}
+		state.published = make(map[string]bool)
+		var uri: string
+		for (uri in byURI) {
+			if (len(byURI[uri]) > 0) {
+				state.published[uri] = true
+			}
+		}
+	}
+	server.mu.Unlock()
+	var uris: []string
+	var uri: string
+	for (uri in byURI) {
+		uris = append(uris, uri)
+	}
+	sort.Strings(uris)
+	for (uri of uris) {
+		var version: *int = null
+		var open: *Document = server.lookupDocument(uri)
+		if (open != null) {
+			version = versionOf(open)
+		}
+		server.publish(uri, version, byURI[uri])
+	}
+	if (len(byURI[trigger.uri]) == 0) {
+		server.publish(trigger.uri, versionOf(trigger), []LspDiagnostic{})
+	}
+	for (uri in previous) {
+		if (len(byURI[uri]) == 0 && uri != trigger.uri) {
+			server.publish(uri, null, []LspDiagnostic{})
+		}
+	}
+}
+
+func versionOf(doc: *Document): *int {
+	if (doc == null || !doc.hasVersion) {
+		return null
+	}
+	var version: int = doc.version
+	return &version
+}
+
+func plainDiagnostic(severity: int, message: string): LspDiagnostic {
+	return LspDiagnostic{
+		Range: LspRange{Start: LspPosition{Line: 0, Character: 0}, End: LspPosition{Line: 0, Character: 1}},
+		Severity: severity,
+		Source: "gecko",
+		Message: message,
+	}
+}
+
+func firstLine(text: string): string {
+	var index: int = strings.Index(text, "\n")
+	if (index >= 0) {
+		return strings.TrimSpace(text[:index])
+	}
+	return strings.TrimSpace(text)
+}
+
+// diagnosticPath maps a CLI file field back to the real project. The
+// field is relative to the build directory (the mirror) when it can
+// be, so a path that stays inside the project maps by joining the
+// real root; anything else is only trusted when it names a real file.
+func diagnosticPath(root: string, file: string): string {
+	if (file == "") {
+		return ""
+	}
+	var candidate: string = file
+	if (!filepath.IsAbs(candidate)) {
+		candidate = filepath.Join(root, filepath.FromSlash(file))
+	}
+	candidate = filepath.Clean(candidate)
+	var rel: string
+	var err: error
+	rel, err = filepath.Rel(root, candidate)
+	if (err == null && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		return candidate
+	}
+	var info: os.FileInfo
+	info, err = os.Stat(candidate)
+	if (err == null && !info.IsDir()) {
+		return candidate
+	}
+	return ""
+}
+
+func convertDiagnostic(diag: CliDiagnostic, text: string): LspDiagnostic {
+	var message: string = diag.Message
+	if (diag.Expected != "") {
+		message += "\nexpected: " + diag.Expected
+	}
+	if (diag.Received != "") {
+		message += "\nreceived: " + diag.Received
+	}
+	if (diag.Help != "") {
+		message += "\nhelp: " + diag.Help
+	}
+	var severity: int = 1
+	switch (diag.Severity) {
+	case "warning": {
+		severity = 2
+	}
+	case "information", "info": {
+		severity = 3
+	}
+	case "hint": {
+		severity = 4
+	}
+	}
+	var line: int = diag.Line - 1
+	if (line < 0) {
+		line = 0
+	}
+	var lineText: string = documentLine(text, line)
+	var start: int = byteColumnToUTF16(lineText, diag.Column)
+	var end: int = start + 1
+	if (diag.EndColumn > diag.Column) {
+		end = byteColumnToUTF16(lineText, diag.EndColumn)
+	}
+	if (end <= start) {
+		end = start + 1
+	}
+	return LspDiagnostic{
+		Range: LspRange{
+			Start: LspPosition{Line: line, Character: start},
+			End: LspPosition{Line: line, Character: end},
+		},
+		Severity: severity,
+		Code: diag.Code,
+		Source: "gecko",
+		Message: message,
+	}
+}
+
+func documentLine(text: string, line: int): string {
+	if (line < 0) {
+		return ""
+	}
+	var lines: []string = strings.Split(text, "\n")
+	if (line >= len(lines)) {
+		return ""
+	}
+	return strings.TrimSuffix(lines[line], "\r")
+}
+
+/**
+ * byteColumnToUTF16 converts a 1-based byte column in a line to a
+ * 0-based UTF-16 character offset, walking the line's runes. An
+ * emoji before the error therefore shifts the LSP position by its
+ * two UTF-16 units, not by its four bytes or one rune.
+ */
+func byteColumnToUTF16(lineText: string, column: int): int {
+	if (column <= 1) {
+		return 0
+	}
+	var target: int = column - 1
+	var byteOffset: int = 0
+	var units: int = 0
+	var r: rune
+	for (r of lineText) {
+		if (byteOffset >= target) {
+			break
+		}
+		byteOffset += len(string(r))
+		units += utf16Units(r)
+	}
+	if (byteOffset < target) {
+		units += target - byteOffset
+	}
+	return units
+}
+
+func utf16Units(r: rune): int {
+	if (r > 0xffff) {
+		return 2
+	}
+	return 1
+}
+
+func (server: *Server) publish(uri: string, version: *int, diagnostics: []LspDiagnostic) {
+	server.mu.Lock()
+	var stopped: bool = server.shutdown
+	server.mu.Unlock()
+	if (stopped) {
+		return
+	}
+	if (diagnostics == null) {
+		diagnostics = []LspDiagnostic{}
+	}
+	server.writeMessage(RpcNotification{
+		JSONRPC: "2.0",
+		Method: "textDocument/publishDiagnostics",
+		Params: PublishParams{URI: uri, Version: version, Diagnostics: diagnostics},
+	})
+}
+
+// geckoBinary finds the CLI this server checks with: the sibling of
+// the running executable first (the distribution layout), then PATH.
+func (server: *Server) geckoBinary(): string {
+	server.mu.Lock()
+	var cached: string = server.geckoBin
+	server.mu.Unlock()
+	if (cached != "" && isExecutableFile(cached)) {
+		return cached
+	}
+	var name: string = "gecko"
+	if (runtime.GOOS == "windows") {
+		name = "gecko.exe"
+	}
+	var found: string = ""
+	var exe: string
+	var err: error
+	exe, err = os.Executable()
+	if (err == null) {
+		var sibling: string = filepath.Join(filepath.Dir(exe), name)
+		if (isExecutableFile(sibling)) {
+			found = sibling
+		}
+	}
+	if (found == "") {
+		var looked: string
+		looked, err = exec.LookPath(name)
+		if (err == null) {
+			found = looked
+		}
+	}
+	if (found != "") {
+		server.mu.Lock()
+		server.geckoBin = found
+		server.mu.Unlock()
+	}
+	return found
+}
+
+func isExecutableFile(path: string): bool {
+	var info: os.FileInfo
+	var err: error
+	info, err = os.Stat(path)
+	if (err != null || info.IsDir()) {
+		return false
+	}
+	if (runtime.GOOS == "windows") {
+		return true
+	}
+	return info.Mode()&0o111 != 0
+}
+
+func (server: *Server) stateForProject(root: string): (state: *ProjectState, err: error) {
+	server.mu.Lock()
+	var existing: *ProjectState = server.projects[root]
+	server.mu.Unlock()
+	if (existing != null) {
+		return existing, null
+	}
+	var tempDir: string
+	tempDir, err = os.MkdirTemp("", "gecko-lsp-")
+	if (err != null) {
+		return null, err
+	}
+	var output: string = filepath.Join(tempDir, "check-output")
+	if (runtime.GOOS == "windows") {
+		output += ".exe"
+	}
+	state = &ProjectState{
+		root: root,
+		tempDir: tempDir,
+		copyDir: filepath.Join(tempDir, "project"),
+		output: output,
+		published: make(map[string]bool),
+	}
+	server.mu.Lock()
+	server.projects[root] = state
+	server.mu.Unlock()
+	return state, null
+}
+
+// findProjectRoot walks up from a file to the nearest gecko.json,
+// the same manifest search the CLI does from its working directory.
+func findProjectRoot(path: string): string {
+	var dir: string = filepath.Dir(filepath.Clean(path))
+	for (true) {
+		var info: os.FileInfo
+		var err: error
+		info, err = os.Stat(filepath.Join(dir, "gecko.json"))
+		if (err == null && !info.IsDir()) {
+			return dir
+		}
+		var parent: string = filepath.Dir(dir)
+		if (parent == dir) {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+/**
+ * mirrorProject rebuilds the temporary copy from the real tree and
+ * overlays every open document in the project. The copy is wiped
+ * first so deleted files stop contributing; build output lives
+ * outside the copy and survives for link reuse. Only regular files
+ * are copied (a symlinked file is copied by content, a symlinked
+ * directory is not followed), and the overlay writes only inside
+ * the copy, so no path here can write through to the user's tree.
+ */
+func mirrorProject(root: string, copyDir: string, docs: []*Document): error {
+	var err: error = os.RemoveAll(copyDir)
+	if (err != null) {
+		return err
+	}
+	err = os.MkdirAll(copyDir, 0o755)
+	if (err != null) {
+		return err
+	}
+	var walkRoot: string = root
+	var resolved: string
+	var resolveErr: error
+	resolved, resolveErr = filepath.EvalSymlinks(root)
+	if (resolveErr == null) {
+		walkRoot = resolved
+	}
+	var copied: int64 = 0
+	var walkErr: error = filepath.WalkDir(walkRoot, func(path: string, entry: fs.DirEntry, err: error): error {
+		if (err != null) {
+			if (entry != null && entry.IsDir()) {
+				return filepath.SkipDir
+			}
+			return null
+		}
+		if (path == walkRoot) {
+			return null
+		}
+		var rel: string
+		var relErr: error
+		rel, relErr = filepath.Rel(walkRoot, path)
+		if (relErr != null) {
+			return null
+		}
+		if (entry.IsDir()) {
+			if (skipMirrorDir(rel, entry.Name())) {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(copyDir, rel), 0o755)
+		}
+		var info: os.FileInfo
+		var infoErr: error
+		info, infoErr = os.Stat(path)
+		if (infoErr != null || info.IsDir()) {
+			return null
+		}
+		var essential: bool = strings.HasSuffix(entry.Name(), ".gk") || entry.Name() == "gecko.json" || entry.Name() == "gecko-lock.json"
+		if (!essential && (info.Size() > maxAssetBytes || copied+info.Size() > maxCopyBytes)) {
+			return null
+		}
+		var data: []byte
+		var readErr: error
+		data, readErr = os.ReadFile(path)
+		if (readErr != null) {
+			return null
+		}
+		var target: string = filepath.Join(copyDir, rel)
+		var mkdirErr: error = os.MkdirAll(filepath.Dir(target), 0o755)
+		if (mkdirErr != null) {
+			return mkdirErr
+		}
+		var writeErr: error = os.WriteFile(target, data, 0o644)
+		if (writeErr != null) {
+			return writeErr
+		}
+		os.Chtimes(target, info.ModTime(), info.ModTime())
+		copied += info.Size()
+		return null
+	})
+	if (walkErr != null) {
+		return walkErr
+	}
+	var doc: *Document
+	for (doc of docs) {
+		if (doc.path == "") {
+			continue
+		}
+		var rel: string
+		var err: error
+		rel, err = filepath.Rel(root, doc.path)
+		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			continue
+		}
+		var target: string = filepath.Join(copyDir, rel)
+		var mkdirErr: error = os.MkdirAll(filepath.Dir(target), 0o755)
+		if (mkdirErr != null) {
+			return mkdirErr
+		}
+		var writeErr: error = os.WriteFile(target, []byte(doc.text), 0o644)
+		if (writeErr != null) {
+			return writeErr
+		}
+	}
+	return null
+}
+
+func skipMirrorDir(rel: string, name: string): bool {
+	switch (name) {
+	case ".git", ".gecko", "node_modules": {
+		return true
+	}
+	}
+	if (!strings.Contains(rel, string(filepath.Separator))) {
+		switch (name) {
+		case ".bootstrap", "bin", "dist", "pkg": {
+			return true
+		}
+		}
+	}
+	return false
+}
+
+func uriToPath(uri: string): string {
+	var parsed: *url.URL
+	var err: error
+	parsed, err = url.Parse(uri)
+	if (err != null || parsed.Scheme != "file") {
+		return ""
+	}
+	if (parsed.Host != "" && parsed.Host != "localhost") {
+		return ""
+	}
+	var path: string = parsed.Path
+	if (runtime.GOOS == "windows" && len(path) >= 3 && path[0] == '/' && path[2] == ':') {
+		path = path[1:]
+	}
+	return filepath.Clean(filepath.FromSlash(path))
+}
+
+func pathToURI(path: string): string {
+	var slashPath: string = filepath.ToSlash(path)
+	if (runtime.GOOS == "windows" && len(slashPath) >= 2 && slashPath[1] == ':') {
+		slashPath = "/" + slashPath
+	}
+	var parsed: url.URL = url.URL{Scheme: "file", Path: slashPath}
+	return parsed.String()
+}
+/**
+ * Hover and go-to-definition.
+ *
+ * Both read one symbol table extracted from the open document plus
+ * its same-package sibling files. Extraction is a token scan, not a
+ * second parser: it records declarations as written (top-level func,
+ * class, interface, enum, var, const, type and imports; class and
+ * interface members and enum variants; parameters, locals, catch and
+ * loop binders) with the signature text from the source. Resolution
+ * prefers the declaration under the cursor, then the nearest visible
+ * local or parameter, then top-level names in this file and its
+ * siblings; a selector resolves to members and variants. It does not
+ * resolve imports into other packages or infer types, and says
+ * nothing rather than guessing.
+ */
+
+interface Word {
+	text: string
+	kind: string
+	line: int
+	col: int
+	endCol: int
+	offset: int
+	endOffset: int
+}
+
+interface Symbol {
+	name: string
+	kind: string
+	detail: string
+	uri: string
+	path: string
+	line: int
+	col: int
+	endCol: int
+	offset: int
+	top: bool
+	local: bool
+	member: bool
+}
+
+interface BodyContext {
+	kind: string
+	name: string
+	depth: int
+	endIndex: int
+}
+
+func (server: *Server) hover(params: PositionParams): any {
+	var doc: *Document = server.lookupDocument(params.TextDocument.URI)
+	if (doc == null) {
+		return null
+	}
+	var word: Word
+	var found: bool
+	word, found = wordAtPosition(doc.text, params.Position)
+	if (!found) {
+		return null
+	}
+	var symbols: []Symbol = server.resolveSymbols(doc, word)
+	var value: string = ""
+	if (len(symbols) > 0) {
+		var parts: []string
+		var symbol: Symbol
+		for (symbol of symbols) {
+			parts = append(parts, "```gecko\n"+symbol.detail+"\n```\n"+symbol.kind)
+		}
+		value = strings.Join(parts, "\n\n")
+	} else if (builtinDocs[word.text] != "") {
+		value = builtinDocs[word.text]
+	} else {
+		return null
+	}
+	return map[string]any{
+		"contents": map[string]any{"kind": "markdown", "value": value},
+		"range": wordRange(word),
+	}
+}
+
+func (server: *Server) definition(params: PositionParams): any {
+	var doc: *Document = server.lookupDocument(params.TextDocument.URI)
+	if (doc == null) {
+		return null
+	}
+	var word: Word
+	var found: bool
+	word, found = wordAtPosition(doc.text, params.Position)
+	if (!found) {
+		return null
+	}
+	var symbols: []Symbol = server.resolveSymbols(doc, word)
+	if (len(symbols) == 0) {
+		return null
+	}
+	var symbol: Symbol = symbols[0]
+	return map[string]any{
+		"uri": symbol.uri,
+		"range": map[string]any{
+			"start": map[string]any{"line": symbol.line, "character": symbol.col},
+			"end": map[string]any{"line": symbol.line, "character": symbol.endCol},
+		},
+	}
+}
+
+func wordRange(word: Word): any {
+	return map[string]any{
+		"start": map[string]any{"line": word.line, "character": word.col},
+		"end": map[string]any{"line": word.line, "character": word.endCol},
+	}
+}
+
+/**
+ * wordAtPosition finds the identifier under an LSP position. The
+ * character is a UTF-16 offset, converted through the line's runes
+ * so accents and emoji before the word do not shift it.
+ */
+func wordAtPosition(text: string, position: LspPosition): (word: Word, found: bool) {
+	var lineText: string = documentLine(text, position.Line)
+	if (lineText == "" && position.Line > 0) {
+		var lines: []string = strings.Split(text, "\n")
+		if (position.Line >= len(lines)) {
+			return Word{}, false
+		}
+	}
+	var byteOffset: int = utf16ToByteOffset(lineText, position.Character)
+	var start: int = byteOffset
+	for (start > 0) {
+		var r: rune
+		var size: int
+		r, size = utf8.DecodeLastRuneInString(lineText[:start])
+		if (!isIdentRune(r)) {
+			break
+		}
+		start -= size
+	}
+	var end: int = byteOffset
+	for (end < len(lineText)) {
+		var r: rune
+		var size: int
+		r, size = utf8.DecodeRuneInString(lineText[end:])
+		if (!isIdentRune(r)) {
+			break
+		}
+		end += size
+	}
+	if (start == end) {
+		return Word{}, false
+	}
+	var lineStart: int = lineStartOffset(text, position.Line)
+	return Word{
+		text: lineText[start:end],
+		kind: "ident",
+		line: position.Line,
+		col: byteColumnToUTF16(lineText, start+1),
+		endCol: byteColumnToUTF16(lineText, end+1),
+		offset: lineStart + start,
+		endOffset: lineStart + end,
+	}, true
+}
+
+func utf16ToByteOffset(lineText: string, character: int): int {
+	if (character <= 0) {
+		return 0
+	}
+	var units: int = 0
+	var byteOffset: int = 0
+	var r: rune
+	for (r of lineText) {
+		if (units >= character) {
+			break
+		}
+		units += utf16Units(r)
+		byteOffset += len(string(r))
+	}
+	return byteOffset
+}
+
+func lineStartOffset(text: string, line: int): int {
+	var offset: int = 0
+	var current: int = 0
+	for (current < line) {
+		var index: int = strings.Index(text[offset:], "\n")
+		if (index < 0) {
+			return len(text)
+		}
+		offset += index + 1
+		current++
+	}
+	return offset
+}
+
+func isIdentStartRune(r: rune): bool {
+	return r == '_' || unicode.IsLetter(r)
+}
+
+func isIdentRune(r: rune): bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// selectorBase returns the identifier before a `.` when the word is
+// the right side of a selector, and whether it is one at all.
+func selectorBase(text: string, word: Word): (base: string, isSelector: bool) {
+	var lineText: string = documentLine(text, word.line)
+	var byteOffset: int = utf16ToByteOffset(lineText, word.col)
+	var i: int = byteOffset
+	for (i > 0 && (lineText[i-1] == ' ' || lineText[i-1] == '\t')) {
+		i--
+	}
+	if (i == 0 || lineText[i-1] != '.') {
+		return "", false
+	}
+	i--
+	for (i > 0 && (lineText[i-1] == ' ' || lineText[i-1] == '\t')) {
+		i--
+	}
+	var end: int = i
+	for (i > 0) {
+		var r: rune
+		var size: int
+		r, size = utf8.DecodeLastRuneInString(lineText[:i])
+		if (!isIdentRune(r)) {
+			break
+		}
+		i -= size
+	}
+	return lineText[i:end], true
+}
+
+func (server: *Server) resolveSymbols(doc: *Document, word: Word): []Symbol {
+	var own: []Symbol = extractSymbols(doc.uri, doc.path, doc.text)
+	var base: string
+	var isSelector: bool
+	base, isSelector = selectorBase(doc.text, word)
+	if (isSelector) {
+		var members: []Symbol = memberSymbols(own, base, word.text)
+		if (len(members) == 0) {
+			members = memberSymbols(server.siblingSymbols(doc), base, word.text)
+		}
+		return dedupeSymbols(members)
+	}
+	var symbol: Symbol
+	for (symbol of own) {
+		if (symbol.offset == word.offset && symbol.name == word.text) {
+			return []Symbol{symbol}
+		}
+	}
+	var best: *Symbol = null
+	for (symbol of own) {
+		if (symbol.local && symbol.name == word.text && symbol.offset < word.offset && localVisible(own, symbol, word.offset)) {
+			if (best == null || symbol.offset > best.offset) {
+				var candidate: Symbol = symbol
+				best = &candidate
+			}
+		}
+	}
+	if (best != null) {
+		return []Symbol{*best}
+	}
+	for (symbol of own) {
+		if (symbol.top && symbol.name == word.text) {
+			return []Symbol{symbol}
+		}
+	}
+	for (symbol of server.siblingSymbols(doc)) {
+		if (symbol.top && symbol.name == word.text) {
+			return []Symbol{symbol}
+		}
+	}
+	return []Symbol{}
+}
+
+/**
+ * localVisible approximates scope without a parser: a local or
+ * parameter is visible after its declaration until the next
+ * top-level declaration starts, which is exactly the boundary of
+ * the function or initializer that declared it.
+ */
+func localVisible(symbols: []Symbol, local: Symbol, usageOffset: int): bool {
+	var symbol: Symbol
+	for (symbol of symbols) {
+		if (symbol.top && symbol.offset > local.offset && symbol.offset <= usageOffset) {
+			return false
+		}
+	}
+	return true
+}
+
+func memberSymbols(symbols: []Symbol, base: string, name: string): []Symbol {
+	var matches: []Symbol
+	var symbol: Symbol
+	for (symbol of symbols) {
+		if (!symbol.member || symbol.name != name) {
+			continue
+		}
+		if (symbol.kind == "enum variant") {
+			if (strings.HasPrefix(symbol.detail, base+".")) {
+				matches = append(matches, symbol)
+			}
+			continue
+		}
+		matches = append(matches, symbol)
+	}
+	return matches
+}
+
+func dedupeSymbols(symbols: []Symbol): []Symbol {
+	var seen: map[string]bool = make(map[string]bool)
+	var result: []Symbol
+	var symbol: Symbol
+	for (symbol of symbols) {
+		var key: string = symbol.kind + "\x00" + symbol.detail
+		if (!seen[key]) {
+			seen[key] = true
+			result = append(result, symbol)
+		}
+	}
+	return result
+}
+
+/**
+ * siblingSymbols extracts declarations from the other .gk files in
+ * the document's directory that declare the same package. Open
+ * documents win over disk; test files only count for a test file.
+ */
+func (server: *Server) siblingSymbols(doc: *Document): []Symbol {
+	if (doc.path == "") {
+		return []Symbol{}
+	}
+	var dir: string = filepath.Dir(doc.path)
+	var entries: []fs.DirEntry
+	var err: error
+	entries, err = os.ReadDir(dir)
+	if (err != null) {
+		return []Symbol{}
+	}
+	var ownPackage: string = packageName(doc.text)
+	var docIsTest: bool = isTestSource(filepath.Base(doc.path))
+	var openByPath: map[string]*Document = make(map[string]*Document)
+	var open: *Document
+	for (open of server.openDocuments()) {
+		if (open.path != "") {
+			openByPath[open.path] = open
+		}
+	}
+	var symbols: []Symbol
+	var read: int = 0
+	var entry: fs.DirEntry
+	for (entry of entries) {
+		if (read >= 64) {
+			break
+		}
+		var name: string = entry.Name()
+		if (entry.IsDir() || !strings.HasSuffix(name, ".gk")) {
+			continue
+		}
+		if (isTestSource(name) && !docIsTest) {
+			continue
+		}
+		var path: string = filepath.Join(dir, name)
+		if (path == doc.path) {
+			continue
+		}
+		var text: string = ""
+		var uri: string = pathToURI(path)
+		var openDoc: *Document = openByPath[path]
+		if (openDoc != null) {
+			text = openDoc.text
+			uri = openDoc.uri
+		} else {
+			var info: os.FileInfo
+			var infoErr: error
+			info, infoErr = os.Stat(path)
+			if (infoErr != null || info.Size() > 1024*1024) {
+				continue
+			}
+			var data: []byte
+			var readErr: error
+			data, readErr = os.ReadFile(path)
+			if (readErr != null) {
+				continue
+			}
+			text = string(data)
+		}
+		read++
+		if (ownPackage != "" && packageName(text) != ownPackage) {
+			continue
+		}
+		symbols = append(symbols, extractSymbols(uri, path, text)...)
+	}
+	return symbols
+}
+
+func isTestSource(name: string): bool {
+	return strings.HasSuffix(name, ".test.gk") || strings.HasSuffix(name, "_test.gk")
+}
+
+func packageName(text: string): string {
+	var words: []Word = tokenize(text)
+	var i: int
+	for (i = 0; i+1 < len(words) && i < 8; i++) {
+		if (words[i].text == "package" && words[i+1].kind == "ident") {
+			return words[i+1].text
+		}
+	}
+	return ""
+}
+/**
+ * tokenize scans source into identifiers, numbers, strings and
+ * single-character punctuation with UTF-16 columns, skipping
+ * comments and whitespace. Strings (including templates) are one
+ * token, so braces inside them never disturb declaration depth;
+ * hover inside a template interpolation still resolves by name,
+ * only declarations cannot hide inside a string.
+ */
+/**
+ * scanTemplate returns the offset just past the template starting
+ * at the backtick at start, following ${...} interpolations and
+ * templates nested inside them so their braces and backticks do
+ * not end the outer template early.
+ */
+func scanTemplate(src: string, start: int): int {
+	var i: int = start + 1
+	var depth: int = 0
+	for (i < len(src)) {
+		var c: byte = src[i]
+		if (c == '\\') {
+			i += 2
+			continue
+		}
+		if (depth == 0 && c == '`') {
+			return i + 1
+		}
+		if (c == '$' && i+1 < len(src) && src[i+1] == '{') {
+			depth++
+			i += 2
+			continue
+		}
+		if (depth > 0) {
+			if (c == '{') {
+				depth++
+			} else if (c == '}') {
+				depth--
+			} else if (c == '`') {
+				i = scanTemplate(src, i)
+				continue
+			} else if (c == '"' || c == '\'') {
+				i++
+				for (i < len(src) && src[i] != c && src[i] != '\n') {
+					if (src[i] == '\\') {
+						i++
+					}
+					i++
+				}
+			}
+		}
+		i++
+	}
+	return i
+}
+
+func tokenize(src: string): []Word {
+	var words: []Word
+	var i: int = 0
+	var line: int = 0
+	var col: int = 0
+	for (i < len(src)) {
+		var r: rune
+		var size: int
+		r, size = utf8.DecodeRuneInString(src[i:])
+		if (r == '\n') {
+			i += size
+			line++
+			col = 0
+			continue
+		}
+		if (r == ' ' || r == '\t' || r == '\r') {
+			i += size
+			col++
+			continue
+		}
+		if (r == '/' && i+1 < len(src) && src[i+1] == '/') {
+			for (i < len(src) && src[i] != '\n') {
+				var commentRune: rune
+				var commentSize: int
+				commentRune, commentSize = utf8.DecodeRuneInString(src[i:])
+				i += commentSize
+				col += utf16Units(commentRune)
+			}
+			continue
+		}
+		if (r == '/' && i+1 < len(src) && src[i+1] == '*') {
+			i += 2
+			col += 2
+			for (i < len(src)) {
+				if (i+1 < len(src) && src[i] == '*' && src[i+1] == '/') {
+					i += 2
+					col += 2
+					break
+				}
+				var commentRune: rune
+				var commentSize: int
+				commentRune, commentSize = utf8.DecodeRuneInString(src[i:])
+				i += commentSize
+				if (commentRune == '\n') {
+					line++
+					col = 0
+				} else {
+					col += utf16Units(commentRune)
+				}
+			}
+			continue
+		}
+		var startLine: int = line
+		var startCol: int = col
+		var startOffset: int = i
+		if (r == '`') {
+			var end: int = scanTemplate(src, i)
+			for (i < end) {
+				var templateRune: rune
+				var templateSize: int
+				templateRune, templateSize = utf8.DecodeRuneInString(src[i:])
+				i += templateSize
+				if (templateRune == '\n') {
+					line++
+					col = 0
+				} else {
+					col += utf16Units(templateRune)
+				}
+			}
+			words = append(words, Word{text: src[startOffset:i], kind: "string", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
+			continue
+		}
+		if (r == '"' || r == '\'') {
+			var quoteRune: rune = r
+			i += size
+			col++
+			for (i < len(src)) {
+				var stringRune: rune
+				var stringSize: int
+				stringRune, stringSize = utf8.DecodeRuneInString(src[i:])
+				if (stringRune == '\\' && i+stringSize < len(src)) {
+					i += stringSize
+					col++
+					var escaped: rune
+					var escapedSize: int
+					escaped, escapedSize = utf8.DecodeRuneInString(src[i:])
+					i += escapedSize
+					if (escaped == '\n') {
+						line++
+						col = 0
+					} else {
+						col += utf16Units(escaped)
+					}
+					continue
+				}
+				if (stringRune == quoteRune) {
+					i += stringSize
+					col++
+					break
+				}
+				if (stringRune == '\n' && quoteRune != '`') {
+					break
+				}
+				i += stringSize
+				if (stringRune == '\n') {
+					line++
+					col = 0
+				} else {
+					col += utf16Units(stringRune)
+				}
+			}
+			words = append(words, Word{text: src[startOffset:i], kind: "string", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
+			continue
+		}
+		if (isIdentStartRune(r)) {
+			for (i < len(src)) {
+				var identRune: rune
+				var identSize: int
+				identRune, identSize = utf8.DecodeRuneInString(src[i:])
+				if (!isIdentRune(identRune)) {
+					break
+				}
+				i += identSize
+				col += utf16Units(identRune)
+			}
+			words = append(words, Word{text: src[startOffset:i], kind: "ident", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
+			continue
+		}
+		if (r >= '0' && r <= '9') {
+			for (i < len(src)) {
+				var numberRune: rune
+				var numberSize: int
+				numberRune, numberSize = utf8.DecodeRuneInString(src[i:])
+				if (isIdentRune(numberRune) || numberRune == '.' && i+numberSize < len(src) && src[i+numberSize] >= '0' && src[i+numberSize] <= '9') {
+					i += numberSize
+					col++
+				} else {
+					break
+				}
+			}
+			words = append(words, Word{text: src[startOffset:i], kind: "number", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
+			continue
+		}
+		i += size
+		col += utf16Units(r)
+		words = append(words, Word{text: src[startOffset:i], kind: "punct", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
+	}
+	return words
+}
+
+func wordIs(words: []Word, index: int, text: string): bool {
+	return index >= 0 && index < len(words) && words[index].text == text
+}
+
+func wordKindIs(words: []Word, index: int, kind: string): bool {
+	return index >= 0 && index < len(words) && words[index].kind == kind
+}
+
+// matchingIndex finds the closer matching the opener at index.
+func matchingIndex(words: []Word, index: int, open: string, close: string): int {
+	var depth: int = 0
+	var i: int
+	for (i = index; i < len(words); i++) {
+		if (words[i].text == open) {
+			depth++
+		} else if (words[i].text == close) {
+			depth--
+			if (depth == 0) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// braceDepths reports the {} nesting each token sits at; a token
+// directly inside a class body is at depth 1, top level is 0.
+func braceDepths(words: []Word): []int {
+	var depths: []int = make([]int, len(words))
+	var depth: int = 0
+	var i: int
+	for (i = 0; i < len(words); i++) {
+		if (words[i].text == "}") {
+			depth--
+			if (depth < 0) {
+				depth = 0
+			}
+		}
+		depths[i] = depth
+		if (words[i].text == "{") {
+			depth++
+		}
+	}
+	return depths
+}
+
+// detailText collapses a source slice into one hover line.
+func detailText(src: string, start: int, end: int): string {
+	if (start < 0) {
+		start = 0
+	}
+	if (end > len(src) || end < start) {
+		end = len(src)
+	}
+	var detail: string = strings.Join(strings.Fields(src[start:end]), " ")
+	var runes: []rune = []rune(detail)
+	if (len(runes) > 180) {
+		detail = string(runes[:180]) + "…"
+	}
+	return detail
+}
+
+func lineEndOffset(src: string, offset: int): int {
+	var index: int = strings.Index(src[offset:], "\n")
+	if (index < 0) {
+		return len(src)
+	}
+	return offset + index
+}
+
+/**
+ * signatureEnd finds where a declaration header ends: the opening
+ * brace of its body, skipping the braces of an `interface{}` result
+ * and any nested parentheses, or the end of the header line.
+ */
+func signatureEnd(words: []Word, from: int): int {
+	var parens: int = 0
+	var brackets: int = 0
+	var i: int
+	for (i = from; i < len(words); i++) {
+		var text: string = words[i].text
+		if (text == "(") {
+			parens++
+		} else if (text == ")") {
+			parens--
+		} else if (text == "[") {
+			brackets++
+		} else if (text == "]") {
+			brackets--
+		} else if (text == "{" && parens == 0 && brackets == 0) {
+			if (wordIs(words, i-1, "interface")) {
+				var close: int = matchingIndex(words, i, "{", "}")
+				if (close >= 0) {
+					i = close
+					continue
+				}
+			}
+			return words[i].offset
+		} else if (parens == 0 && brackets == 0 && (text == ";" || text == "=" || text == ",")) {
+			return words[i].offset
+		}
+	}
+	if (len(words) > 0) {
+		return words[len(words)-1].endOffset
+	}
+	return 0
+}
+
+func makeSymbol(uri: string, path: string, nameWord: Word, kind: string, detail: string, top: bool, local: bool, member: bool): Symbol {
+	return Symbol{
+		name: nameWord.text,
+		kind: kind,
+		detail: detail,
+		uri: uri,
+		path: path,
+		line: nameWord.line,
+		col: nameWord.col,
+		endCol: nameWord.endCol,
+		offset: nameWord.offset,
+		top: top,
+		local: local,
+		member: member,
+	}
+}
+
+var memberModifiers: map[string]bool = map[string]bool{
+	"public": true, "private": true, "protected": true, "readonly": true, "override": true,
+}
+
+/**
+ * parameterSymbols records each parameter in the parenthesized group
+ * at openIndex. A segment's first identifier is the parameter name
+ * (after any parameter-property modifiers, which also declare a
+ * class field); the detail is the segment as written, so an
+ * unannotated common-mode parameter shows no invented type.
+ */
+func parameterSymbols(uri: string, path: string, src: string, words: []Word, openIndex: int, constructor: bool): []Symbol {
+	var closeIndex: int = matchingIndex(words, openIndex, "(", ")")
+	if (closeIndex < 0) {
+		return []Symbol{}
+	}
+	var symbols: []Symbol
+	var segmentStart: int = openIndex + 1
+	var depth: int = 0
+	var i: int
+	for (i = openIndex + 1; i <= closeIndex; i++) {
+		if (i < closeIndex) {
+			var text: string = words[i].text
+			if (text == "(" || text == "[" || text == "{") {
+				depth++
+			} else if (text == ")" || text == "]" || text == "}") {
+				depth--
+			}
+		}
+		if (i == closeIndex || words[i].text == "," && depth == 0) {
+			symbols = append(symbols, parameterSegment(uri, path, src, words, segmentStart, i, constructor)...)
+			segmentStart = i + 1
+		}
+	}
+	return symbols
+}
+
+func parameterSegment(uri: string, path: string, src: string, words: []Word, start: int, end: int, constructor: bool): []Symbol {
+	var i: int = start
+	var promoted: bool = false
+	for (i < end && memberModifiers[words[i].text]) {
+		promoted = true
+		i++
+	}
+	if (i >= end || words[i].kind != "ident") {
+		return []Symbol{}
+	}
+	var detail: string = detailText(src, words[start].offset, words[end-1].endOffset)
+	var symbols: []Symbol = []Symbol{makeSymbol(uri, path, words[i], "parameter", detail, false, true, false)}
+	if (constructor && promoted) {
+		symbols = append(symbols, makeSymbol(uri, path, words[i], "field", detail, false, false, true))
+	}
+	return symbols
+}
+
+/**
+ * extractSymbols records every declaration the token scan can see
+ * in one file. It is deliberately approximate about scope (see
+ * localVisible) and exact about text: details are source slices.
+ */
+func extractSymbols(uri: string, path: string, src: string): []Symbol {
+	var words: []Word = tokenize(src)
+	var depths: []int = braceDepths(words)
+	var symbols: []Symbol
+	var contexts: []BodyContext
+	var i: int
+	for (i = 0; i < len(words); i++) {
+		for (len(contexts) > 0 && i > contexts[len(contexts)-1].endIndex) {
+			contexts = contexts[:len(contexts)-1]
+		}
+		var word: Word = words[i]
+		if (word.kind != "ident") {
+			if (word.text == "(") {
+				symbols = append(symbols, arrowParameterSymbols(uri, path, src, words, i)...)
+			}
+			continue
+		}
+		var inBody: bool = len(contexts) > 0 && depths[i] == contexts[len(contexts)-1].depth
+		if (inBody) {
+			symbols = append(symbols, memberSymbolsAt(uri, path, src, words, i, contexts[len(contexts)-1])...)
+			continue
+		}
+		var declStart: int = i
+		if (wordIs(words, i-1, "export")) {
+			declStart = i - 1
+		}
+		switch (word.text) {
+		case "func": {
+			symbols = append(symbols, funcSymbols(uri, path, src, words, depths, i, declStart)...)
+		}
+		case "class", "interface", "enum": {
+			if (!wordIs(words, i-1, ".") && wordKindIs(words, i+1, "ident")) {
+				var brace: int = declarationBrace(words, i)
+				if (brace >= 0) {
+					var detail: string = detailText(src, words[declStart].offset, words[brace].offset)
+					symbols = append(symbols, makeSymbol(uri, path, words[i+1], word.text, detail, depths[i] == 0, depths[i] != 0, false))
+					var endIndex: int = matchingIndex(words, brace, "{", "}")
+					if (endIndex < 0) {
+						endIndex = len(words) - 1
+					}
+					contexts = append(contexts, BodyContext{kind: word.text, name: words[i+1].text, depth: depths[brace] + 1, endIndex: endIndex})
+				}
+			}
+		}
+		case "var", "const": {
+			symbols = append(symbols, variableSymbols(uri, path, src, words, depths, i, declStart)...)
+		}
+		case "type": {
+			if (depths[i] == 0 && wordKindIs(words, i+1, "ident") && !wordIs(words, i-1, ".")) {
+				var detail: string = detailText(src, words[declStart].offset, lineEndOffset(src, word.offset))
+				symbols = append(symbols, makeSymbol(uri, path, words[i+1], "type", detail, true, false, false))
+			}
+		}
+		case "import": {
+			if (depths[i] == 0) {
+				symbols = append(symbols, importSymbols(uri, path, src, words, i)...)
+			}
+		}
+		case "catch": {
+			if (wordIs(words, i+1, "(") && wordKindIs(words, i+2, "ident") && wordIs(words, i+3, ")")) {
+				symbols = append(symbols, makeSymbol(uri, path, words[i+2], "parameter", detailText(src, word.offset, words[i+3].endOffset), false, true, false))
+			}
+		}
+		case "for": {
+			symbols = append(symbols, loopBinderSymbols(uri, path, src, words, i)...)
+		}
+		}
+	}
+	return symbols
+}
+
+// declarationBrace finds the body brace of a class, interface or
+// enum header, stopping at anything that ends the declaration.
+func declarationBrace(words: []Word, from: int): int {
+	var brackets: int = 0
+	var i: int
+	for (i = from + 1; i < len(words); i++) {
+		var text: string = words[i].text
+		if (text == "[") {
+			brackets++
+		} else if (text == "]") {
+			brackets--
+		} else if (text == "{" && brackets == 0) {
+			return i
+		} else if (text == ";" || text == "=" || text == "(") {
+			return -1
+		}
+	}
+	return -1
+}
+
+func funcSymbols(uri: string, path: string, src: string, words: []Word, depths: []int, i: int, declStart: int): []Symbol {
+	if (wordIs(words, i-1, ".")) {
+		return []Symbol{}
+	}
+	if (wordKindIs(words, i+1, "ident")) {
+		var paren: int = i + 2
+		if (wordIs(words, paren, "[")) {
+			var bracketClose: int = matchingIndex(words, paren, "[", "]")
+			if (bracketClose < 0) {
+				return []Symbol{}
+			}
+			paren = bracketClose + 1
+		}
+		if (!wordIs(words, paren, "(")) {
+			return []Symbol{}
+		}
+		var detail: string = detailText(src, words[declStart].offset, signatureEnd(words, i))
+		var symbols: []Symbol = []Symbol{makeSymbol(uri, path, words[i+1], "function", detail, depths[i] == 0, depths[i] != 0, false)}
+		symbols = append(symbols, parameterSymbols(uri, path, src, words, paren, false)...)
+		return symbols
+	}
+	if (!wordIs(words, i+1, "(")) {
+		return []Symbol{}
+	}
+	var close: int = matchingIndex(words, i+1, "(", ")")
+	if (close < 0) {
+		return []Symbol{}
+	}
+	if (wordKindIs(words, close+1, "ident") && wordIs(words, close+2, "(")) {
+		var detail: string = detailText(src, words[declStart].offset, signatureEnd(words, i))
+		var symbols: []Symbol = []Symbol{makeSymbol(uri, path, words[close+1], "method", detail, false, false, true)}
+		symbols = append(symbols, parameterSymbols(uri, path, src, words, i+1, false)...)
+		symbols = append(symbols, parameterSymbols(uri, path, src, words, close+2, false)...)
+		return symbols
+	}
+	if (isFuncLiteral(words, close)) {
+		return parameterSymbols(uri, path, src, words, i+1, false)
+	}
+	return []Symbol{}
+}
+
+/**
+ * isFuncLiteral tells a function literal from a function type after
+ * its parameter list: a literal reaches a body brace through an
+ * optional result, a type reaches `=`, `,`, `)` or similar first.
+ */
+func isFuncLiteral(words: []Word, closeParen: int): bool {
+	var next: int = closeParen + 1
+	if (wordIs(words, next, "{")) {
+		return true
+	}
+	if (!wordIs(words, next, ":")) {
+		return false
+	}
+	return resultReaches(words, next+1, "{")
+}
+
+// resultReaches scans a result type for the wanted token before any
+// token that would end the declaration instead.
+func resultReaches(words: []Word, from: int, wanted: string): bool {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < len(words) && i < from+24; i++) {
+		var text: string = words[i].text
+		if (depth == 0 && text == wanted) {
+			return true
+		}
+		if (text == "(" || text == "[" || text == "{") {
+			if (text == "{" && wordIs(words, i-1, "interface")) {
+				var close: int = matchingIndex(words, i, "{", "}")
+				if (close >= 0) {
+					i = close
+					continue
+				}
+			}
+			depth++
+		} else if (text == ")" || text == "]" || text == "}") {
+			if (depth == 0) {
+				return false
+			}
+			depth--
+		} else if (depth == 0 && (text == "=" || text == "," || text == ";" || text == "=>")) {
+			return false
+		}
+	}
+	return false
+}
+
+// arrowParameterSymbols records parameters when the parenthesized
+// group at i is an arrow parameter list, `(n: int): int => { ... }`.
+func arrowParameterSymbols(uri: string, path: string, src: string, words: []Word, i: int): []Symbol {
+	var close: int = matchingIndex(words, i, "(", ")")
+	if (close < 0) {
+		return []Symbol{}
+	}
+	if (wordIs(words, close+1, "=") && wordIs(words, close+2, ">")) {
+		return parameterSymbols(uri, path, src, words, i, false)
+	}
+	if (wordIs(words, close+1, ":") && resultReachesArrow(words, close+2)) {
+		return parameterSymbols(uri, path, src, words, i, false)
+	}
+	return []Symbol{}
+}
+
+func resultReachesArrow(words: []Word, from: int): bool {
+	var depth: int = 0
+	var i: int
+	for (i = from; i < len(words) && i < from+24; i++) {
+		var text: string = words[i].text
+		if (depth == 0 && text == "=" && wordIs(words, i+1, ">")) {
+			return true
+		}
+		if (text == "(" || text == "[" || text == "{") {
+			depth++
+		} else if (text == ")" || text == "]" || text == "}") {
+			if (depth == 0) {
+				return false
+			}
+			depth--
+		} else if (depth == 0 && (text == "," || text == ";")) {
+			return false
+		}
+	}
+	return false
+}
+
+func variableSymbols(uri: string, path: string, src: string, words: []Word, depths: []int, i: int, declStart: int): []Symbol {
+	var kind: string = "variable"
+	if (words[i].text == "const") {
+		kind = "constant"
+	}
+	var top: bool = depths[i] == 0
+	if (wordIs(words, i+1, "(")) {
+		return groupedVariableSymbols(uri, path, src, words, i, kind, top)
+	}
+	if (!wordKindIs(words, i+1, "ident")) {
+		return []Symbol{}
+	}
+	var detail: string = detailText(src, words[declStart].offset, declarationLineEnd(src, words, i))
+	var symbols: []Symbol
+	var j: int = i + 1
+	for (j < len(words) && words[j].kind == "ident") {
+		symbols = append(symbols, makeSymbol(uri, path, words[j], kind, detail, top, !top, false))
+		if (wordIs(words, j+1, ",") && wordKindIs(words, j+2, "ident")) {
+			j += 2
+			continue
+		}
+		break
+	}
+	return symbols
+}
+
+/**
+ * declarationLineEnd ends a var/const detail at its line, or at the
+ * body brace when the value is an arrow, so hover shows the
+ * signature instead of the body.
+ */
+func declarationLineEnd(src: string, words: []Word, i: int): int {
+	var end: int = lineEndOffset(src, words[i].offset)
+	var sawArrow: bool = false
+	var j: int
+	for (j = i; j < len(words) && words[j].line == words[i].line; j++) {
+		if (words[j].text == "=" && wordIs(words, j+1, ">")) {
+			sawArrow = true
+		}
+		if (sawArrow && words[j].text == "{") {
+			return words[j].offset
+		}
+	}
+	return end
+}
+
+func groupedVariableSymbols(uri: string, path: string, src: string, words: []Word, i: int, kind: string, top: bool): []Symbol {
+	var close: int = matchingIndex(words, i+1, "(", ")")
+	if (close < 0) {
+		return []Symbol{}
+	}
+	var symbols: []Symbol
+	var j: int
+	for (j = i + 2; j < close; j++) {
+		if (words[j].kind != "ident") {
+			continue
+		}
+		var entryStart: bool = wordIs(words, j-1, "(") || wordIs(words, j-1, ";") || words[j-1].line < words[j].line
+		if (!entryStart || wordIs(words, j-1, ".")) {
+			continue
+		}
+		var detail: string = words[i].text + " " + detailText(src, words[j].offset, lineEndOffset(src, words[j].offset))
+		var k: int = j
+		for (k < close && words[k].kind == "ident") {
+			symbols = append(symbols, makeSymbol(uri, path, words[k], kind, detail, top, !top, false))
+			if (wordIs(words, k+1, ",") && wordKindIs(words, k+2, "ident") && (wordIs(words, k+3, ":") || wordIs(words, k+3, "=") || wordIs(words, k+3, ","))) {
+				k += 2
+				continue
+			}
+			break
+		}
+		j = k
+	}
+	return symbols
+}
+
+func importSymbols(uri: string, path: string, src: string, words: []Word, i: int): []Symbol {
+	var detail: string = detailText(src, words[i].offset, lineEndOffset(src, words[i].offset))
+	var symbols: []Symbol
+	var j: int = i + 1
+	if (wordKindIs(words, j, "ident")) {
+		symbols = append(symbols, makeSymbol(uri, path, words[j], "import", detail, true, false, false))
+		j++
+		if (wordIs(words, j, ",")) {
+			j++
+		}
+	}
+	if (wordIs(words, j, "{")) {
+		var close: int = matchingIndex(words, j, "{", "}")
+		if (close < 0) {
+			return symbols
+		}
+		var k: int
+		for (k = j + 1; k < close; k++) {
+			if (words[k].kind != "ident" || wordIs(words, k-1, "as")) {
+				continue
+			}
+			if (wordIs(words, k+1, "as") && wordKindIs(words, k+2, "ident")) {
+				symbols = append(symbols, makeSymbol(uri, path, words[k+2], "import", detail, true, false, false))
+				k += 2
+				continue
+			}
+			symbols = append(symbols, makeSymbol(uri, path, words[k], "import", detail, true, false, false))
+		}
+	}
+	return symbols
+}
+
+func loopBinderSymbols(uri: string, path: string, src: string, words: []Word, i: int): []Symbol {
+	if (!wordIs(words, i+1, "(")) {
+		return []Symbol{}
+	}
+	var close: int = matchingIndex(words, i+1, "(", ")")
+	if (close < 0) {
+		return []Symbol{}
+	}
+	var detail: string = detailText(src, words[i].offset, words[close].endOffset)
+	var j: int = i + 2
+	if (wordKindIs(words, j, "ident") && (wordIs(words, j+1, "of") || wordIs(words, j+1, "in"))) {
+		return []Symbol{makeSymbol(uri, path, words[j], "variable", detail, false, true, false)}
+	}
+	if (wordKindIs(words, j, "ident") && wordIs(words, j+1, ",") && wordKindIs(words, j+2, "ident") && wordIs(words, j+3, "of")) {
+		return []Symbol{
+			makeSymbol(uri, path, words[j], "variable", detail, false, true, false),
+			makeSymbol(uri, path, words[j+2], "variable", detail, false, true, false),
+		}
+	}
+	return []Symbol{}
+}
+
+/**
+ * memberSymbolsAt records a class/interface member or enum variant
+ * starting at token i, which sits directly inside the body. A member
+ * must start a declaration: after the opening brace, a closing
+ * brace, a semicolon, a modifier, or at the start of a line that
+ * does not continue an expression. That keeps calls and type names
+ * inside field initializers from posing as methods and fields.
+ */
+func memberSymbolsAt(uri: string, path: string, src: string, words: []Word, i: int, ctx: BodyContext): []Symbol {
+	if (ctx.kind == "enum") {
+		if (memberStart(words, i) && !keywords[words[i].text]) {
+			return []Symbol{makeSymbol(uri, path, words[i], "enum variant", ctx.name+"."+words[i].text, false, false, true)}
+		}
+		return []Symbol{}
+	}
+	if (memberModifiers[words[i].text]) {
+		var j: int = i
+		for (j < len(words) && memberModifiers[words[j].text]) {
+			j++
+		}
+		if (j < len(words) && words[j].kind == "ident" && memberStart(words, i)) {
+			return memberDeclaration(uri, path, src, words, j, i, ctx)
+		}
+		return []Symbol{}
+	}
+	if (i > 0 && memberModifiers[words[i-1].text]) {
+		return []Symbol{}
+	}
+	if (!memberStart(words, i)) {
+		return []Symbol{}
+	}
+	return memberDeclaration(uri, path, src, words, i, i, ctx)
+}
+
+func memberStart(words: []Word, i: int): bool {
+	if (i == 0) {
+		return true
+	}
+	var prev: string = words[i-1].text
+	if (prev == "{" || prev == "}" || prev == ";" || prev == ",") {
+		return true
+	}
+	if (words[i-1].line >= words[i].line) {
+		return false
+	}
+	switch (prev) {
+	case ".", "(", "[", "=", ":", "+", "-", "*", "/", "%", "<", ">", "!", "&", "|", "?", "=>": {
+		return false
+	}
+	}
+	return true
+}
+
+func memberDeclaration(uri: string, path: string, src: string, words: []Word, nameIndex: int, detailStart: int, ctx: BodyContext): []Symbol {
+	var name: Word = words[nameIndex]
+	if (ctx.kind == "interface") {
+		if (wordIs(words, nameIndex+1, ":")) {
+			var detail: string = detailText(src, words[detailStart].offset, lineEndOffset(src, name.offset))
+			return []Symbol{makeSymbol(uri, path, name, "field", detail, false, false, true)}
+		}
+		return []Symbol{}
+	}
+	if ((name.text == "get" || name.text == "set") && wordKindIs(words, nameIndex+1, "ident") && wordIs(words, nameIndex+2, "(")) {
+		var detail: string = detailText(src, words[detailStart].offset, signatureEnd(words, detailStart))
+		var symbols: []Symbol = []Symbol{makeSymbol(uri, path, words[nameIndex+1], "method", detail, false, false, true)}
+		symbols = append(symbols, parameterSymbols(uri, path, src, words, nameIndex+2, false)...)
+		return symbols
+	}
+	if (wordIs(words, nameIndex+1, "(")) {
+		var kind: string = "method"
+		var constructor: bool = name.text == "constructor"
+		if (constructor) {
+			kind = "constructor"
+		}
+		var detail: string = detailText(src, words[detailStart].offset, signatureEnd(words, detailStart))
+		var symbols: []Symbol = []Symbol{makeSymbol(uri, path, name, kind, detail, false, false, true)}
+		symbols = append(symbols, parameterSymbols(uri, path, src, words, nameIndex+1, constructor)...)
+		return symbols
+	}
+	if (wordIs(words, nameIndex+1, ":") || wordIs(words, nameIndex+1, "=")) {
+		var detail: string = detailText(src, words[detailStart].offset, declarationLineEnd(src, words, nameIndex))
+		return []Symbol{makeSymbol(uri, path, name, "field", detail, false, false, true)}
+	}
+	return []Symbol{}
+}
+/**
  * lex scans Gecko source and returns semantic tokens in source order.
- * Columns and lengths are UTF-16 code units, as LSP requires.
+ * Columns and lengths are UTF-16 code units, as LSP requires, so an
+ * emoji in a string or comment shifts what follows by two units.
  */
 func lex(src: string): []Token {
 	var tokens: []Token
@@ -301,198 +2471,267 @@ func lex(src: string): []Token {
 	var line: uint32 = 0
 	var col: uint32 = 0
 	var prevKeyword: string = ""
+	var prevText: string = ""
 	var add: func(tokenLine uint32, tokenCol uint32, length int, typ uint32) = func(tokenLine: uint32, tokenCol: uint32, length: int, typ: uint32) {
 		tokens = append(tokens, Token{line: tokenLine, col: tokenCol, length: uint32(length), typ: typ})
 	}
-	while (i < len(src)) {
-		var c: byte = src[i]
-		if (c == '\n') {
-			i++
+	for (i < len(src)) {
+		var r: rune
+		var size: int
+		r, size = utf8.DecodeRuneInString(src[i:])
+		if (r == '\n') {
+			i += size
 			line++
 			col = 0
 			continue
 		}
-		if (c == '\r' || c == ' ' || c == '\t') {
-			i++
+		if (r == '\r' || r == ' ' || r == '\t') {
+			i += size
 			col++
 			continue
 		}
 		var startLine: uint32 = line
 		var startCol: uint32 = col
-		if (c == '/' && i+1 < len(src) && src[i+1] == '/') {
-			i += 2
-			col += 2
-			while (i < len(src) && src[i] != '\n') {
-				var size: int
-				_, size = utf8.DecodeRuneInString(src[i:])
-				i += size
-				col++
+		if (r == '/' && i+1 < len(src) && src[i+1] == '/') {
+			for (i < len(src) && src[i] != '\n') {
+				var commentRune: rune
+				var commentSize: int
+				commentRune, commentSize = utf8.DecodeRuneInString(src[i:])
+				i += commentSize
+				col += uint32(utf16Units(commentRune))
 			}
 			add(startLine, startCol, int(col-startCol), tokTypeComment)
+			prevKeyword = ""
+			prevText = ""
 			continue
 		}
-		if (c == '/' && i+1 < len(src) && src[i+1] == '*') {
+		if (r == '/' && i+1 < len(src) && src[i+1] == '*') {
 			i += 2
 			col += 2
 			var segLine: uint32 = line
-			var segCol: uint32 = col
-			while (i < len(src)) {
+			var segCol: uint32 = col - 2
+			for (i < len(src)) {
 				if (i+1 < len(src) && src[i] == '*' && src[i+1] == '/') {
 					i += 2
 					col += 2
 					break
 				}
-				if (src[i] == '\n') {
+				var commentRune: rune
+				var commentSize: int
+				commentRune, commentSize = utf8.DecodeRuneInString(src[i:])
+				i += commentSize
+				if (commentRune == '\n') {
 					if (col > segCol) {
 						add(segLine, segCol, int(col-segCol), tokTypeComment)
 					}
-					i++
 					line++
 					col = 0
 					segLine = line
 					segCol = col
 					continue
 				}
-				var size: int
-				_, size = utf8.DecodeRuneInString(src[i:])
-				i += size
-				col++
+				col += uint32(utf16Units(commentRune))
 			}
 			if (col > segCol) {
 				add(segLine, segCol, int(col-segCol), tokTypeComment)
 			}
+			prevKeyword = ""
+			prevText = ""
 			continue
 		}
-		if (c == '"' || c == '\'' || c == '`') {
-			var quoteByte: byte = c
-			i++
-			col++
+		if (r == '`') {
+			var end: int = scanTemplate(src, i)
 			var segLine: uint32 = line
 			var segCol: uint32 = col
-			var multiline: bool = false
-			while (i < len(src)) {
-				if (quoteByte != '`' && src[i] == '\\' && i+1 < len(src)) {
-					i += 2
-					col += 2
-					continue
-				}
-				if (src[i] == quoteByte) {
-					break
-				}
-				if (src[i] == '\n' && quoteByte != '`') {
-					break
-				}
-				if (src[i] == '\n') {
+			for (i < end) {
+				var templateRune: rune
+				var templateSize: int
+				templateRune, templateSize = utf8.DecodeRuneInString(src[i:])
+				i += templateSize
+				if (templateRune == '\n') {
 					if (col > segCol) {
 						add(segLine, segCol, int(col-segCol), tokTypeString)
 					}
-					i++
 					line++
 					col = 0
 					segLine = line
 					segCol = col
-					multiline = true
+				} else {
+					col += uint32(utf16Units(templateRune))
+				}
+			}
+			if (col > segCol) {
+				add(segLine, segCol, int(col-segCol), tokTypeString)
+			}
+			prevKeyword = ""
+			prevText = "string"
+			continue
+		}
+		if (r == '"' || r == '\'') {
+			var quoteRune: rune = r
+			i += size
+			col++
+			var segLine: uint32 = line
+			var segCol: uint32 = startCol
+			for (i < len(src)) {
+				var stringRune: rune
+				var stringSize: int
+				stringRune, stringSize = utf8.DecodeRuneInString(src[i:])
+				if (stringRune == '\\' && i+stringSize < len(src)) {
+					i += stringSize
+					col++
+					var escaped: rune
+					var escapedSize: int
+					escaped, escapedSize = utf8.DecodeRuneInString(src[i:])
+					i += escapedSize
+					if (escaped == '\n') {
+						line++
+						col = 0
+						segLine = line
+						segCol = col
+					} else {
+						col += uint32(utf16Units(escaped))
+					}
 					continue
 				}
-				var size: int
-				_, size = utf8.DecodeRuneInString(src[i:])
-				i += size
-				col++
-			}
-			if (i < len(src) && src[i] == quoteByte) {
-				i++
-				col++
-			}
-			if (multiline) {
-				if (col > segCol) {
-					add(segLine, segCol, int(col-segCol), tokTypeString)
+				if (stringRune == quoteRune) {
+					i += stringSize
+					col++
+					break
 				}
-			} else if (col > startCol) {
-				add(startLine, startCol, int(col-startCol), tokTypeString)
+				if (stringRune == '\n' && quoteRune != '`') {
+					break
+				}
+				i += stringSize
+				if (stringRune == '\n') {
+					if (col > segCol) {
+						add(segLine, segCol, int(col-segCol), tokTypeString)
+					}
+					line++
+					col = 0
+					segLine = line
+					segCol = col
+					continue
+				}
+				col += uint32(utf16Units(stringRune))
 			}
+			if (col > segCol) {
+				add(segLine, segCol, int(col-segCol), tokTypeString)
+			}
+			prevKeyword = ""
+			prevText = "string"
 			continue
 		}
-		if (c >= '0' && c <= '9') {
-			while (i < len(src) && isIdentByte(src[i])) {
-				i++
-				col++
+		if (r >= '0' && r <= '9') {
+			for (i < len(src)) {
+				var numberRune: rune
+				var numberSize: int
+				numberRune, numberSize = utf8.DecodeRuneInString(src[i:])
+				if (isIdentRune(numberRune) || numberRune == '.' && i+numberSize < len(src) && src[i+numberSize] >= '0' && src[i+numberSize] <= '9') {
+					i += numberSize
+					col++
+				} else {
+					break
+				}
 			}
 			add(startLine, startCol, int(col-startCol), tokTypeNumber)
+			prevKeyword = ""
+			prevText = "number"
 			continue
 		}
-		if (isIdentStart(c)) {
+		if (isIdentStartRune(r)) {
 			var wordStart: int = i
-			while (i < len(src) && isIdentByte(src[i])) {
-				i++
-				col++
+			for (i < len(src)) {
+				var identRune: rune
+				var identSize: int
+				identRune, identSize = utf8.DecodeRuneInString(src[i:])
+				if (!isIdentRune(identRune)) {
+					break
+				}
+				i += identSize
+				col += uint32(utf16Units(identRune))
 			}
 			var word: string = src[wordStart:i]
-			var typ: uint32 = tokTypeVariable
-			switch () {
-			case keywords[word]: {
-				typ = tokTypeKeyword
+			var typ: uint32 = classifyWord(src, i, word, prevKeyword, prevText)
+			if (keywords[word] && typ == tokTypeKeyword) {
 				prevKeyword = word
-			}
-			case builtinTypes[word]: {
-				typ = tokTypeType
-			}
-			case builtinFuncs[word]: {
-				typ = tokTypeFunction
-			}
-			case prevKeyword == "class" || prevKeyword == "new": {
-				typ = tokTypeClass
-			}
-			case prevKeyword == "interface": {
-				typ = tokTypeInterface
-			}
-			case nextNonSpace(src, i) == '(': {
-				typ = tokTypeFunction
-			}
-			case nextNonSpace(src, i) == ':': {
-				typ = tokTypeProperty
-			}
-			}
-			if (typ != tokTypeKeyword) {
+			} else {
 				prevKeyword = ""
 			}
-			add(startLine, startCol, utf16Len(word), typ)
+			prevText = word
+			add(startLine, startCol, int(col-startCol), typ)
 			continue
 		}
-		if (strings.ContainsRune("+-*/%=<>!&|^~?:", rune(c))) {
-			i++
+		if (strings.ContainsRune("+-*/%=<>!&|^~?:", r)) {
+			i += size
 			col++
 			add(startLine, startCol, 1, tokTypeOperator)
+			prevKeyword = ""
+			prevText = string(r)
 			continue
 		}
-		i++
-		col++
+		i += size
+		col += uint32(utf16Units(r))
+		prevKeyword = ""
+		prevText = string(r)
 	}
 	return tokens
 }
 
-func utf16Len(s: string): int {
-	var n: int = 0
-	var r: rune
-	for (r of s) {
-		if (r > 0xffff) {
-			n += 2
-		} else {
-			n++
+/**
+ * classifyWord picks a semantic token type for one identifier. A
+ * contextual word used as an ordinary name (assigned to, or reached
+ * through a selector) is a variable or member, not a keyword, and
+ * `boolean` is an ordinary name because the language rejects it.
+ */
+func classifyWord(src: string, after: int, word: string, prevKeyword: string, prevText: string): uint32 {
+	var next: byte = nextNonSpace(src, after)
+	// A name being assigned to is a variable, but a type after ':'
+	// followed by the initializer's '=' is still a type.
+	var assigned: bool = next == '=' && prevText != ":" && !strings.HasPrefix(strings.TrimSpace(src[after:]), "==") && !strings.HasPrefix(strings.TrimSpace(src[after:]), "=>")
+	if (prevText == ".") {
+		if (next == '(') {
+			return tokTypeMethod
 		}
+		if (len(word) > 0 && word[0] >= 'A' && word[0] <= 'Z') {
+			return tokTypeEnumMember
+		}
+		return tokTypeProperty
 	}
-	return n
-}
-
-func isIdentStart(c: byte): bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
-}
-
-func isIdentByte(c: byte): bool {
-	return isIdentStart(c) || c >= '0' && c <= '9'
+	switch () {
+	case prevKeyword == "class" || prevKeyword == "new" || prevKeyword == "extends": {
+		return tokTypeClass
+	}
+	case prevKeyword == "interface": {
+		return tokTypeInterface
+	}
+	case prevKeyword == "enum": {
+		return tokTypeEnum
+	}
+	case assigned: {
+		return tokTypeVariable
+	}
+	case keywords[word]: {
+		return tokTypeKeyword
+	}
+	case builtinTypes[word]: {
+		return tokTypeType
+	}
+	case builtinFuncs[word]: {
+		return tokTypeFunction
+	}
+	case next == '(': {
+		return tokTypeFunction
+	}
+	case next == ':': {
+		return tokTypeProperty
+	}
+	}
+	return tokTypeVariable
 }
 
 func nextNonSpace(src: string, i: int): byte {
-	while (i < len(src)) {
+	for (i < len(src)) {
 		switch (src[i]) {
 		case ' ', '\t', '\r', '\n': {
 			i++
