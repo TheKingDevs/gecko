@@ -732,6 +732,92 @@ code=$?
 check "diag test json" 1 "$code" '"schemaVersion":1,"severity":"error","code":"GK1002","message":"undefined: missingSymbol' "$out"
 rm -f "$proj/main.test.gk"
 
+# 15. Cache info/clean and opt-in strip.
+cache_home="$tmp/cachehome"
+mkdir -p "$cache_home/.cache/gecko/build/ab" "$cache_home/.cache/gecko/direct/x" \
+	"$cache_home/.cache/gecko/modules/pkg" "$cache_home/.cache/gecko/bootstrap-build"
+head -c 2000000 /dev/zero >"$cache_home/.cache/gecko/build/ab/entry"
+head -c 500000 /dev/zero >"$cache_home/.cache/gecko/direct/x/tool"
+head -c 700000 /dev/zero >"$cache_home/.cache/gecko/modules/pkg/mod"
+head -c 300000 /dev/zero >"$cache_home/.cache/gecko/bootstrap-build/b"
+ln -s /etc "$cache_home/.cache/gecko/build/link-out"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$gecko" cache info 2>&1)"
+code=$?
+check "cache info" 0 "$code" "build         1.9 MiB" "$out"
+check "cache info seed" 0 "$code" "seed" "$out"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean" 0 "$code" "Freed 2.4 MiB" "$out"
+if [[ -f "$cache_home/.cache/gecko/modules/pkg/mod" && -f "$cache_home/.cache/gecko/bootstrap-build/b" \
+	&& ! -e "$cache_home/.cache/gecko/build/ab/entry" && ! -e "$cache_home/.cache/gecko/direct/x/tool" ]]; then
+	echo "ok: cache clean leaves modules and bootstrap"
+else
+	echo "FAIL: cache clean leaves modules and bootstrap" >&2
+	fail=1
+fi
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean empty" 0 "$code" "already empty" "$out"
+out="$(env -i HOME="$tmp/nohome" PATH=/usr/bin:/bin TMPDIR="$tmp" "$gecko" cache info 2>&1)"
+code=$?
+check "cache info missing" 0 "$code" "total             0 B" "$out"
+for unsafe in "/" "$cache_home" "relative/path"; do
+	out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$unsafe" "$gecko" cache clean 2>&1)"
+	code=$?
+	check "cache clean refuses $unsafe" 1 "$code" "refusing to clean build cache" "$out"
+done
+mkdir -p "$tmp/realcache"
+ln -s "$tmp/realcache" "$tmp/linkcache"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/linkcache" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean refuses symlink" 1 "$code" "it is a symlink" "$out"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE=off "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean off" 0 "$code" "disabled by GKCACHE=off" "$out"
+out="$(run_gecko "$tmp" cache bogus 2>&1)"
+code=$?
+check "cache unknown action" 1 "$code" "unknown cache action" "$out"
+
+strip_proj="$tmp/stripproj"
+new_project "$strip_proj"
+cat >"$strip_proj/main.gk" <<'EOF'
+package main
+
+import http from "net/http"
+import json from "encoding/json"
+
+func main() {
+	var data, _ = json.Marshal(map[string]string{"hello": "gecko"})
+	println(string(data))
+	println(http.MethodGet)
+}
+EOF
+out="$(run_gecko "$strip_proj" build -o "$tmp/plain" 2>&1)"; code=$?
+check "strip plain build" 0 "$code" "built" "$out"
+out="$(run_gecko "$strip_proj" build -o "$tmp/plain2" 2>&1)"; code=$?
+check "strip plain rebuild" 0 "$code" "built" "$out"
+out="$(run_gecko "$strip_proj" build -strip -o "$tmp/stripped" 2>&1)"; code=$?
+check "strip build" 0 "$code" "built" "$out"
+plain_size="$(stat -c%s "$tmp/plain")"
+stripped_size="$(stat -c%s "$tmp/stripped")"
+if [[ "$stripped_size" -lt "$plain_size" ]]; then
+	echo "ok: strip smaller ($plain_size -> $stripped_size)"
+else
+	echo "FAIL: strip smaller ($plain_size -> $stripped_size)" >&2
+	fail=1
+fi
+if cmp -s "$tmp/plain" "$tmp/plain2"; then
+	echo "ok: plain build deterministic"
+else
+	echo "FAIL: plain build deterministic" >&2
+	fail=1
+fi
+out="$("$tmp/stripped" 2>&1)"; code=$?
+check "stripped binary runs" 0 "$code" '{"hello":"gecko"}' "$out"
+out="$(run_gecko "$strip_proj" run -strip 2>&1)"; code=$?
+check "run rejects strip" 1 "$code" "-strip is for the shipped binary" "$out"
+
+
 if [[ "$fail" != 0 ]]; then
 	echo "test-check: FAILED" >&2
 	exit 1

@@ -332,6 +332,41 @@ func defaultDriverArgs(): []string {
 }
 
 /**
+ * stripDriverArgs is the opt-in `-strip` build flag: linker -s -w,
+ * dropping the symbol table and DWARF data (measured about a third
+ * smaller on an HTTP program). It is never the default, because
+ * panic traces and debuggers read exactly what it removes. A
+ * -ldflags already in GKFLAGS is merged, not overridden: the
+ * command-line flag would otherwise silently drop the user's
+ * linker settings (such as -X) on the way to stripping.
+ */
+func stripDriverArgs(): []string {
+	var merged: string = "-s -w"
+	var rawFlags: string
+	var hasFlags: bool
+	if (rawFlags, hasFlags = os.LookupEnv("GKFLAGS"); hasFlags) {
+		var parsedFlags: []string
+		var flagsErr: error
+		parsedFlags, flagsErr = toolchain.ParseGKFLAGS(rawFlags)
+		if (flagsErr == null) {
+			var flag: string
+			for (flag of parsedFlags) {
+				var value: string = ""
+				if (strings.HasPrefix(flag, "-ldflags=")) {
+					value = strings.TrimPrefix(flag, "-ldflags=")
+				} else if (strings.HasPrefix(flag, "--ldflags=")) {
+					value = strings.TrimPrefix(flag, "--ldflags=")
+				}
+				if (value != "") {
+					merged = value + " -s -w"
+				}
+			}
+		}
+	}
+	return []string{"-ldflags=" + merged}
+}
+
+/**
  * Compiles the Gecko packages described by gecko.json; with `doRun`, also
  * runs the compiled main package.
  * @param { []string } args - input paths (default: gecko.json "main").
@@ -382,13 +417,17 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 	var osFlag: *string = flags.String("os", "", "target operating system (GKOS)")
 	var archFlag: *string = flags.String("arch", "", "target architecture (GKARCH)")
 	var fastFlag: *bool = flags.Bool("fast", false, "dev-only fast build: most of std without inlining, user code optimized")
+	var stripFlag: *bool = flags.Bool("strip", false, "strip symbol and DWARF data from the shipped binary")
 	flags.Bool("json", false, "print diagnostics as JSON lines")
 	var err: error
-	if (err = parseFlags(flags, args, map[string]bool{"o": true, "module": true, "os": true, "arch": true, "fast": false, "json": false}); err != null) {
+	if (err = parseFlags(flags, args, map[string]bool{"o": true, "module": true, "os": true, "arch": true, "fast": false, "strip": false, "json": false}); err != null) {
 		return err
 	}
 	if (*fastFlag && !doRun) {
 		return error(`-fast is dev-only and 'gecko build' always produces the optimized binary: use 'gecko run -fast' or 'gecko test -fast' for the fast tier`)
+	}
+	if (*stripFlag && doRun) {
+		return error(`-strip is for the shipped binary and 'gecko run' keeps symbols for panic traces: use 'gecko build -strip' for the smaller binary`)
 	}
 	if (doRun) {
 		if (err = checkRunnableTarget(*osFlag, *archFlag); err != null) {
@@ -483,6 +522,9 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 	}
 	var buildArgs: []string = []string{"build"}
 	buildArgs = append(buildArgs, defaultDriverArgs()...)
+	if (*stripFlag) {
+		buildArgs = append(buildArgs, stripDriverArgs()...)
+	}
 	if (*fastFlag) {
 		buildArgs = append(buildArgs, fastDriverArgs()...)
 	}

@@ -165,3 +165,17 @@ too long": the driver's build metadata (package graph, exported
 fields, package globals and import aliases) now travels in a file in
 the staged tree instead of environment variables, whose single-string
 size cap a project with enough packages crossed.
+
+### Build cache and stripped binaries {#cache-strip}
+
+`gecko cache info` shows how much disk each cache area holds (build,
+direct toolchain, maintainer bootstrap and the distribution's
+standard-library seed); `gecko cache clean` empties the build and
+direct caches, reports what it freed and refuses unsafe targets.
+Package modules stay with `gpm`, and the automatic five-day trim
+means there is no prune command or size limit to manage.
+
+`gecko build -strip` produces a binary without symbol and DWARF data
+(about a third smaller). It is opt-in only: panic traces and
+debuggers lose symbol names, so the default build keeps them and
+`gecko run` rejects the flag.

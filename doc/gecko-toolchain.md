@@ -83,6 +83,21 @@ native executable
   A cross-built distribution carries no seed: its tools cannot run
   on the packaging host and their identities differ from the host
   tools, so no entry would ever hit on the target.
+- `gecko cache info` reports the size of each cache area (build,
+  direct toolchain, maintainer bootstrap, and the shipped seed with
+  whether this machine has been seeded); `gecko cache clean` empties
+  the build and direct caches and reports what it freed, refusing
+  unsafe targets (relative paths, the root or home directory,
+  symlinks, a distribution seed tree). Package modules belong to
+  `gpm` and are never touched, and entries unused for five days are
+  trimmed automatically — there is deliberately no prune command or
+  size limit to manage. After a clean, the next build recompiles
+  what it needs and reseeds from the distribution.
+- `gecko build -strip` strips symbol and DWARF data from the shipped
+  binary (linker `-s -w`, about a third smaller; a `-ldflags` in
+  `GKFLAGS` is merged, not overridden). It is opt-in only, never the
+  default and rejected by `gecko run`: panic traces and debuggers
+  read exactly what stripping removes.
 
 ## Bootstrap and packaging (`make dist`)
 

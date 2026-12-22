@@ -1,0 +1,379 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * `gecko cache info|clean`: the build cache is the one piece of disk
+ * state a user build grows without bound visible to the user (the
+ * driver trims entries unused for five days, but nothing showed the
+ * total or let the user reclaim it now). Info reports each area;
+ * clean empties the build and direct areas only. Package modules
+ * belong to gpm and are never touched here, and there is no prune
+ * command or size knob: the driver's automatic trim already does
+ * that job, and a second mechanism for it would only diverge.
+ */
+package build
+
+import errors from "errors"
+import fs from "io/fs"
+import os from "os"
+import filepath from "path/filepath"
+import strings from "strings"
+import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
+
+// CacheArea is one directory tree the cache command reports on.
+interface CacheArea {
+	name: string
+	dir: string
+	// cleanable marks the areas `cache clean` empties. Bootstrap is
+	// reported but left alone: it is the maintainer's reference
+	// build cache, not something a user build created.
+	cleanable: bool
+	note: string
+}
+
+/**
+ * Cache runs `gecko cache info` (the default) or `gecko cache clean`.
+ * It needs no project and no toolchain for the areas themselves; the
+ * seed line is best effort from the discovered distribution.
+ */
+func (s: *Service) Cache(args: []string): error {
+	var action: string = "info"
+	if (len(args) > 0) {
+		action = args[0]
+	}
+	if (action == "-h" || action == "-help" || action == "--help") {
+		return ErrHelp
+	}
+	if (len(args) > 1) {
+		return error(`cache takes one action, got ${quote(args[1])}; run 'gecko cache --help'`)
+	}
+	switch (action) {
+		case "info": {
+			return cacheInfo()
+		}
+		case "clean": {
+			return cacheClean()
+		}
+		default {
+			return error(`unknown cache action ${quote(action)}: use 'gecko cache info' or 'gecko cache clean'`)
+		}
+	}
+	return null
+}
+
+/**
+ * CacheAreas resolves the cache directories exactly as the build
+ * does: GKCACHE wins for the build area, everything else lives under
+ * the user cache directory. A GKCACHE of "off" disables the build
+ * cache, so the area reports as disabled instead of inventing a path.
+ */
+func CacheAreas(): (_gkret0: []*CacheArea, _gkret1: error) {
+	var cacheHome: string
+	var err: error
+	cacheHome, err = os.UserCacheDir()
+	if (err != null) {
+		return null, error(`cannot locate the user cache directory: ${err}`)
+	}
+	var geckoCache: string = filepath.Join(cacheHome, "gecko")
+	var buildDir: string = filepath.Join(geckoCache, "build")
+	var buildNote: string = ""
+	var configured: string
+	var ok: bool
+	if (configured, ok = os.LookupEnv("GKCACHE"); ok && configured != "") {
+		if (configured == "off") {
+			buildDir = ""
+			buildNote = "disabled by GKCACHE=off"
+		} else {
+			buildDir = configured
+			buildNote = "from GKCACHE"
+		}
+	}
+	return []*CacheArea{
+		&CacheArea{name: "build", dir: buildDir, cleanable: true, note: buildNote},
+		&CacheArea{name: "direct", dir: filepath.Join(geckoCache, "direct"), cleanable: true},
+		&CacheArea{name: "bootstrap", dir: filepath.Join(geckoCache, "bootstrap-build"), note: "maintainer cache; cache clean leaves it"},
+	}, null
+}
+
+func cacheInfo(): error {
+	var areas: []*CacheArea
+	var err: error
+	areas, err = CacheAreas()
+	if (err != null) {
+		return err
+	}
+	println("Gecko cache")
+	var total: int64 = 0
+	var area: *CacheArea
+	for (area of areas) {
+		if (area.dir == "") {
+			println(`  ${padCacheName(area.name)} ${padCacheSize("-")}  (${area.note})`)
+			continue
+		}
+		var size: int64
+		var files: int64
+		size, files, err = cacheDirSize(area.dir)
+		if (err != null) {
+			return err
+		}
+		total = total + size
+		var line: string = `  ${padCacheName(area.name)} ${padCacheSize(humanCacheSize(size))}  ${area.dir} (${files} files)`
+		if (area.note != "") {
+			line = line + ` — ${area.note}`
+		}
+		println(line)
+	}
+	println(`  ${padCacheName("seed")} ${seedCacheLine(areas[0].dir)}`)
+	println(`  ${padCacheName("total")} ${padCacheSize(humanCacheSize(total))}`)
+	println("Package modules are managed by gpm and are not touched by 'gecko cache clean'.")
+	return null
+}
+
+/**
+ * seedCacheLine describes the distribution's prebuilt standard
+ * library cache and whether this machine's build cache has been
+ * seeded from it. Best effort: no discovered toolchain or no shipped
+ * seed is a fact to report, not an error.
+ */
+func seedCacheLine(buildDir: string): string {
+	var tc: *toolchain.Toolchain
+	var err: error
+	tc, err = toolchain.FindToolchain()
+	if (err != null) {
+		return "unknown (no toolchain discovered)"
+	}
+	var shipped: string = filepath.Join(tc.Root, "build-cache")
+	var idData: []byte
+	idData, err = os.ReadFile(filepath.Join(shipped, ".gecko-seed-id"))
+	if (err != null) {
+		return "none in this distribution (cross-built or development tree)"
+	}
+	var seedID: string = strings.TrimSpace(string(idData))
+	var size: int64
+	size, _, err = cacheDirSize(shipped)
+	if (err != null) {
+		return `shipped at ${shipped} (size unreadable)`
+	}
+	var state: string = "seeds the build cache on the next build"
+	if (buildDir != "") {
+		var marker: string = filepath.Join(buildDir, ".gecko-seeded-"+seedID)
+		if (_, err = os.Stat(marker); err == null) {
+			state = "active (build cache already seeded; reseeds after cache clean)"
+		}
+	}
+	return `${padCacheSize(humanCacheSize(size))}  ${shipped} — ${state}`
+}
+
+func cacheClean(): error {
+	var areas: []*CacheArea
+	var err: error
+	areas, err = CacheAreas()
+	if (err != null) {
+		return err
+	}
+	/**
+	 * Validate every area before deleting anything: one unsafe path
+	 * refuses the whole clean instead of half-emptying the cache and
+	 * then stopping.
+	 */
+	var area: *CacheArea
+	for (area of areas) {
+		if (!area.cleanable || area.dir == "") {
+			continue
+		}
+		if (err = validateCacheDir(area); err != null) {
+			return err
+		}
+	}
+	var freedTotal: int64 = 0
+	var failures: []string = []string{}
+	for (area of areas) {
+		if (!area.cleanable) {
+			continue
+		}
+		if (area.dir == "") {
+			println(`  ${padCacheName(area.name)} nothing to clean (${area.note})`)
+			continue
+		}
+		var before: int64
+		before, _, err = cacheDirSize(area.dir)
+		if (err != null) {
+			return err
+		}
+		var removed: int64
+		var failed: int
+		removed, failed = emptyCacheDir(area.dir)
+		freedTotal = freedTotal + removed
+		if (failed > 0) {
+			failures = append(failures, `${area.name}: ${failed} entries could not be removed (in use?)`)
+		}
+		if (before == 0) {
+			println(`  ${padCacheName(area.name)} already empty (${area.dir})`)
+		} else {
+			println(`  ${padCacheName(area.name)} freed ${humanCacheSize(removed)} (${area.dir})`)
+		}
+	}
+	println(`Freed ${humanCacheSize(freedTotal)}. Package modules (gpm) and the bootstrap cache were left alone; the next build recompiles what it needs and reseeds from the distribution.`)
+	if (len(failures) > 0) {
+		return error(`cache clean incomplete: ${strings.Join(failures, "; ")}`)
+	}
+	return null
+}
+
+/**
+ * validateCacheDir refuses a clean target that is not plainly a
+ * cache directory: relative, the filesystem root, the home directory
+ * or an ancestor of it, a symlink, a non-directory, or a shipped
+ * seed tree (which carries .gecko-seed-id and belongs to the
+ * distribution, not to the user cache). A missing directory is fine:
+ * there is nothing to clean.
+ */
+func validateCacheDir(area: *CacheArea): error {
+	var dir: string = filepath.Clean(area.dir)
+	if (!filepath.IsAbs(dir)) {
+		return error(`refusing to clean ${area.name} cache at relative path ${quote(area.dir)}: set GKCACHE to an absolute cache directory`)
+	}
+	if (filepath.Dir(dir) == dir) {
+		return error(`refusing to clean ${area.name} cache at ${quote(dir)}: that is the filesystem root, not a cache directory`)
+	}
+	var home: string
+	var err: error
+	home, err = os.UserHomeDir()
+	if (err == null && home != "") {
+		home = filepath.Clean(home)
+		if (dir == home || strings.HasPrefix(home, dir+string(os.PathSeparator))) {
+			return error(`refusing to clean ${area.name} cache at ${quote(dir)}: that is the home directory or contains it, not a cache directory`)
+		}
+	}
+	var info: os.FileInfo
+	info, err = os.Lstat(dir)
+	if (err != null) {
+		if (errors.Is(err, fs.ErrNotExist)) {
+			return null
+		}
+		return err
+	}
+	if (info.Mode()&os.ModeSymlink != 0) {
+		return error(`refusing to clean ${area.name} cache at ${quote(dir)}: it is a symlink, and cache clean does not follow symlinks`)
+	}
+	if (!info.IsDir()) {
+		return error(`refusing to clean ${area.name} cache at ${quote(dir)}: it is not a directory`)
+	}
+	if (_, err = os.Stat(filepath.Join(dir, ".gecko-seed-id")); err == null) {
+		return error(`refusing to clean ${area.name} cache at ${quote(dir)}: that is a distribution seed tree, not the user cache`)
+	}
+	return null
+}
+
+/**
+ * cacheDirSize sums regular-file sizes under dir without following
+ * symlinks (WalkDir never does; a symlink entry counts as a file of
+ * its own link size, never its target's). A missing directory is
+ * size zero, not an error. Unreadable entries are skipped: info is
+ * a report, and one bad entry must not hide the rest.
+ */
+func cacheDirSize(dir: string): (_gkret0: int64, _gkret1: int64, _gkret2: error) {
+	var info: os.FileInfo
+	var err: error
+	info, err = os.Lstat(dir)
+	if (err != null) {
+		if (errors.Is(err, fs.ErrNotExist)) {
+			return 0, 0, null
+		}
+		return 0, 0, err
+	}
+	if (!info.IsDir()) {
+		return 0, 0, error(`cache path ${quote(dir)} is not a directory`)
+	}
+	var size: int64 = 0
+	var files: int64 = 0
+	_ = filepath.WalkDir(dir, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+			if (walkErr != null) {
+				if (entry != null && entry.IsDir()) {
+					return filepath.SkipDir
+				}
+				return null
+			}
+			if (entry.IsDir()) {
+				return null
+			}
+			var entryInfo: os.FileInfo
+			var infoErr: error
+			entryInfo, infoErr = entry.Info()
+			if (infoErr == null) {
+				size = size + entryInfo.Size()
+				files++
+			}
+			return null
+		})
+	return size, files, null
+}
+
+/**
+ * emptyCacheDir removes every entry inside dir, keeping dir itself.
+ * Entries are content-addressed, so removing one a running build is
+ * about to read only turns a hit into a recompile; an entry that
+ * cannot be removed (locked on Windows) is counted, not fatal to
+ * the rest. Returns bytes freed and the failure count.
+ */
+func emptyCacheDir(dir: string): (_gkret0: int64, _gkret1: int) {
+	var entries: []os.DirEntry
+	var err: error
+	entries, err = os.ReadDir(dir)
+	if (err != null) {
+		return 0, 1
+	}
+	var freed: int64 = 0
+	var failed: int = 0
+	var entry: os.DirEntry
+	for (entry of entries) {
+		var path: string = filepath.Join(dir, entry.Name())
+		var size: int64 = 0
+		if (entry.IsDir()) {
+			size, _, _ = cacheDirSize(path)
+		} else {
+			var entryInfo: os.FileInfo
+			var infoErr: error
+			entryInfo, infoErr = entry.Info()
+			if (infoErr == null) {
+				size = entryInfo.Size()
+			}
+		}
+		if (err = os.RemoveAll(path); err != null) {
+			failed++
+			continue
+		}
+		freed = freed + size
+	}
+	return freed, failed
+}
+
+func padCacheName(name: string): string {
+	for (len(name) < 10) {
+		name = name + " "
+	}
+	return name
+}
+
+func padCacheSize(size: string): string {
+	for (len(size) < 10) {
+		size = " " + size
+	}
+	return size
+}
+
+// humanCacheSize formats a byte count in binary units, one decimal.
+func humanCacheSize(size: int64): string {
+	var units: []string = []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	var value: float64 = float64(size)
+	var unit: int = 0
+	for (value >= 1024 && unit < len(units)-1) {
+		value = value / 1024
+		unit++
+	}
+	if (unit == 0) {
+		return `${size} B`
+	}
+	return `${value:.1f} ${units[unit]}`
+}

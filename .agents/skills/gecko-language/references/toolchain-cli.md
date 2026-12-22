@@ -101,6 +101,7 @@ gecko build      Compile .gk sources into a native binary or library.
 gecko run        Build and run the main package.
 gecko test       Run the project tests (*.test.gk).
 gecko fmt        Format .gk sources with the Gecko frontend.
+gecko cache      Show or clean the build cache.
 gecko env        Show the Gecko build environment.
 gecko version    Show the Gecko version.
 gecko help       Show this message.
@@ -123,6 +124,7 @@ Options:
 | `-os OS` | Target operating system |
 | `-arch ARCH` | Target architecture |
 | `-module path` | Module path for the generated build |
+| `-strip` | Strip symbol/DWARF data (about a third smaller); opt-in only, panic traces lose symbol names |
 
 Behavior:
 
@@ -180,6 +182,7 @@ gecko test [options] [paths...]
 | `-name text` | Only run cases whose full name contains this text |
 | `-timeout dur` | Timeout per `Test<Name>` function (default `10s`) |
 | `-module path` | Module path for the generated build |
+| `-strip` | Strip symbol/DWARF data (about a third smaller); opt-in only, panic traces lose symbol names |
 | `-fast` | Dev-only fast tier, same as `gecko run -fast` |
 
 Tests are `*.test.gk` files beside the code, same package, declaring
@@ -210,6 +213,20 @@ gecko fmt [options] [paths...]
   without `-w` first to see the canonical output.
 - It rejects Go-isms with the diagnostics in `diagnostics.md`; it does not
   auto-fix them.
+
+### `gecko cache`
+
+```sh
+gecko cache [info]
+gecko cache clean
+```
+
+`info` reports each cache area (build, direct toolchain, maintainer
+bootstrap, shipped standard-library seed). `clean` empties the build
+and direct caches and reports what it freed, refusing unsafe targets
+(relative paths, root/home, symlinks, a seed tree). Package modules
+belong to `gpm` and are never touched; entries unused for five days
+trim automatically, so there is no prune command or size limit.
 
 ### `gecko env`
 
