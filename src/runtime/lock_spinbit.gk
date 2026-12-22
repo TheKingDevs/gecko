@@ -222,80 +222,75 @@ func lock2(l: *Mutex) {
 	var atTail: bool
 	var haveTimers: bool
 	var v = atomic.Loaduintptr(&l.key)
-	/**
-	 * Migration note: the tryAcquire label/continue is an outer restart
-	 * loop; breaking the inner loop restarts with i reset to 0, exactly
-	 * as continue tryAcquire did.
-	 */
-	for (true) {
-		var i = 0
-		for (; ; i++) {
-			if (v&mutexLocked == 0) {
-				if (weSpin) {
-					var next = (v &^ mutexSpinning) | mutexSleeping | mutexLocked
-					if (next&^mutexMMask == 0) {
-						// The fast-path Xchg8 may have cleared mutexSleeping. Fix
-						// the hint so unlock2 knows when to use its slow path.
-						next = next &^ mutexSleeping
-					}
-					if (atomic.Casuintptr(&l.key, v, next)) {
-						gp.m.mLockProfile.end(startTime)
-						return
-					}
-				} else {
-					var prev8 = atomic.Xchg8(k8, mutexLocked|mutexSleeping)
-					if (prev8&mutexLocked == 0) {
-						gp.m.mLockProfile.end(startTime)
-						return
-					}
-				}
-				v = atomic.Loaduintptr(&l.key)
-				break
-			}
-			if (!weSpin && v&mutexSpinning == 0 && atomic.Casuintptr(&l.key, v, v|mutexSpinning)) {
-				v |= mutexSpinning
-				weSpin = true
-			}
-			if (weSpin || atTail || mutexPreferLowLatency(l)) {
-				if (i < spin) {
-					procyield(mutexActiveSpinSize)
-					v = atomic.Loaduintptr(&l.key)
-					break
-				} else if (i < spin+mutexPassiveSpinCount) {
-					osyield() // TODO: Consider removing this step. See https://github.com/TheKingDevs/gecko/issue/69268.
-					v = atomic.Loaduintptr(&l.key)
-					break
-				}
-			}
-			// Go to sleep
-			if (v&mutexLocked == 0) {
-				throwRuntime("runtime·lock: sleeping while lock is available")
-			}
-			// Collect times for mutex profile (seen in unlock2 only via MWaitList),
-			// and for "/sync/mutex/wait/total:seconds" metric (to match).
-			if (!haveTimers) {
-				gp.m.mWaitList.startTicks = cputicks()
-				startTime = gp.m.mLockProfile.start()
-				haveTimers = true
-			}
-			// Store the current head of the list of sleeping Ms in our gp.m.mWaitList.next field
-			gp.m.mWaitList.next = mutexWaitListHead(v)
-			// Pack a (partial) pointer to this M with the current lock state bits
-			var next = (uintptr(unsafe.Pointer(gp.m)) &^ mutexMMask) | v&mutexMMask | mutexSleeping
+	// Migration note: the tryAcquire label/continue is a plain loop;
+	// continue runs the post statement, so i keeps advancing toward
+	// the passive-spin and sleep steps instead of restarting at 0.
+	for (var i = 0; ; i++) {
+		if (v&mutexLocked == 0) {
 			if (weSpin) {
-				// If we were spinning, prepare to retire
-				next = next &^ mutexSpinning
+				var next = (v &^ mutexSpinning) | mutexSleeping | mutexLocked
+				if (next&^mutexMMask == 0) {
+					// The fast-path Xchg8 may have cleared mutexSleeping. Fix
+					// the hint so unlock2 knows when to use its slow path.
+					next = next &^ mutexSleeping
+				}
+				if (atomic.Casuintptr(&l.key, v, next)) {
+					gp.m.mLockProfile.end(startTime)
+					return
+				}
+			} else {
+				var prev8 = atomic.Xchg8(k8, mutexLocked|mutexSleeping)
+				if (prev8&mutexLocked == 0) {
+					gp.m.mLockProfile.end(startTime)
+					return
+				}
 			}
-			if (atomic.Casuintptr(&l.key, v, next)) {
-				weSpin = false
-				// We've pushed ourselves onto the stack of waiters. Wait.
-				semasleep(-1)
-				atTail = gp.m.mWaitList.next == 0 // we were at risk of starving
-				i = 0
-			}
-			gp.m.mWaitList.next = 0
 			v = atomic.Loaduintptr(&l.key)
+			continue
 		}
+		if (!weSpin && v&mutexSpinning == 0 && atomic.Casuintptr(&l.key, v, v|mutexSpinning)) {
+			v |= mutexSpinning
+			weSpin = true
+		}
+		if (weSpin || atTail || mutexPreferLowLatency(l)) {
+			if (i < spin) {
+				procyield(mutexActiveSpinSize)
+				v = atomic.Loaduintptr(&l.key)
+				continue
+			} else if (i < spin+mutexPassiveSpinCount) {
+				osyield() // TODO: Consider removing this step. See https://github.com/TheKingDevs/gecko/issue/69268.
+				v = atomic.Loaduintptr(&l.key)
+				continue
+			}
+		}
+		// Go to sleep
+		if (v&mutexLocked == 0) {
+			throwRuntime("runtime·lock: sleeping while lock is available")
+		}
+		// Collect times for mutex profile (seen in unlock2 only via MWaitList),
+		// and for "/sync/mutex/wait/total:seconds" metric (to match).
+		if (!haveTimers) {
+			gp.m.mWaitList.startTicks = cputicks()
+			startTime = gp.m.mLockProfile.start()
+			haveTimers = true
+		}
+		// Store the current head of the list of sleeping Ms in our gp.m.mWaitList.next field
+		gp.m.mWaitList.next = mutexWaitListHead(v)
+		// Pack a (partial) pointer to this M with the current lock state bits
+		var next = (uintptr(unsafe.Pointer(gp.m)) &^ mutexMMask) | v&mutexMMask | mutexSleeping
+		if (weSpin) {
+			// If we were spinning, prepare to retire
+			next = next &^ mutexSpinning
+		}
+		if (atomic.Casuintptr(&l.key, v, next)) {
+			weSpin = false
+			// We've pushed ourselves onto the stack of waiters. Wait.
+			semasleep(-1)
+			atTail = gp.m.mWaitList.next == 0 // we were at risk of starving
+			i = 0
+		}
+		gp.m.mWaitList.next = 0
+		v = atomic.Loaduintptr(&l.key)
 	}
 }
 
