@@ -325,6 +325,33 @@ printf '\n// tampered\n' >> "$tmp/regdep/.gecko/packages/example.com_beta@v1.0.0
 out="$(cd "$tmp/regdep" && "$gecko" build . 2>&1 || true)"
 check "tampered indirect registry cache fails build checksum" "checksum mismatch for dependency example.com/beta" "$out"
 
+# 19. Seeding the build cache refuses a symlinked shard directory in
+#     the user cache instead of writing seed entries outside it, and
+#     still seeds a plain cache normally.
+mkdir -p "$tmp/fakeseed/bin" "$tmp/fakeseed/src/runtime" "$tmp/fakeseed/build-cache/ab"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/fakeseed/bin/driver"
+chmod +x "$tmp/fakeseed/bin/driver"
+printf 'abcd1234\n' > "$tmp/fakeseed/build-cache/.gecko-seed-id"
+printf 'seed-entry\n' > "$tmp/fakeseed/build-cache/ab/entry"
+new_project "$tmp/seedproj"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/seedproj/gecko.json"
+mkdir -p "$tmp/seedcache" "$tmp/seed-outside"
+ln -s "$tmp/seed-outside" "$tmp/seedcache/ab"
+(cd "$tmp/seedproj" && GKROOT="$tmp/fakeseed" GKCACHE="$tmp/seedcache" "$gecko" build >/dev/null 2>&1 || true)
+if [[ ! -e "$tmp/seed-outside/entry" ]]; then
+	echo "ok: seed refuses symlinked shard"
+else
+	echo "FAIL: seed refuses symlinked shard" >&2
+	fail=1
+fi
+(cd "$tmp/seedproj" && GKROOT="$tmp/fakeseed" GKCACHE="$tmp/seedcache2" "$gecko" build >/dev/null 2>&1 || true)
+if [[ -f "$tmp/seedcache2/ab/entry" ]]; then
+	echo "ok: seed still seeds a plain cache"
+else
+	echo "FAIL: seed still seeds a plain cache" >&2
+	fail=1
+fi
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1

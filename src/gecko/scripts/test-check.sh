@@ -884,6 +884,41 @@ check "cache clean refuses symlink" 1 "$code" "it is a symlink" "$out"
 out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE=off "$gecko" cache clean 2>&1)"
 code=$?
 check "cache clean off" 0 "$code" "disabled by GKCACHE=off" "$out"
+# GKCACHE naming an arbitrary directory is refused, not emptied.
+mkdir -p "$tmp/docs"
+printf 'keep\n' >"$tmp/docs/keep.txt"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/docs" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean refuses arbitrary GKCACHE" 1 "$code" "does not look like a Gecko build cache" "$out"
+if [[ -f "$tmp/docs/keep.txt" ]]; then
+	echo "ok: arbitrary GKCACHE left untouched"
+else
+	echo "FAIL: arbitrary GKCACHE left untouched" >&2
+	fail=1
+fi
+# A cache that does not exist yet cleans successfully.
+out="$(env -i HOME="$tmp/nohome2" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/missing/cache-gecko" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean missing cache succeeds" 0 "$code" "already empty" "$out"
+# A GKCACHE named for the cache, and one carrying the driver's
+# marker files, both clean normally.
+mkdir -p "$tmp/custom/cache-gecko" "$tmp/plaincache"
+head -c 1000 /dev/zero >"$tmp/custom/cache-gecko/entry"
+head -c 1000 /dev/zero >"$tmp/plaincache/entry"
+printf 'trim\n' >"$tmp/plaincache/trim.txt"
+printf 'cache\n' >"$tmp/plaincache/README"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/custom/cache-gecko" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean cache-gecko segment" 0 "$code" "freed" "$out"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/plaincache" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean marker files" 0 "$code" "freed" "$out"
+if [[ ! -e "$tmp/custom/cache-gecko/entry" && ! -e "$tmp/plaincache/entry" ]]; then
+	echo "ok: named and marked caches emptied"
+else
+	echo "FAIL: named and marked caches emptied" >&2
+	fail=1
+fi
 out="$(run_gecko "$tmp" cache bogus 2>&1)"
 code=$?
 check "cache unknown action" 1 "$code" "unknown cache action" "$out"

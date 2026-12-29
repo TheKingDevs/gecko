@@ -30,6 +30,10 @@ interface CacheArea {
 	// build cache, not something a user build created.
 	cleanable: bool
 	note: string
+	// configured marks an area whose directory came from GKCACHE:
+	// unlike the default locations, it must prove it is a cache
+	// before clean empties it.
+	configured: bool
 }
 
 /**
@@ -78,6 +82,7 @@ func CacheAreas(): (_gkret0: []*CacheArea, _gkret1: error) {
 	var geckoCache: string = filepath.Join(cacheHome, "gecko")
 	var buildDir: string = filepath.Join(geckoCache, "build")
 	var buildNote: string = ""
+	var buildConfigured: bool = false
 	var configured: string
 	var ok: bool
 	if (configured, ok = os.LookupEnv("GKCACHE"); ok && configured != "") {
@@ -87,10 +92,11 @@ func CacheAreas(): (_gkret0: []*CacheArea, _gkret1: error) {
 		} else {
 			buildDir = configured
 			buildNote = "from GKCACHE"
+			buildConfigured = true
 		}
 	}
 	return []*CacheArea{
-		&CacheArea{name: "build", dir: buildDir, cleanable: true, note: buildNote},
+		&CacheArea{name: "build", dir: buildDir, cleanable: true, note: buildNote, configured: buildConfigured},
 		&CacheArea{name: "direct", dir: filepath.Join(geckoCache, "direct"), cleanable: true},
 		&CacheArea{name: "bootstrap", dir: filepath.Join(geckoCache, "bootstrap-build"), note: "maintainer cache; cache clean leaves it"},
 	}, null
@@ -226,8 +232,13 @@ func cacheClean(): error {
  * cache directory: relative, the filesystem root, the home directory
  * or an ancestor of it, a symlink, a non-directory, or a shipped
  * seed tree (which carries .gecko-seed-id and belongs to the
- * distribution, not to the user cache). A missing directory is fine:
- * there is nothing to clean.
+ * distribution, not to the user cache). A directory named by
+ * GKCACHE must additionally look like a build cache — the driver's
+ * marker files, or a gecko/cache-gecko path segment — because
+ * emptying an arbitrary directory the variable happens to point at
+ * (a documents folder, a checkout) is exactly the accident clean
+ * must not have. A missing directory is fine: there is nothing to
+ * clean, and that is success, not an incomplete clean.
  */
 func validateCacheDir(area: *CacheArea): error {
 	var dir: string = filepath.Clean(area.dir)
@@ -263,7 +274,47 @@ func validateCacheDir(area: *CacheArea): error {
 	if (_, err = os.Stat(filepath.Join(dir, ".gecko-seed-id")); err == null) {
 		return error(`refusing to clean ${area.name} cache at ${quote(dir)}: that is a distribution seed tree, not the user cache`)
 	}
+	if (area.configured && !looksLikeBuildCache(dir)) {
+		return error(`refusing to clean ${area.name} cache at ${quote(dir)}: GKCACHE points at a directory that does not look like a Gecko build cache (no cache marker files and no gecko or cache-gecko path segment), and cache clean does not empty arbitrary directories; point GKCACHE at the cache directory itself`)
+	}
 	return null
+}
+
+/**
+ * looksLikeBuildCache reports whether dir carries the driver's
+ * cache markers (trim.txt beside README, cache.log or size.txt) or
+ * a path segment naming it a Gecko cache. Either is enough: a cache
+ * the driver has used has the markers wherever it lives, and a
+ * fresh directory the operator named for the cache has the segment
+ * before its first build.
+ */
+func looksLikeBuildCache(dir: string): bool {
+	var segment: string
+	for (segment of strings.Split(filepath.ToSlash(dir), "/")) {
+		switch (strings.ToLower(segment)) {
+		case "gecko", "cache-gecko", "gecko-cache": {
+			return true
+		}
+		}
+	}
+	if (!isRegularFile(filepath.Join(dir, "trim.txt"))) {
+		return false
+	}
+	var marker: string
+	for (marker of []string{"README", "cache.log", "size.txt"}) {
+		if (isRegularFile(filepath.Join(dir, marker))) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRegularFile reports whether path is a regular file, not a symlink.
+func isRegularFile(path: string): bool {
+	var info: os.FileInfo
+	var err: error
+	info, err = os.Lstat(path)
+	return err == null && info.Mode().IsRegular()
 }
 
 /**
@@ -322,6 +373,10 @@ func emptyCacheDir(dir: string): (_gkret0: int64, _gkret1: int) {
 	var err: error
 	entries, err = os.ReadDir(dir)
 	if (err != null) {
+		// A cache that does not exist yet is already clean.
+		if (errors.Is(err, fs.ErrNotExist)) {
+			return 0, 0
+		}
 		return 0, 1
 	}
 	var freed: int64 = 0
