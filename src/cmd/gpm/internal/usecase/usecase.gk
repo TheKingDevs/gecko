@@ -173,7 +173,7 @@ func ExitCode(err: error): (code: int, ok: bool) {
  * @param { []string } args - script name + extra arguments.
  */
 func runScriptArgs(args: []string): error {
-  var _, cfg, err = domain.FindConfig(".")
+  var configPath, cfg, err = domain.FindConfig(".")
   if (err != null) {
     return err
   }
@@ -184,7 +184,7 @@ func runScriptArgs(args: []string): error {
   if (len(args) == 0) {
     return domain.NewUsageError("gpm run requires a script name")
   }
-  return executeConfiguredScript(cfg, args[0], scriptArgs(args[1:]))
+  return executeConfiguredScript(cfg, configPath, args[0], scriptArgs(args[1:]))
 }
 
 // scriptArgs consumes one leading -- separator: `gpm run hi -- a b`
@@ -203,44 +203,56 @@ func scriptArgs(args: []string): []string {
  * @param { []string } args - extra arguments passed to the script.
  */
 func runNamedScript(name: string, args: []string): error {
-  var _, cfg, err = domain.FindConfig(".")
+  var configPath, cfg, err = domain.FindConfig(".")
   if (err != null) {
     return err
   }
-  return executeConfiguredScript(cfg, name, scriptArgs(args))
+  return executeConfiguredScript(cfg, configPath, name, scriptArgs(args))
 }
 
-func executeConfiguredScript(cfg: *domain.Config, name: string, args: []string): error {
+func executeConfiguredScript(cfg: *domain.Config, configPath: string, name: string, args: []string): error {
   var script, ok = cfg.Scripts[name]
   if (!ok) {
     return error(`script ${quote(name)} is not defined in gecko.json`)
   }
-  return executeScript(script, name, args)
+  return executeScript(script, name, args, filepath.Dir(configPath))
 }
 
-func executeScript(script: string, name: string, args: []string): error {
+/**
+ * executeScript runs one manifest script in the manifest directory,
+ * wherever gpm was invoked from below it, with the extra arguments
+ * appended to the command, each quoted as one literal argument:
+ * `gpm run hello "a b"` executes the script text plus `'a b'`, so an
+ * argument holding spaces, quotes or `$(...)` is data, never shell
+ * syntax. The arguments are not also positional parameters; the
+ * appended form is the one the help promises.
+ */
+func executeScript(script: string, name: string, args: []string, dir: string): error {
   var cmd: *exec.Cmd
+  var line = script
+  var arg: string
   if (runtime.GOOS == "windows") {
-    var quoted = make([]string, 0, len(args))
-    var arg: string
     for (arg of args) {
-      quoted = append(quoted, quoteWindowsArg(arg))
-    }
-    var line = script
-    if (len(quoted) > 0) {
-      line += " " + strings.Join(quoted, " ")
+      line += " " + quoteWindowsArg(arg)
     }
     cmd = exec.Command("cmd", "/C", line)
   } else {
-    var cmdArgs: []string = ["-c", script, name]
-    cmdArgs = append(cmdArgs, args...)
-    cmd = exec.Command("sh", cmdArgs...)
+    for (arg of args) {
+      line += " " + quoteShellArg(arg)
+    }
+    cmd = exec.Command("sh", "-c", line, name)
   }
+  cmd.Dir = dir
   cmd.Stdin = os.Stdin
   cmd.Stdout = os.Stdout
   cmd.Stderr = os.Stderr
   cmd.Env = scriptEnv()
   return cmd.Run()
+}
+
+// quoteShellArg renders one argument as a single-quoted shell word.
+func quoteShellArg(value: string): string {
+  return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
 /**
@@ -270,8 +282,30 @@ func scriptEnv(): []string {
 
 func quoteWindowsArg(value: string): string {
   value = strings.ReplaceAll(value, `%`, `%%`)
-  value = strings.ReplaceAll(value, `"`, `\"`)
-  return `"` + value + `"`
+  var out: strings.Builder
+  out.WriteString(`"`)
+  var backslashes: int = 0
+  var i: int
+  for (i = 0; i < len(value); i++) {
+    var c: byte = value[i]
+    if (c == '\\') {
+      backslashes++
+      continue
+    }
+    if (c == '"') {
+      // Backslashes before a quote are doubled, then the quote itself
+      // is escaped, so the argument cannot end its own quoting.
+      out.WriteString(strings.Repeat("\\", backslashes*2+1))
+      out.WriteString(`"`)
+    } else {
+      out.WriteString(strings.Repeat("\\", backslashes))
+      out.WriteByte(c)
+    }
+    backslashes = 0
+  }
+  out.WriteString(strings.Repeat("\\", backslashes*2))
+  out.WriteString(`"`)
+  return out.String()
 }
 
 func isProjectSelfSpec(projectDir: string, spec: string): bool {
@@ -872,7 +906,7 @@ func runAdd(args: []string): error {
  * @param { []string } args - module names + optional flags.
  */
 func runRemove(args: []string): error {
-  var dev, _, global, names, err = parseDependencyArgs("remove", args)
+  var dev, devSet, global, names, err = parseDependencyArgs("remove", args)
   if (err != null) {
     return err
   }
@@ -906,8 +940,16 @@ func runRemove(args: []string): error {
     return errLoadLock
   }
   domain.EnsureLockMaps(&lock)
-  var configDeps = domain.ConfigDependencies(cfg, dev)
-  var lockDeps = domain.LockDependencies(&lock, dev)
+  /**
+   * Without -D, remove looks in both sections: a devDependency is
+   * removed by plain `gpm remove <name>`, not only by remembering
+   * which section it was added to. With -D, only the dev section
+   * is touched.
+   */
+  var sections: []bool = []bool{false, true}
+  if (devSet) {
+    sections = []bool{dev}
+  }
   var name: string
   for (name of names) {
     var resolved: string
@@ -915,13 +957,22 @@ func runRemove(args: []string): error {
     if (resolved, ok = domain.ResolveKnownName(cfg, &lock, name); ok) {
       name = resolved
     }
-    var _, inConfig = configDeps[name]
-    var _, inLock = lockDeps[name]
-    if (!inConfig && !inLock) {
+    var found: bool = false
+    var section: bool
+    for (section of sections) {
+      var configDeps = domain.ConfigDependencies(cfg, section)
+      var lockDeps = domain.LockDependencies(&lock, section)
+      var _, inConfig = configDeps[name]
+      var _, inLock = lockDeps[name]
+      if (inConfig || inLock) {
+        found = true
+      }
+      delete(configDeps, name)
+      delete(lockDeps, name)
+    }
+    if (!found) {
       return error(`package ${quote(name)} is not declared`)
     }
-    delete(configDeps, name)
-    delete(lockDeps, name)
     println(`gpm: removed ${name}`)
   }
   pruneIndirectDependencies(&lock)
@@ -1304,6 +1355,15 @@ func parseSearchArgs(args: []string): (opts: domain.SearchOptions, terms: []stri
       case arg == "--json": {
         opts.JSON = true
       }
+      case strings.HasPrefix(arg, "--json="): {
+        var parsed: bool
+        var parseErr: error
+        parsed, parseErr = strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
+        if (parseErr != null) {
+          return domain.SearchOptions{}, null, domain.NewUsageError(`invalid search flag ${quote(arg)}: use --json or --json=true/--json=false`)
+        }
+        opts.JSON = parsed
+      }
       case arg == "--limit" || arg == "--searchlimit": {
         if (i+1 >= len(args)) {
           return domain.SearchOptions{}, null, domain.NewUsageError(`${arg} requires a number`)
@@ -1353,6 +1413,9 @@ func parseSearchArgs(args: []string): (opts: domain.SearchOptions, terms: []stri
  * @param { []string } args - terms + `--limit N`, `--json` flags.
  */
 func runSearch(args: []string): error {
+  if (var proxyErr: error = registry.ProxyMode(); proxyErr != null) {
+    return proxyErr
+  }
   var opts, terms, err = parseSearchArgs(args)
   if (err != null) {
     return err
@@ -1473,6 +1536,9 @@ func runInfo(args: []string): error {
   }
   if (errArgs = validateSpecs(args); errArgs != null) {
     return errArgs
+  }
+  if (var proxyErr: error = registry.ProxyMode(); proxyErr != null) {
+    return proxyErr
   }
   var configPath = ""
   var cfg: *domain.Config = null
@@ -2553,7 +2619,10 @@ func resolvePackage(name: string, version: string, source: string): (dep: domain
   if (version == "") {
     version = "latest"
   }
-  // Fail on an unsupported GKSUMDB before any network request.
+  // Fail on an unsupported GKPROXY/GKSUMDB before any network request.
+  if (err = registry.ProxyMode(); err != null) {
+    return domain.Dependency{}, err
+  }
   if (_, err = registry.SumDBMode(); err != null) {
     return domain.Dependency{}, err
   }
@@ -2676,6 +2745,11 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
         return null
       }
     }
+  }
+  // A cache hit above needs no registry; a download does, and an
+  // unsupported GKPROXY fails here instead of fetching from default.
+  if (var proxyErr: error = registry.ProxyMode(); proxyErr != null) {
+    return proxyErr
   }
   var errMkdir: error
   if (errMkdir = os.MkdirAll(filepath.Dir(destination), 0o755); errMkdir != null) {

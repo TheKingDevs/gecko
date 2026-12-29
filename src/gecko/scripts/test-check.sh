@@ -974,6 +974,110 @@ check "stripped binary runs" 0 "$code" '{"hello":"gecko"}' "$out"
 out="$(run_gecko "$strip_proj" run -strip 2>&1)"; code=$?
 check "run rejects strip" 1 "$code" "-strip is for the shipped binary" "$out"
 
+# Test discovery selection: a bare platform name is not a suffix
+# (windows.test.gk runs everywhere), _windows/_zos suffixes select
+# their platform (zos is a known GOOS), release constraints hold up
+# to the pinned go1.28 and skip later ones, and a malformed
+# constraint is an error naming the file instead of a silent skip.
+disc="$tmp/discovery"
+new_project "$disc"
+printf 'package main\n\nfunc main() { println("disc") }\n' >"$disc/main.gk"
+for spec in "windows:TestWindowsName:1" "x_windows:TestWindowsOnly:2" \
+		"x_zos:TestZosOnly:2" "future:TestFuture:2"; do
+	name="${spec%%:*}"; rest="${spec#*:}"; fn="${rest%%:*}"; want="${rest##*:}"
+	mkdir -p "$disc/$name"
+	printf 'package %s\n' "$name" >"$disc/$name/lib.gk"
+	if [[ "$name" == "future" ]]; then
+		printf '//go:build go1.99\n' >"$disc/$name/$name.test.gk"
+	else
+		: >"$disc/$name/$name.test.gk"
+	fi
+	cat >>"$disc/$name/$name.test.gk" <<EOF
+package $name
+
+import { expect } from "gecko/test"
+
+func $fn() { expect(1).toBe($want) }
+EOF
+done
+mkdir -p "$disc/rel"
+printf 'package rel\n' >"$disc/rel/lib.gk"
+cat >"$disc/rel/rel.test.gk" <<'EOF'
+//go:build go1.28
+package rel
+
+import { expect } from "gecko/test"
+
+func TestRelease() { expect(1).toBe(1) }
+EOF
+out="$(run_gecko "$disc" test 2>&1)"; code=$?
+check "discovery suffix and release selection" 0 "$code" "Tests: 2 passed, 0 failed" "$out"
+mkdir -p "$disc/bad"
+printf 'package bad\n' >"$disc/bad/lib.gk"
+cat >"$disc/bad/bad.test.gk" <<'EOF'
+//go:build linux &&
+package bad
+
+import { expect } from "gecko/test"
+
+func TestBad() { expect(1).toBe(1) }
+EOF
+out="$(run_gecko "$disc" test 2>&1)"; code=$?
+check "malformed build constraint errors" 1 "$code" "malformed //go:build constraint" "$out"
+
+# A main package mentioned in a comment or string is not a second
+# main package; the default output lands beside the manifest even
+# when building from a subdirectory; and the run/test programs
+# inherit the caller's environment, not the compiler driver's.
+env_proj="$tmp/runenv"
+new_project "$env_proj"
+mkdir -p "$env_proj/sub"
+cat >"$env_proj/main.gk" <<'EOF'
+package main
+
+import os from "os"
+
+// package main with func main() is documented here, not declared.
+var doc = "package main func main() in a string"
+
+func main() {
+	println("GOROOT=[" + os.Getenv("GOROOT") + "] GOFLAGS=[" + os.Getenv("GOFLAGS") + "] " + doc)
+}
+EOF
+cat >"$env_proj/main.test.gk" <<'EOF'
+package main
+
+import osenv from "os"
+import { expect } from "gecko/test"
+
+func TestNoDriverEnv() {
+	expect(osenv.Getenv("GOROOT")).toBe("")
+	expect(osenv.Getenv("GOFLAGS")).toBe("")
+}
+EOF
+out="$(cd "$env_proj" && env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKFLAGS=-trimpath "$gecko" run 2>&1)"; code=$?
+check "run inherits caller env only" 0 "$code" "GOROOT=[] GOFLAGS=[]" "$out"
+out="$(cd "$env_proj" && env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKFLAGS=-trimpath "$gecko" test 2>&1)"; code=$?
+check "test inherits caller env only" 0 "$code" "Tests: 1 passed, 0 failed" "$out"
+out="$(run_gecko "$env_proj/sub" build 2>&1)"; code=$?
+check "subdir build succeeds" 0 "$code" "built" "$out"
+if [[ -x "$env_proj/bin/fixture" && ! -e "$env_proj/sub/bin" ]]; then
+	echo "ok: default output beside the manifest"
+else
+	echo "FAIL: default output beside the manifest" >&2
+	fail=1
+fi
+
+# -json parses as a real boolean: =1 enables, a later =false wins.
+out="$(run_gecko "$tmp" test -json=1 2>&1)"; code=$?
+check "-json=1 renders JSON" 1 "$code" '"schemaVersion":1' "$out"
+out="$(run_gecko "$tmp" test -json -json=false 2>&1)"; code=$?
+check "-json=false renders text" 1 "$code" "gecko: gecko.json is required" "$out"
+
+# cache help with an extra argument is an error, not help.
+out="$(run_gecko "$tmp" cache --help extra 2>&1)"; code=$?
+check "cache --help extra errors" 1 "$code" "cache help takes no extra argument" "$out"
+
 
 if [[ "$fail" != 0 ]]; then
 	echo "test-check: FAILED" >&2

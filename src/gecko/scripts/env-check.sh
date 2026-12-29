@@ -57,7 +57,13 @@ env_args=()
 for v in $mapped; do env_args+=("$v=probe-$v"); done
 listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin "${env_args[@]}" "$gecko" env)"
 for v in $mapped; do
-	grep -q "^$v=probe-$v$" <<<"$listing" && ok "env lists $v" || bad "env lists $v"
+	case "$v" in
+	# Forced values print what the build actually runs with, never
+	# the probe the user set.
+	GKENV|GKWORK) grep -qx "$v=off" <<<"$listing" && ok "env forces $v" || bad "env forces $v" ;;
+	GKTOOLCHAIN) grep -qx "$v=local" <<<"$listing" && ok "env forces $v" || bad "env forces $v" ;;
+	*) grep -q "^$v=probe-$v$" <<<"$listing" && ok "env lists $v" || bad "env lists $v" ;;
+	esac
 done
 grep -q '^GKROOT=' <<<"$listing" && ok "env lists GKROOT" || bad "env lists GKROOT"
 grep -q '^GKVERSION=1.0.0$' <<<"$listing" && ok "env lists GKVERSION" || bad "env lists GKVERSION"
@@ -68,7 +74,9 @@ grep -q '^GKPROXY=(default)$' <<<"$listing" && ok "env default GKPROXY" || bad "
 grep -q '^GKSUMDB=(default)$' <<<"$listing" && ok "env default GKSUMDB" || bad "env default GKSUMDB"
 grep -q 'golang.org' <<<"$listing" && bad "env must not expose registry endpoint" || ok "env hides registry endpoint"
 grep -q 'goroot' <<<"$listing" && bad "env must not expose toolchain root internals" || ok "env hides toolchain root internals"
-grep -q '^GKTOOLCHAIN=' <<<"$listing" && bad "env must not print a driver path" || ok "env prints no driver path"
+grep -qx 'GKTOOLCHAIN=local' <<<"$listing" && ok "env prints forced GKTOOLCHAIN" || bad "env prints forced GKTOOLCHAIN"
+grep -qx 'GKENV=off' <<<"$listing" && ok "env prints forced GKENV" || bad "env prints forced GKENV"
+grep -qx 'GKWORK=off' <<<"$listing" && ok "env prints forced GKWORK" || bad "env prints forced GKWORK"
 # checksum-bypass variables are deliberately not part of the surface
 listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin GKPRIVATE=x GKNOPROXY=x GKNOSUMDB=x GKINSECURE=x "$gecko" env)"
 for v in GKPRIVATE GKNOPROXY GKNOSUMDB GKINSECURE; do
@@ -117,6 +125,27 @@ run_build "GK386=softfloat cross 386" ok GKOS=linux GKARCH=386 GK386=softfloat
 run_build "GKCACHE" ok "GKCACHE=$tmp/gkcache"
 [[ -d "$tmp/gkcache" ]] && ok "GKCACHE dir populated" || bad "GKCACHE dir populated"
 run_build "GKMODCACHE+GKPATH" ok "GKMODCACHE=$tmp/gkmodcache" "GKPATH=$tmp/gkpath"
+# GKMODCACHE alone (no GKCACHE) is honored, not overwritten by the
+# build-cache default: a module cache under a regular file makes a
+# build that needs the registry fail naming that cache. With the
+# overwrite, the same build failed later for a different reason.
+modproj="$tmp/modproj"
+mkdir -p "$modproj"
+cat > "$modproj/gecko.json" <<'JSON'
+{"name":"modtest","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/dep":"v1.0.0"}}
+JSON
+cat > "$modproj/gecko-lock.json" <<'JSON'
+{"name":"modtest","lockfileVersion":2,"generatedFrom":[],"dependencies":{"example.com/dep":{"version":"v1.0.0","sum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","manifestSum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"devDependencies":{}}
+JSON
+printf 'package main\n\nimport dep from "example.com/dep"\n\nfunc main() { println(dep.Hello()) }\n' > "$modproj/main.gk"
+touch "$tmp/afile"
+out="$(cd "$modproj" && timeout 180 env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKPROXY=off "GKMODCACHE=$tmp/afile/mod" "$gecko" build -o app 2>&1 || true)"
+if [[ "$out" == *"could not create module cache"* && "$out" == *"$tmp/afile/mod"* ]]; then
+	ok "GKMODCACHE honored without GKCACHE"
+else
+	bad "GKMODCACHE honored without GKCACHE"
+	printf '%s\n' "$out" >&2
+fi
 run_build "GKBIN" ok "GKBIN=$tmp/gkbin"
 mkdir -p "$tmp/gktmp"
 run_build "GKTMPDIR" ok "GKTMPDIR=$tmp/gktmp"

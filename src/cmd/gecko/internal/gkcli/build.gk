@@ -15,6 +15,7 @@ import flag from "flag"
 import os from "os"
 import filepath from "path/filepath"
 import runtime from "runtime"
+import strconv from "strconv"
 import strings from "strings"
 import frontend from "gecko/cmd/gecko/internal/gkfrontend"
 import project from "gecko/cmd/internal/gkmanifest"
@@ -91,31 +92,41 @@ func (s: *Service) Env(args: []string): error {
 	// env is toolchain information; it must work outside a project too.
 	println(`GKROOT=${displayRoot(tc.Root)}`)
 	println(`GKVERSION=${project.DefaultVersion}`)
-	var printed: map[string]bool = map[string]bool{}
+	/**
+	 * One sorted pass, one value per name, resolved the way the
+	 * build resolves it: a forced value wins over whatever the user
+	 * set (and prints even when unset, because it is in effect),
+	 * then the user's value, then the built-in registry defaults as
+	 * `(default)`, then the host target for GKOS/GKARCH.
+	 */
+	var forced: map[string]string = toolchain.ForcedGKEnvironment()
+	var defaults: map[string]string = toolchain.DefaultGKEnvironment()
 	var name: string
 	for (name of toolchain.SortedEnvNames()) {
-		var value: string
-		var ok: bool
-		if (value, ok = os.LookupEnv(name); ok) {
-			if (value == "" && (name == "GKOS" || name == "GKARCH")) {
-				continue
-			}
-			println(`${name}=${value}`)
-			printed[name] = true
-		}
-	}
-	var name__gk2: string
-	for (name__gk2 of toolchain.SortedConfigEnvNames(toolchain.DefaultGKEnvironment())) {
-		if (printed[name__gk2]) {
+		var forcedValue: string
+		var isForced: bool
+		if (forcedValue, isForced = forced[name]; isForced) {
+			println(`${name}=${forcedValue}`)
 			continue
 		}
-		println(`${name__gk2}=(default)`)
-	}
-	if (!printed["GKOS"]) {
-		println(`GKOS=${runtime.GOOS}`)
-	}
-	if (!printed["GKARCH"]) {
-		println(`GKARCH=${runtime.GOARCH}`)
+		var value: string
+		var ok: bool
+		if (value, ok = os.LookupEnv(name); ok && value != "") {
+			println(`${name}=${value}`)
+			continue
+		}
+		if (name == "GKOS") {
+			println(`GKOS=${runtime.GOOS}`)
+			continue
+		}
+		if (name == "GKARCH") {
+			println(`GKARCH=${runtime.GOARCH}`)
+			continue
+		}
+		var isDefault: bool
+		if (_, isDefault = defaults[name]; isDefault) {
+			println(`${name}=(default)`)
+		}
 	}
 	return null
 }
@@ -394,7 +405,7 @@ func stripDriverArgs(): []string {
  * the same 1 the text form produces.
  */
 func (s: *Service) Build(args: []string, doRun: bool): error {
-	s.jsonDiagnostics = scanJSONFlag(args, doRun)
+	s.jsonDiagnostics = scanJSONFlag(args)
 	var err: error = s.buildCommand(args, doRun)
 	return s.renderJSONError(err)
 }
@@ -528,7 +539,7 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 			if (doRun) {
 				output = filepath.Join(staged.work, "gecko-run")
 			} else {
-				output = project.DefaultBuildOutput(load.cwd, load.configPath, load.cfg)
+				output = project.DefaultBuildOutput(load.configPath, load.cfg)
 			}
 		}
 		output, err = filepath.Abs(output)
@@ -593,12 +604,12 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 		return error(`no main package found (staged: ${packages}): 'gecko build' produces a native binary from package main with func main and writes nothing for library packages; import the library from a program, or point "main" in gecko.json at the program entry`)
 	}
 	if (doRun) {
-		// The produced program must not inherit compiler-driver context.
-		var runEnv: []string
-		runEnv, err = toolchain.BuildEnvironment(staged.tc.Root, *osFlag, *archFlag)
-		if (err != null) {
-			return err
-		}
+		/**
+		 * The produced program inherits the caller's environment
+		 * exactly: no compiler-driver context (GOROOT, the mapped
+		 * GO* variables, cache locations) leaks into it.
+		 */
+		var runEnv: []string = os.Environ()
 		var code: int
 		code, err = toolchain.RunBinary(output, runEnv, programArgs)
 		if (err != null) {
@@ -861,16 +872,21 @@ func driverError(output: string, ctx: frontend.DiagContext): error {
 
 /**
  * scanJSONFlag finds -json before flag parsing, so even a failure
- * inside parsing or staging renders as JSON. For run, everything
- * after '--' belongs to the program and is never scanned; a flag
- * value that happens to read -json is not the flag.
+ * inside parsing or staging renders as JSON. It parses the flag
+ * the way the flag package will: `-json=<bool>` takes any boolean
+ * spelling (1, t, true, 0, f, false, ...), the last occurrence
+ * wins, everything after '--' belongs to the program or the paths
+ * and is never scanned, and a flag value that happens to read
+ * -json is not the flag. An unparseable value is left for flag
+ * parsing to report as text.
  */
-func scanJSONFlag(args: []string, doRun: bool): bool {
+func scanJSONFlag(args: []string): bool {
+	var enabled: bool = false
 	var i: int
 	for (i = 0; i < len(args); i++) {
 		var arg: string = args[i]
-		if (doRun && arg == "--") {
-			return false
+		if (arg == "--") {
+			break
 		}
 		switch (arg) {
 		case "-o", "-module", "-os", "-arch", "-name", "-timeout",
@@ -878,12 +894,27 @@ func scanJSONFlag(args: []string, doRun: bool): bool {
 			i++
 			continue
 		}
+		case "-json", "--json": {
+			enabled = true
+			continue
 		}
-		if (arg == "-json" || arg == "--json" || arg == "-json=true" || arg == "--json=true") {
-			return true
+		}
+		var value: string = ""
+		if (strings.HasPrefix(arg, "-json=")) {
+			value = strings.TrimPrefix(arg, "-json=")
+		} else if (strings.HasPrefix(arg, "--json=")) {
+			value = strings.TrimPrefix(arg, "--json=")
+		} else {
+			continue
+		}
+		var parsed: bool
+		var parseErr: error
+		parsed, parseErr = strconv.ParseBool(value)
+		if (parseErr == null) {
+			enabled = parsed
 		}
 	}
-	return false
+	return enabled
 }
 
 /**
