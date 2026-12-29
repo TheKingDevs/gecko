@@ -6,6 +6,7 @@
 package usecase
 
 import errors from "errors"
+import net from "net"
 import url from "net/url"
 import os from "os"
 import exec from "os/exec"
@@ -2871,11 +2872,235 @@ func gitHost(gitURL: string): string {
   if (at >= 0) {
     rest = rest[at+1:]
   }
+  if (strings.HasPrefix(rest, "[")) {
+    var close: int = strings.Index(rest, "]")
+    if (close > 0) {
+      return rest[1:close]
+    }
+    return ""
+  }
   var colon: int = strings.Index(rest, ":")
   if (colon >= 0) {
     rest = rest[:colon]
   }
   return rest
+}
+
+/**
+ * validConfinedGitHost reports whether host may be interpolated into a
+ * git -c value or the SSH command line of a confined clone. Only an IP
+ * literal or a plain DNS name passes: anything else (spaces, shell or
+ * option syntax, a leading dash, an internationalized name git and
+ * curl would each encode their own way) is refused for a manifest
+ * source instead of being quoted and hoped about.
+ */
+func validConfinedGitHost(host: string): bool {
+  if (host == "" || strings.HasPrefix(host, "-") || strings.HasPrefix(host, ".")) {
+    return false
+  }
+  if (net.ParseIP(host) != null) {
+    return true
+  }
+  var i: int
+  for (i = 0; i < len(host); i++) {
+    var c: byte = host[i]
+    var ok: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
+    if (!ok) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * operatorCredentialHelpers reads only credential.helper from the
+ * operator's global git configuration, so a confined clone keeps
+ * legitimate https authentication while inheriting nothing else: no
+ * url.insteadOf rewriting the destination, no proxy or TLS settings
+ * redirecting it, no template or hook configuration. The values are
+ * passed back to the clone as -c arguments; an empty value is kept,
+ * because in git config it resets the helper list.
+ */
+func operatorCredentialHelpers(): []string {
+  var cmd = exec.Command("git", "config", "--global", "--get-all", "credential.helper")
+  cmd.Env = os.Environ()
+  var out, err = cmd.Output()
+  if (err != null) {
+    return null
+  }
+  var text: string = strings.TrimSuffix(string(out), "\n")
+  if (text == "") {
+    return null
+  }
+  var helpers: []string = strings.Split(text, "\n")
+  var i: int
+  for (i = 0; i < len(helpers); i++) {
+    helpers[i] = strings.TrimSuffix(helpers[i], "\r")
+  }
+  return helpers
+}
+
+/**
+ * proxyAppliesTo reports whether an operator proxy from the environment
+ * would carry an https clone to host. When one does, the proxy
+ * resolves the destination and DNS pinning is skipped: pinning the
+ * locally resolved address would fight the proxy, and the host itself
+ * has already been validated public before the clone. The proxy is
+ * the operator's own configuration, so its resolution is trusted the
+ * same way the archive downloader trusts it.
+ */
+func proxyAppliesTo(host: string): bool {
+  var configured: bool = false
+  var name: string
+  for (name of []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"}) {
+    if (os.Getenv(name) != "") {
+      configured = true
+    }
+  }
+  if (!configured) {
+    return false
+  }
+  var lowerHost: string = strings.ToLower(host)
+  for (name of []string{"NO_PROXY", "no_proxy"}) {
+    var entry: string
+    for (entry of strings.FieldsFunc(os.Getenv(name), func(c: rune): bool { return c == ',' || c == ' ' || c == '\t' })) {
+      entry = strings.ToLower(strings.TrimPrefix(entry, "."))
+      if (entry == "*") {
+        return false
+      }
+      if (strings.Count(entry, ":") == 1) {
+        entry = strings.SplitN(entry, ":", 2)[0]
+      }
+      if (entry != "" && (lowerHost == entry || strings.HasSuffix(lowerHost, "."+entry))) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+/**
+ * confinedGitEnv is the environment of a clone driven by an untrusted
+ * manifest/lockfile source. Every inherited GIT_* variable is dropped
+ * (GIT_SSH_COMMAND, GIT_PROXY_COMMAND, GIT_CONFIG_* and friends are
+ * command execution or destination rewriting waiting for a source to
+ * trigger them), git reads no system or global configuration, and it
+ * never prompts. HOME, SSH_AUTH_SOCK and the proxy variables stay, so
+ * default SSH keys, the agent and an operator proxy keep working.
+ */
+func confinedGitEnv(sshCommand: string): []string {
+  var env: []string = []
+  var item: string
+  for (item of os.Environ()) {
+    var key: string = strings.SplitN(item, "=", 2)[0]
+    if (strings.HasPrefix(key, "GIT_")) {
+      continue
+    }
+    env = append(env, item)
+  }
+  env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GIT_TERMINAL_PROMPT=0")
+  if (sshCommand != "") {
+    env = append(env, "GIT_SSH_COMMAND="+sshCommand)
+  }
+  return env
+}
+
+/**
+ * confinedGitClone clones a git source read from a cloned project's
+ * manifest or lockfile. Validating the host before invoking git is not
+ * enough on its own: git would re-resolve the name (DNS rebinding),
+ * follow http redirects to wherever they point, apply the operator's
+ * url.insteadOf rewrites and read an SSH configuration whose
+ * Host/Hostname/ProxyCommand entries redirect or execute. So the
+ * clone runs with no inherited git or SSH configuration, only the
+ * https and ssh transports allowed, redirects disabled, and the
+ * destination pinned to addresses ResolvePublicHost validated: for
+ * https through http.curloptResolve after a guarded preflight has
+ * resolved any redirect chain to its validated final repository, for
+ * ssh through a fixed ssh command line that dials the validated
+ * address while verifying the host key under the original name. A
+ * source the operator typed (allowPrivate) keeps the plain clone in
+ * installPackage, with their configuration intact.
+ */
+func confinedGitClone(source: string, gitURL: string, version: string, stage: string): error {
+  var host: string = gitHost(gitURL)
+  if (!validConfinedGitHost(host)) {
+    return error(`unsupported git source ${quote(domain.RedactSource(source))}: invalid host ${quote(host)}`)
+  }
+  var ips: []net.IP
+  var err: error
+  ips, err = store.ResolvePublicHost(host)
+  if (err != null) {
+    return err
+  }
+  var cloneURL: string = gitURL
+  var configArgs: []string = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "-c", "http.followRedirects=false"]
+  var sshCommand: string = ""
+  if (strings.HasPrefix(gitURL, "https://")) {
+    /**
+     * Resolve redirects through the guarded client first and clone
+     * the validated destination directly. If the preflight fails
+     * (private repository, network), clone the original URL: with
+     * followRedirects=false git refuses a redirect instead of
+     * following it somewhere unvalidated.
+     */
+    var finalURL: string
+    var preflightErr: error
+    finalURL, preflightErr = store.GitHTTPSFinalURL(gitURL)
+    if (preflightErr == null) {
+      var finalHost: string = gitHost(finalURL)
+      if (!validConfinedGitHost(finalHost)) {
+        return error(`refusing git redirect to invalid host ${quote(finalHost)}`)
+      }
+      if (!strings.EqualFold(finalHost, host)) {
+        ips, err = store.ResolvePublicHost(finalHost)
+        if (err != null) {
+          return err
+        }
+        host = finalHost
+      }
+      cloneURL = finalURL
+    }
+    if (net.ParseIP(host) == null && !proxyAppliesTo(host)) {
+      var port: string = "443"
+      var parsed, parseErr = url.Parse(cloneURL)
+      if (parseErr == null && parsed.Port() != "") {
+        port = parsed.Port()
+      }
+      var ip: net.IP
+      for (ip of ips) {
+        configArgs = append(configArgs, "-c", `http.curloptResolve=${host}:${port}:${ip.String()}`)
+      }
+    }
+    var helper: string
+    for (helper of operatorCredentialHelpers()) {
+      configArgs = append(configArgs, "-c", "credential.helper="+helper)
+    }
+  } else {
+    /**
+     * ssh -F os.DevNull reads no SSH configuration, so no Host alias,
+     * Hostname or ProxyCommand entry can redirect or execute;
+     * Hostname pins the validated address (closing rebinding) while
+     * HostKeyAlias keeps host-key verification under the original
+     * name, and default identity files and the agent still apply.
+     * Host and address were validated above, so interpolating them
+     * into the command git runs through a shell cannot inject.
+     */
+    sshCommand = `ssh -F ${os.DevNull} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ProxyCommand=none -o ProxyJump=none -o Hostname=${ips[0].String()} -o HostKeyAlias=${host}`
+  }
+  var args: []string = append(configArgs, "clone", "--depth", "1")
+  if (version != "" && version != "latest" && version != "local" && version != "v0.0.0") {
+    args = append(args, "--branch", version)
+  }
+  args = append(args, "--", cloneURL, stage)
+  var cmd = exec.Command("git", args...)
+  cmd.Env = confinedGitEnv(sshCommand)
+  cmd.Stdout = os.Stdout
+  cmd.Stderr = os.Stderr
+  if (err = cmd.Run(); err != null) {
+    return error(`git clone ${domain.RedactSource(source)} failed`, err)
+  }
+  return null
 }
 
 /**
@@ -2937,36 +3162,37 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: I
     if (!gitOK || strings.HasPrefix(gitURL, "-")) {
       return error(`unsupported git source ${quote(domain.RedactSource(source))}: use git+https://, git+ssh:// or git+git@`)
     }
-    if (!ctx.allowPrivate) {
-      var host: string = gitHost(gitURL)
-      if (host == "") {
-        return error(`unsupported git source ${quote(domain.RedactSource(source))}: cannot determine host`)
-      }
-      if (_, err = store.ResolvePublicHost(host); err != null) {
-        return err
-      }
-    }
     if (dep.Version != "" && (strings.HasPrefix(dep.Version, "-") || strings.ContainsAny(dep.Version, " \t\r\n"))) {
       return error(`invalid version ${quote(dep.Version)}`)
     }
-    var args: []string = ["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "--depth", "1"]
-    if (dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0") {
-      args = append(args, "--branch", dep.Version)
-    }
-    args = append(args, "--", gitURL, stage)
-    var cmd = exec.Command("git", args...)
-    /**
-     * Never prompt for credentials (a cloned manifest must not turn
-     * install into a credential prompt) and never put a secret in
-     * argv: credential-bearing sources were rejected above, so
-     * authentication comes from the credential helper or SSH key.
-     */
-    cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-    cmd.Stdout = os.Stdout
-    cmd.Stderr = os.Stderr
-    var errGitClone: error
-    if (errGitClone = cmd.Run(); errGitClone != null) {
-      return error(`git clone ${domain.RedactSource(source)} failed`, errGitClone)
+    if (!ctx.allowPrivate) {
+      // A source from a cloned manifest/lockfile clones confined:
+      // no inherited git/SSH configuration, no redirects, and the
+      // destination pinned to validated public addresses.
+      if (err = confinedGitClone(source, gitURL, dep.Version, stage); err != null) {
+        return err
+      }
+    } else {
+      var args: []string = ["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "--depth", "1"]
+      if (dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0") {
+        args = append(args, "--branch", dep.Version)
+      }
+      args = append(args, "--", gitURL, stage)
+      var cmd = exec.Command("git", args...)
+      /**
+       * Never prompt for credentials and never put a secret in
+       * argv: credential-bearing sources were rejected above, so
+       * authentication comes from the credential helper or SSH key.
+       * The operator's own configuration applies, as they typed the
+       * source themselves.
+       */
+      cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+      cmd.Stdout = os.Stdout
+      cmd.Stderr = os.Stderr
+      var errGitClone: error
+      if (errGitClone = cmd.Run(); errGitClone != null) {
+        return error(`git clone ${domain.RedactSource(source)} failed`, errGitClone)
+      }
     }
   } else if (!isLocalDir && strings.HasPrefix(source, "https://")) {
     var errDownloadArchive: error

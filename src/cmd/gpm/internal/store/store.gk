@@ -482,6 +482,65 @@ func SafeArchiveClient(allowPrivate: bool): *http.Client {
 }
 
 /**
+ * GitHTTPSFinalURL resolves the redirect chain of an https git remote
+ * before git sees it: a GET of <repo>/info/refs?service=git-upload-pack
+ * through SafeArchiveClient, whose dialer pins validated public
+ * addresses and whose redirect guard re-validates every hop (https
+ * only, no embedded credentials, public host). It returns the repository
+ * URL the chain ends at, so the caller can clone that URL directly with
+ * git's own redirect following disabled: a manifest source must not be
+ * able to bounce the clone onto an internal address git would happily
+ * follow to. Any failure (auth challenge, network, a redirect to a
+ * login page or anywhere that is not an info/refs endpoint) is an
+ * error, and the caller falls back to cloning the original URL, still
+ * with redirects disabled, so the fallback can fail but never wander.
+ * No credentials are sent: a private repository answers 401 here and
+ * the real clone authenticates through the operator's credential
+ * helper as before.
+ */
+func GitHTTPSFinalURL(repoURL: string): (finalURL: string, err: error) {
+  var parsed, parseErr = url.Parse(repoURL)
+  if (parseErr != null || parsed.Scheme != "https" || parsed.Host == "") {
+    return "", error(`refusing git source ${quote(domain.RedactSource(repoURL))}: use an https:// URL`)
+  }
+  var probe: *url.URL = &url.URL{
+    Scheme:   parsed.Scheme,
+    Host:     parsed.Host,
+    Path:     strings.TrimSuffix(parsed.Path, "/") + "/info/refs",
+    RawQuery: "service=git-upload-pack",
+  }
+  var client: *http.Client = SafeArchiveClient(false)
+  // A preflight, not the download: failing fast only costs the
+  // redirect shortcut, never safety, because the fallback clone does
+  // not follow redirects either.
+  client.Timeout = 10 * time.Second
+  var response: *http.Response
+  response, err = client.Get(probe.String())
+  if (err != null) {
+    return "", err
+  }
+  defer response.Body.Close()
+  io.Copy(io.Discard, io.LimitReader(response.Body, 65536))
+  var landed: *url.URL = response.Request.URL
+  if (landed.Scheme != "https" || landed.Host == "" || landed.User != null) {
+    return "", error(`refusing git redirect to ${quote(domain.RedactSource(landed.String()))}`)
+  }
+  var path: string = strings.TrimSuffix(landed.Path, "/")
+  if (!strings.HasSuffix(path, "/info/refs")) {
+    return "", error(`git source redirected outside the repository endpoint: ${quote(domain.RedactSource(landed.String()))}`)
+  }
+  var final: *url.URL = &url.URL{
+    Scheme: landed.Scheme,
+    Host:   landed.Host,
+    Path:   strings.TrimSuffix(path, "/info/refs"),
+  }
+  if (final.Path == "") {
+    final.Path = "/"
+  }
+  return final.String(), null
+}
+
+/**
  * downloadModuleZip extracts a Go module proxy zip. Module zips are plain ZIP
  * archives with a top-level module@version directory, unlike the gzipped tar
  * archives accepted by gpm's explicit source specs.
@@ -874,6 +933,7 @@ export {
   DownloadArchive,
   DownloadModuleZip,
   FindCachedPackage,
+  GitHTTPSFinalURL,
   GlobalCacheRoot,
   GlobalHome,
   GlobalLockPath,

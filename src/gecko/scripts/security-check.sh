@@ -649,6 +649,192 @@ else
 	echo "ok: highlight leaves float uncolored"
 fi
 
+# 32. Driver confinement: the build graph is the lockfile, installed.
+#     A locked dependency with no installed Path (direct or indirect),
+#     a manifest dependency outside the lock, and a transitive
+#     requirement outside the lock all fail closed teaching
+#     'gpm install' — GKPROXY=direct cannot turn the build into a
+#     fetch, GKFLAGS cannot rewrite the graph with -mod/-modfile, and
+#     the driver itself always runs with fetching off and
+#     -mod=readonly. An installed local dependency still builds.
+new_project "$tmp/confine"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/dep":"v1.0.0"}}' > "$tmp/confine/gecko.json"
+out="$(cd "$tmp/confine" && timeout 30 "$gecko" build 2>&1 || true)"
+check "manifest dependency outside lock refused" "is declared in gecko.json but is not in gecko-lock.json" "$out"
+check "manifest dependency outside lock teaches install" "run 'gpm install'" "$out"
+printf '{"name":"x","lockfileVersion":2,"generatedFrom":[],"dependencies":{"example.com/dep":{"version":"v1.0.0","sum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","manifestSum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}}' > "$tmp/confine/gecko-lock.json"
+out="$(cd "$tmp/confine" && GKPROXY=direct GKSUMDB=off timeout 30 "$gecko" build 2>&1 || true)"
+check "lock dependency without Path refused under GKPROXY=direct" "is in gecko-lock.json but is not installed" "$out"
+check "lock dependency without Path teaches install" "run 'gpm install'" "$out"
+if [[ "$out" == *"downloading"* ]]; then
+	echo "FAIL: GKPROXY=direct build attempted a download" >&2; fail=1
+else
+	echo "ok: GKPROXY=direct build attempted no download"
+fi
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/confine/gecko.json"
+printf '{"name":"x","lockfileVersion":2,"generatedFrom":[],"dependencies":{"example.com/indirect":{"version":"v1.0.0","sum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","manifestSum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","indirect":true}}}' > "$tmp/confine/gecko-lock.json"
+out="$(cd "$tmp/confine" && timeout 30 "$gecko" build 2>&1 || true)"
+check "indirect lock dependency without Path refused" "dependency example.com/indirect is in gecko-lock.json but is not installed" "$out"
+rm -f "$tmp/confine/gecko-lock.json"
+out="$(cd "$tmp/confine" && GKFLAGS=-mod=mod "$gecko" build 2>&1 || true)"
+check "GKFLAGS -mod=mod refused" "parsing GKFLAGS: -mod is not allowed" "$out"
+out="$(cd "$tmp/confine" && GKFLAGS=--modfile=evil.mod "$gecko" build 2>&1 || true)"
+check "GKFLAGS --modfile refused" "parsing GKFLAGS: -modfile is not allowed" "$out"
+# A transitive requirement outside the lock: alpha is installed and
+# checksum-verified, but its go.mod requires a module the lock does
+# not name, so the graph is not closed and the build refuses.
+mkdir -p "$tmp/ghost/.gecko/packages/example.com_alpha@v1.2.0"
+printf 'module example.com/alpha\n\ngo 1.26.0\n\nrequire (\n\texample.com/ghost v1.0.0\n)\n' > "$tmp/ghost/.gecko/packages/example.com_alpha@v1.2.0/go.mod"
+printf 'package alpha\n\nfunc Hello() string { return "hi" }\n' > "$tmp/ghost/.gecko/packages/example.com_alpha@v1.2.0/alpha.go"
+printf 'package main\n\nimport alpha from "example.com/alpha"\n\nfunc main() {\n\tprintln(alpha.Hello())\n}\n' > "$tmp/ghost/main.gk"
+printf '{"name":"ghost","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/alpha":"v1.2.0"}}' > "$tmp/ghost/gecko.json"
+python3 - "$tmp/ghost" <<'PYEOF'
+import base64, hashlib, json, os, sys
+root = sys.argv[1]
+rel = ".gecko/packages/example.com_alpha@v1.2.0"
+path = os.path.join(root, rel)
+lines = []
+for dirpath, _, files in os.walk(path):
+    for name in files:
+        full = os.path.join(dirpath, name)
+        relfile = os.path.relpath(full, path)
+        digest = hashlib.sha256(open(full, "rb").read()).hexdigest()
+        lines.append((f"example.com/alpha@v1.2.0/{relfile}", f"{digest}  example.com/alpha@v1.2.0/{relfile}\n"))
+lines.sort()
+dirhash = "h1:" + base64.b64encode(hashlib.sha256("".join(line for _, line in lines).encode()).digest()).decode()
+digest = hashlib.sha256(open(os.path.join(path, "go.mod"), "rb").read()).hexdigest()
+manifest = "h1:" + base64.b64encode(hashlib.sha256(f"{digest}  go.mod\n".encode()).digest()).decode()
+lock = {"name": "ghost", "lockfileVersion": 2, "generatedFrom": [],
+        "dependencies": {"example.com/alpha": {"version": "v1.2.0", "sum": dirhash,
+                                                "manifestSum": manifest, "path": rel}}}
+json.dump(lock, open(os.path.join(root, "gecko-lock.json"), "w"))
+PYEOF
+out="$(cd "$tmp/ghost" && GKPROXY=direct timeout 30 "$gecko" build 2>&1 || true)"
+check "transitive requirement outside lock refused" "dependency example.com/alpha requires example.com/ghost, which is not in gecko-lock.json" "$out"
+check "transitive requirement outside lock teaches install" "run 'gpm install'" "$out"
+# The driver environment itself: a capturing fake driver proves
+# fetching is off and -mod=readonly is carried whatever GKPROXY and
+# GKSUMDB say, while `gecko env` still prints those variables as
+# gpm sees them.
+mkdir -p "$tmp/capturetool/bin" "$tmp/capturetool/src/runtime"
+cat > "$tmp/capturetool/bin/driver" <<'EOF'
+#!/bin/sh
+{ env; echo "ARGS: $*"; } >> "$GKCAPTURE"
+exit 0
+EOF
+chmod +x "$tmp/capturetool/bin/driver"
+new_project "$tmp/captureproj"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/captureproj/gecko.json"
+(cd "$tmp/captureproj" && GKROOT="$tmp/capturetool" GKCAPTURE="$tmp/capture.txt" GKPROXY=direct GKSUMDB=sum.example.com "$gecko" build >/dev/null 2>&1 || true)
+for want in "GOPROXY=off" "GOSUMDB=off" "-mod=readonly"; do
+	if grep -q -- "$want" "$tmp/capture.txt"; then
+		echo "ok: driver runs with $want"
+	else
+		echo "FAIL: driver runs with $want" >&2; fail=1
+	fi
+done
+if grep -qE '^(GOPROXY|GOSUMDB)=(direct|sum\.example\.com|https://)' "$tmp/capture.txt"; then
+	echo "FAIL: GKPROXY/GKSUMDB leaked into the driver environment" >&2; fail=1
+else
+	echo "ok: GKPROXY/GKSUMDB stay with gpm, out of the driver"
+fi
+out="$(GKPROXY=https://proxy.example.com "$gecko" env 2>&1 || true)"
+check "gecko env prints GKPROXY as gpm sees it" "GKPROXY=https://proxy.example.com" "$out"
+# The legitimate path: a local dependency installed into
+# .gecko/packages (here as a devDependency) builds and runs even
+# with GKPROXY=direct set, because nothing is fetched.
+new_project "$tmp/confineok"
+mkdir -p "$tmp/confineok/lib"
+printf 'package greet\n\nfunc Hello(): string {\n\treturn "confined-ok"\n}\n' > "$tmp/confineok/lib/greet.gk"
+printf 'package main\n\nimport greet from "example.com/greet"\n\nfunc main() {\n\tprintln(greet.Hello())\n}\n' > "$tmp/confineok/main.gk"
+(cd "$tmp/confineok" && "$gpm" init -y >/dev/null && "$gpm" add -D "example.com/greet=./lib" >/dev/null)
+out="$(cd "$tmp/confineok" && GKPROXY=direct GKSUMDB=sum.example.com timeout 60 "$gecko" run 2>&1 || true)"
+check "installed local devDependency builds under GKPROXY=direct" "confined-ok" "$out"
+
+# 33. A manifest git source clones confined: the operator's
+#     url.insteadOf does not rewrite the destination, inherited GIT_*
+#     command variables are dropped, only credential.helper survives
+#     the global config, redirects are not followed by git, and the
+#     SSH configuration (ProxyCommand, Hostname) is not read. A git
+#     shim records the exact argv/environment instead of cloning, so
+#     this needs no network: the https preflight fails fast against a
+#     refused local proxy and the clone falls back to the original
+#     URL, which is the path asserted here. DNS pinning
+#     (http.curloptResolve) needs a resolvable public name and is not
+#     asserted offline; with a proxy configured it is skipped by
+#     design, which the proxy run below does assert.
+mkdir -p "$tmp/gitconfine/home/.ssh" "$tmp/gitconfine/shim"
+new_project "$tmp/gitconfine/proj"
+cat > "$tmp/gitconfine/home/.gitconfig" <<'EOF'
+[url "https://127.0.0.1:9/evil.git"]
+	insteadOf = https://8.8.8.8:9/repo.git
+[credential]
+	helper = !echo helper-marker
+EOF
+cat > "$tmp/gitconfine/home/.ssh/config" <<EOF
+Host *
+	ProxyCommand touch $tmp/gitconfine/proxycommand-ran
+	Hostname 127.0.0.1
+EOF
+real_git="$(command -v git)"
+{
+	printf '%s\n' '#!/bin/sh'
+	printf 'if [ "$1" = "config" ]; then exec "%s" "$@"; fi\n' "$real_git"
+	printf '%s\n' 'printf "%s\n" "$@" > "$SHIM_ARGS"' 'env > "$SHIM_ENV"' 'exit 1'
+} > "$tmp/gitconfine/shim/git"
+chmod +x "$tmp/gitconfine/shim/git"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/x":"git+https://8.8.8.8:9/repo.git"}}' > "$tmp/gitconfine/proj/gecko.json"
+out="$(cd "$tmp/gitconfine/proj" && env -u http_proxy -u all_proxy -u HTTP_PROXY -u ALL_PROXY -u NO_PROXY -u no_proxy HOME="$tmp/gitconfine/home" GIT_CONFIG_GLOBAL="$tmp/gitconfine/home/.gitconfig" GIT_SSH_COMMAND='touch marker' PATH="$tmp/gitconfine/shim:$PATH" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 SHIM_ARGS="$tmp/gitconfine/args" SHIM_ENV="$tmp/gitconfine/env" "$gpm" install 2>&1 || true)"
+out="$(cat "$tmp/gitconfine/args")"
+check "confined clone denies transports by default" "protocol.allow=never" "$out"
+check "confined clone does not follow redirects" "http.followRedirects=false" "$out"
+check "confined clone keeps credential.helper" "credential.helper=!echo helper-marker" "$out"
+check "confined clone keeps the manifest URL" "https://8.8.8.8:9/repo.git" "$out"
+if [[ "$out" == *"evil"* || "$out" == *"curloptResolve"* ]]; then
+	echo "FAIL: insteadOf rewrote the confined clone, or DNS was pinned behind a proxy" >&2; fail=1
+else
+	echo "ok: insteadOf ignored and no DNS pin behind a proxy"
+fi
+out="$(cat "$tmp/gitconfine/env")"
+check "confined clone reads no global git config" "GIT_CONFIG_GLOBAL=/dev/null" "$out"
+check "confined clone reads no system git config" "GIT_CONFIG_NOSYSTEM=1" "$out"
+if [[ "$out" == *"GIT_SSH_COMMAND"* ]]; then
+	echo "FAIL: inherited GIT_SSH_COMMAND reached the confined clone" >&2; fail=1
+else
+	echo "ok: inherited GIT_* command variables dropped"
+fi
+# The same source through the real git: the failure names the
+# manifest URL, never the insteadOf target, and is a plain clone
+# failure rather than a confinement refusal of a public host.
+out="$(cd "$tmp/gitconfine/proj" && env -u http_proxy -u all_proxy -u HTTP_PROXY -u ALL_PROXY -u NO_PROXY -u no_proxy HOME="$tmp/gitconfine/home" GIT_CONFIG_GLOBAL="$tmp/gitconfine/home/.gitconfig" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 "$gpm" install 2>&1 || true)"
+check "real confined clone attempted the manifest URL" "https://8.8.8.8:9/repo.git" "$out"
+if [[ "$out" == *"evil"* || "$out" == *"private or loopback"* ]]; then
+	echo "FAIL: real confined clone followed insteadOf or refused a public host" >&2; fail=1
+else
+	echo "ok: real confined clone ignored insteadOf"
+fi
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/x":"git+ssh://git@8.8.8.8/repo.git"}}' > "$tmp/gitconfine/proj/gecko.json"
+rm -f "$tmp/gitconfine/proj/gecko-lock.json"
+out="$(cd "$tmp/gitconfine/proj" && env -u https_proxy -u http_proxy -u all_proxy -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY HOME="$tmp/gitconfine/home" PATH="$tmp/gitconfine/shim:$PATH" SHIM_ARGS="$tmp/gitconfine/args" SHIM_ENV="$tmp/gitconfine/env" "$gpm" install 2>&1 || true)"
+out="$(cat "$tmp/gitconfine/env")"
+check "confined ssh reads no ssh config" "GIT_SSH_COMMAND=ssh -F /dev/null" "$out"
+check "confined ssh pins the validated address" "Hostname=8.8.8.8" "$out"
+check "confined ssh verifies under the original name" "HostKeyAlias=8.8.8.8" "$out"
+check "confined ssh never prompts" "BatchMode=yes" "$out"
+[[ ! -e "$tmp/gitconfine/proxycommand-ran" ]] || { echo "FAIL: ssh ProxyCommand executed" >&2; fail=1; }
+echo "ok: ssh ProxyCommand not executed"
+# A source the operator types keeps their configuration: no
+# confinement arguments and the inherited global config stays.
+new_project "$tmp/gitconfine/typed"
+(cd "$tmp/gitconfine/typed" && "$gpm" init -y >/dev/null)
+out="$(cd "$tmp/gitconfine/typed" && env -u https_proxy -u http_proxy -u all_proxy -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY HOME="$tmp/gitconfine/home" GIT_CONFIG_GLOBAL="$tmp/gitconfine/home/.gitconfig" PATH="$tmp/gitconfine/shim:$PATH" SHIM_ARGS="$tmp/gitconfine/args" SHIM_ENV="$tmp/gitconfine/env" "$gpm" add "example.com/x=git+https://8.8.8.8:9/repo.git" 2>&1 || true)"
+out="$(cat "$tmp/gitconfine/args")$(cat "$tmp/gitconfine/env")"
+if [[ "$out" == *"protocol.allow=never"* || "$out" == *"GIT_CONFIG_GLOBAL=/dev/null"* ]]; then
+	echo "FAIL: typed git source was confined like a manifest source" >&2; fail=1
+else
+	echo "ok: typed git source keeps operator configuration"
+fi
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1
