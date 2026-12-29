@@ -52,6 +52,7 @@ interface SourceUnit {
 interface FormattedFile {
 	path: string
 	formatted: []byte
+	perm: os.FileMode
 }
 
 /**
@@ -171,10 +172,24 @@ func (s: *Service) Fmt(args: []string): error {
 	 * Validate and format every file before writing any of them, so a
 	 * file that is not Gecko source (garbage, binary, no package
 	 * clause) fails the whole run and -w leaves every file untouched.
+	 * The symlink check belongs to this phase too: refusing the
+	 * third file after writing the first two is a partial write.
 	 */
 	var outputs: []FormattedFile = []FormattedFile{}
 	var path: string
 	for (path of files) {
+		var perm: os.FileMode = 0o644
+		if (*writeFlag) {
+			var info: os.FileInfo
+			info, err__gk2 = os.Lstat(path)
+			if (err__gk2 != null) {
+				return err__gk2
+			}
+			if (info.Mode()&os.ModeSymlink != 0) {
+				return error(`refusing to format through symlink ${path}`)
+			}
+			perm = info.Mode().Perm()
+		}
 		var data: []byte
 		data, err__gk2 = os.ReadFile(path)
 		if (err__gk2 != null) {
@@ -188,7 +203,7 @@ func (s: *Service) Fmt(args: []string): error {
 		if (err__gk2 != null) {
 			return err__gk2
 		}
-		outputs = append(outputs, FormattedFile{path: path, formatted: frontend.Print(data, file)})
+		outputs = append(outputs, FormattedFile{path: path, formatted: frontend.Print(data, file), perm: perm})
 	}
 	var output: FormattedFile
 	for (output of outputs) {
@@ -219,7 +234,7 @@ func (s: *Service) Fmt(args: []string): error {
 			os.Remove(tmpName)
 			return err__gk2
 		}
-		if (err__gk2 = tmp.Chmod(info.Mode().Perm()); err__gk2 != null) {
+		if (err__gk2 = tmp.Chmod(output.perm); err__gk2 != null) {
 			tmp.Close()
 			os.Remove(tmpName)
 			return err__gk2
@@ -505,6 +520,10 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 	}
 	var output: string = *outputFlag
 	if (len(mainDirs) == 1) {
+		// A manifest-derived output stays confined to the project
+		// after symlink resolution; an explicit -o is the
+		// operator's choice and is not restricted.
+		var manifestOutput: bool = output == "" && !doRun
 		if (output == "") {
 			if (doRun) {
 				output = filepath.Join(staged.work, "gecko-run")
@@ -515,6 +534,11 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 		output, err = filepath.Abs(output)
 		if (err != null) {
 			return err
+		}
+		if (manifestOutput) {
+			if (err = project.ValidateProjectOutput(load.configPath, output); err != null) {
+				return err
+			}
 		}
 		if (err = os.MkdirAll(filepath.Dir(output), 0o755); err != null) {
 			return err

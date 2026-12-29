@@ -639,13 +639,76 @@ func RedactSource(source: string): string {
     }
   }
   parsed.RawQuery = query.Encode()
+  if (parsed.Fragment != "") {
+    parsed.Fragment = redactFragment(parsed.Fragment)
+    parsed.RawFragment = ""
+  }
   return prefix + parsed.String()
 }
 
-// sensitiveQueryKey reports whether a URL query key commonly carries a secret.
+/**
+ * sensitiveQueryKey reports whether a URL query (or fragment) key
+ * commonly carries a secret. It matches by containment, not only by
+ * exact name: my_token, authToken, client-secret and x-api-key are
+ * the same credential under a longer name, and an exact-name list
+ * leaks every spelling it did not enumerate. Over-redacting a
+ * display string is harmless; leaking one is not.
+ */
 func sensitiveQueryKey(key: string): bool {
-  switch (strings.ToLower(key)) {
-    case "token", "access_token", "api_key", "apikey", "key", "password", "passwd", "secret", "signature", "sig", "auth", "credential", "x-amz-signature", "x-amz-credential", "x-amz-security-token": {
+  var lower = strings.ToLower(key)
+  if (lower == "sig") {
+    return true
+  }
+  var word: string
+  for (word of []string{"token", "secret", "key", "auth", "password", "passwd", "credential", "signature"}) {
+    if (strings.Contains(lower, word)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * redactFragment redacts credential values carried in a URL
+ * fragment (#access_token=...), which is the same secret in a
+ * different component: key=value pairs redact by key, and a bare
+ * fragment naming a credential redacts whole.
+ */
+func redactFragment(fragment: string): string {
+  var values, err = url.ParseQuery(fragment)
+  if (err == null && len(values) > 0) {
+    var changed = false
+    var key: string
+    for (key in values) {
+      if (sensitiveQueryKey(key)) {
+        values.Set(key, "redacted")
+        changed = true
+      }
+    }
+    if (changed) {
+      return values.Encode()
+    }
+  }
+  var lower = strings.ToLower(fragment)
+  var word: string
+  for (word of []string{"token", "secret", "auth", "password", "credential"}) {
+    if (strings.Contains(lower, word)) {
+      return "redacted"
+    }
+  }
+  return fragment
+}
+
+// fragmentHasCredential reports whether a URL fragment carries a
+// credential as a key=value pair.
+func fragmentHasCredential(fragment: string): bool {
+  var values, err = url.ParseQuery(fragment)
+  if (err != null) {
+    return false
+  }
+  var key: string
+  for (key in values) {
+    if (sensitiveQueryKey(key)) {
       return true
     }
   }
@@ -683,6 +746,9 @@ func ValidateSource(source: string): error {
     if (sensitiveQueryKey(key)) {
       return error(`refusing package source with a credential in the query string: ${quote(RedactSource(source))}; signed or token URLs must not be recorded in the manifest or lockfile`)
     }
+  }
+  if (fragmentHasCredential(parsed.Fragment)) {
+    return error(`refusing package source with a credential in the fragment: ${quote(RedactSource(source))}; signed or token URLs must not be recorded in the manifest or lockfile`)
   }
   return null
 }

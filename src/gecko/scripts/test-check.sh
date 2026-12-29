@@ -220,6 +220,116 @@ out="$(run_gecko "$proj" test -timeout 200ms 2>&1)"
 code=$?
 check "timeout fails the case" 1 "$code" "timeout after 200ms" "$out"
 
+# 6a. A forged summary on stdout does not count: counts travel
+#     through the summary file, so printing one and exiting early is
+#     a failure, never 99 passes.
+proj="$tmp/forged"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func TestFake() {
+	println("gecko-test: passed=99 failed=0 filtered=0 time=1ms")
+	os.Exit(0)
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "forged stdout summary rejected" 1 "$code" "before reporting" "$out"
+check "forged stdout summary not counted" 1 "$code" "Tests: 0 passed, 1 failed" "$out"
+
+# 6a2. Even a summary written to the channel must agree with the
+#      exit code and parse strictly: a non-zero exit reporting zero
+#      failures, and a non-numeric count, are both failures.
+proj="$tmp/inconsistent"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func TestFake() {
+	os.WriteFile(os.Getenv("GECKO_TEST_SUMMARY_FILE"), []byte("gecko-test: passed=1 failed=0 filtered=0 time=1ms\n"), 0o600)
+	os.Exit(1)
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "exit 1 with zero failures rejected" 1 "$code" "reported no failures" "$out"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func TestFake() {
+	os.WriteFile(os.Getenv("GECKO_TEST_SUMMARY_FILE"), []byte("gecko-test: passed=abc failed=0 filtered=0 time=1ms\n"), 0o600)
+	os.Exit(0)
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "non-numeric count rejected, not zero" 1 "$code" "before reporting" "$out"
+check "non-numeric count not counted as pass" 1 "$code" "Tests: 0 passed, 1 failed" "$out"
+
+# 6a3. A binary stuck outside any Test function (here: init) is
+#      killed by the CLI's global deadline instead of hanging the
+#      run past -timeout forever.
+proj="$tmp/inithang"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import time from "time"
+
+func init() {
+	time.Sleep(30 * time.Second)
+}
+
+func TestOk() {
+}
+EOF
+start_s=$SECONDS
+out="$(run_gecko "$proj" test -timeout 200ms 2>&1)"
+code=$?
+elapsed=$((SECONDS - start_s))
+check "init hang killed by global deadline" 1 "$code" "timed out after" "$out"
+if [[ "$elapsed" -lt 25 ]]; then
+	echo "ok: init hang bounded (${elapsed}s)"
+else
+	echo "FAIL: init hang bounded (${elapsed}s)" >&2
+	fail=1
+fi
+
+# 6a4. Flooding output is capped, not buffered without bound, and
+#      the counts stay exact through the summary channel.
+proj="$tmp/flood"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+func TestFlood() {
+	println(strings.Repeat("x", 20000000))
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "flood output truncated" 0 "$code" "output truncated at 8388608 bytes" "$out"
+check "flood counts stay exact" 0 "$code" "Tests: 1 passed, 0 failed" "$out"
+if [[ "${#out}" -lt 10000000 ]]; then
+	echo "ok: flood output bounded (${#out} bytes)"
+else
+	echo "FAIL: flood output bounded (${#out} bytes)" >&2
+	fail=1
+fi
+
 # 6b. describe at the top level teaches the Test<Name> wrapper
 #     instead of only reporting that no test functions exist.
 proj="$tmp/toplevel"
@@ -774,6 +884,53 @@ check "cache clean refuses symlink" 1 "$code" "it is a symlink" "$out"
 out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE=off "$gecko" cache clean 2>&1)"
 code=$?
 check "cache clean off" 0 "$code" "disabled by GKCACHE=off" "$out"
+# GKCACHE naming an arbitrary directory is refused, not emptied.
+mkdir -p "$tmp/docs"
+printf 'keep\n' >"$tmp/docs/keep.txt"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/docs" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean refuses arbitrary GKCACHE" 1 "$code" "does not look like a Gecko build cache" "$out"
+if [[ -f "$tmp/docs/keep.txt" ]]; then
+	echo "ok: arbitrary GKCACHE left untouched"
+else
+	echo "FAIL: arbitrary GKCACHE left untouched" >&2
+	fail=1
+fi
+# A bare "gecko" directory name (a checkout) is not a cache shape.
+mkdir -p "$tmp/gecko"
+printf 'keep\n' >"$tmp/gecko/keep.txt"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/gecko" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean refuses bare gecko directory" 1 "$code" "does not look like a Gecko build cache" "$out"
+if [[ -f "$tmp/gecko/keep.txt" ]]; then
+	echo "ok: bare gecko directory left untouched"
+else
+	echo "FAIL: bare gecko directory left untouched" >&2
+	fail=1
+fi
+# A cache that does not exist yet cleans successfully.
+out="$(env -i HOME="$tmp/nohome2" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/missing/cache-gecko" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean missing cache succeeds" 0 "$code" "already empty" "$out"
+# A GKCACHE named for the cache, and one carrying the driver's
+# marker files, both clean normally.
+mkdir -p "$tmp/custom/cache-gecko" "$tmp/plaincache"
+head -c 1000 /dev/zero >"$tmp/custom/cache-gecko/entry"
+head -c 1000 /dev/zero >"$tmp/plaincache/entry"
+printf 'trim\n' >"$tmp/plaincache/trim.txt"
+printf 'cache\n' >"$tmp/plaincache/README"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/custom/cache-gecko" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean cache-gecko segment" 0 "$code" "freed" "$out"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/plaincache" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean marker files" 0 "$code" "freed" "$out"
+if [[ ! -e "$tmp/custom/cache-gecko/entry" && ! -e "$tmp/plaincache/entry" ]]; then
+	echo "ok: named and marked caches emptied"
+else
+	echo "FAIL: named and marked caches emptied" >&2
+	fail=1
+fi
 out="$(run_gecko "$tmp" cache bogus 2>&1)"
 code=$?
 check "cache unknown action" 1 "$code" "unknown cache action" "$out"

@@ -428,11 +428,121 @@ func NormalizeManifestPaths(cfg: *Config, path: string): error {
 		if (err != null || PathEscapes(rel)) {
 			return error(`invalid ${labels[i]} ${quote(value)} in ${path}: path escapes the project`)
 		}
+		/**
+		 * Lexical confinement is not enough: a cloned repository
+		 * can ship main or outDir as (or under) a symlink to
+		 * outside the project, and the lexical path still looks
+		 * confined. Resolve every existing symlink component —
+		 * including a dangling final link, whose target a later
+		 * MkdirAll would create outside — and confine the result.
+		 */
+		var resolvedBase: string = resolvePathLoose(base)
+		var resolvedTarget: string = resolvePathLoose(filepath.Join(base, cleaned))
+		var resolvedRel: string
+		resolvedRel, err = filepath.Rel(resolvedBase, resolvedTarget)
+		if (err != null || PathEscapes(resolvedRel)) {
+			return error(`invalid ${labels[i]} ${quote(value)} in ${path}: path escapes the project through a symlink`)
+		}
 		if (i == 0) {
 			cfg.Main = filepath.ToSlash(cleaned)
 		} else {
 			cfg.OutDir = filepath.ToSlash(cleaned)
 		}
+	}
+	return null
+}
+
+/**
+ * resolvePathLoose resolves symlinks component by component like
+ * filepath.EvalSymlinks, but keeps going where EvalSymlinks stops:
+ * a dangling symlink component resolves to its (not yet existing)
+ * target, and a missing tail is appended lexically after the
+ * resolved prefix. Confinement checks need exactly that, because
+ * the write that follows creates the missing tail wherever the
+ * resolved path points.
+ */
+func resolvePathLoose(path: string): string {
+	var current: string = filepath.Clean(path)
+	if (!filepath.IsAbs(current)) {
+		var abs: string
+		var err: error
+		abs, err = filepath.Abs(current)
+		if (err == null) {
+			current = abs
+		}
+	}
+	var hops: int = 0
+	for (hops < 40) {
+		hops++
+		var volume: string = filepath.VolumeName(current)
+		var rest: string = strings.TrimPrefix(current, volume)
+		var parts: []string = strings.Split(rest, string(os.PathSeparator))
+		var resolved: string = volume + string(os.PathSeparator)
+		var restarted: bool = false
+		var i: int = 0
+		for (i = 0; i < len(parts); i++) {
+			var part: string = parts[i]
+			if (part == "" || part == ".") {
+				continue
+			}
+			var candidate: string = filepath.Join(resolved, part)
+			var info: os.FileInfo
+			var err: error
+			info, err = os.Lstat(candidate)
+			if (err != null) {
+				var j: int = 0
+				for (j = i; j < len(parts); j++) {
+					if (parts[j] != "" && parts[j] != ".") {
+						resolved = filepath.Join(resolved, parts[j])
+					}
+				}
+				return resolved
+			}
+			if (info.Mode()&os.ModeSymlink != 0) {
+				var target: string
+				target, err = os.Readlink(candidate)
+				if (err != null) {
+					return current
+				}
+				if (!filepath.IsAbs(target)) {
+					target = filepath.Join(resolved, target)
+				}
+				var j: int = 0
+				for (j = i + 1; j < len(parts); j++) {
+					if (parts[j] != "" && parts[j] != ".") {
+						target = filepath.Join(target, parts[j])
+					}
+				}
+				current = filepath.Clean(target)
+				restarted = true
+				break
+			}
+			resolved = candidate
+		}
+		if (!restarted) {
+			return resolved
+		}
+	}
+	return current
+}
+
+/**
+ * ValidateProjectOutput confines a manifest-derived build output
+ * (the default bin/ or outDir location, never an explicit -o) to
+ * the project after resolving symlinks on the parent and the
+ * destination itself: an output file planted as a symlink must not
+ * make a plain `gecko build` overwrite its target outside the
+ * project.
+ */
+func ValidateProjectOutput(configPath: string, output: string): error {
+	var base: string = filepath.Dir(configPath)
+	var resolvedBase: string = resolvePathLoose(base)
+	var resolvedOutput: string = resolvePathLoose(output)
+	var rel: string
+	var err: error
+	rel, err = filepath.Rel(resolvedBase, resolvedOutput)
+	if (err != null || rel == "." || PathEscapes(rel)) {
+		return error(`refusing to write build output ${quote(output)}: it resolves outside the project through a symlink; fix the symlink or pass -o explicitly`)
 	}
 	return null
 }
@@ -574,6 +684,17 @@ func portableDeps(deps: map[string]Dependency, lockDir: string): map[string]Depe
  */
 func LoadLock(configPath: string, cfg: *Config): (lock: Lock, err: error) {
 	var path: string = LockPathFor(configPath)
+	/**
+	 * The same 4 MiB bound the build staging and the global
+	 * lockfile apply: a lockfile is a small index, and an
+	 * unbounded read of a planted one is a memory denial of
+	 * service in every command that opens the project.
+	 */
+	var info: os.FileInfo
+	info, err = os.Stat(path)
+	if (err == null && info.Size() > 4194304) {
+		return Lock{}, error(`invalid ${path}: lockfile is too large`)
+	}
 	var data: []byte
 	data, err = os.ReadFile(path)
 	if (errors.Is(err, os.ErrNotExist)) {
@@ -581,6 +702,9 @@ func LoadLock(configPath: string, cfg: *Config): (lock: Lock, err: error) {
 	}
 	if (err != null) {
 		return Lock{}, err
+	}
+	if (len(data) > 4194304) {
+		return Lock{}, error(`invalid ${path}: lockfile is too large`)
 	}
 	if (err = json.Unmarshal(data, &lock); err != null) {
 		return Lock{}, error(`invalid ${path}`, err)
@@ -997,6 +1121,7 @@ export {
 	SourceRoot,
 	SourceRootAbs,
 	ValidateModulePath,
+	ValidateProjectOutput,
 	VerifyDependencyDir,
 	WriteJSON,
 }
