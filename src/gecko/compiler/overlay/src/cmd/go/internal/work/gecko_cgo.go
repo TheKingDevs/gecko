@@ -266,9 +266,11 @@ func lexGecko(src []byte) []*gkTok {
 	return toks
 }
 
-// scanGeckoTemplate returns the offset just past a backquoted string,
-// following ${...} interpolations so nested templates and strings do
-// not end it early.
+/**
+ * scanGeckoTemplate returns the offset just past a backquoted string,
+ * following ${...} interpolations so nested templates and strings do
+ * not end it early.
+ */
 func scanGeckoTemplate(src []byte, i int) int {
 	i++ // opening backquote
 	for i < len(src) {
@@ -692,9 +694,11 @@ func (tr *gkTranslator) findTop(start, end int, text string) int {
 	return -1
 }
 
-// walk translates sig tokens [start, end). Handlers advance the index
-// past the header they consumed; bodies and initializers are walked
-// token by token so nested constructs are translated in place.
+/**
+ * walk translates sig tokens [start, end). Handlers advance the index
+ * past the header they consumed; bodies and initializers are walked
+ * token by token so nested constructs are translated in place.
+ */
 func (tr *gkTranslator) walk(start, end int) {
 	for i := start; i < end && tr.err == nil; {
 		tok := tr.tok(i)
@@ -916,9 +920,11 @@ func (tr *gkTranslator) translateCase(i, end int) int {
 	return end
 }
 
-// translateImport rewrites `import name from "path"` to the Go spelling
-// and resolves manifest aliases/short imports through geckoalias, the
-// same map the compiler and loader use.
+/**
+ * translateImport rewrites `import name from "path"` to the Go spelling
+ * and resolves manifest aliases/short imports through geckoalias, the
+ * same map the compiler and loader use.
+ */
 func (tr *gkTranslator) translateImport(i, end int) int {
 	j := i + 1
 	if j >= end {
@@ -975,9 +981,11 @@ func (tr *gkTranslator) resolveImportPath(i int) {
 	}
 }
 
-// translateExport drops the export spelling. An exported name is
-// capitalized in the compiled package, so a lowercase export would
-// need a rename the other files already expect; that is refused.
+/**
+ * translateExport drops the export spelling. An exported name is
+ * capitalized in the compiled package, so a lowercase export would
+ * need a rename the other files already expect; that is refused.
+ */
 func (tr *gkTranslator) translateExport(i, end int) int {
 	if tr.depth != 0 {
 		tr.unsupported(i, "export inside a function")
@@ -1119,9 +1127,11 @@ func (tr *gkTranslator) translateInterfaceSpecs(start, end int) {
 	}
 }
 
-// splitSpecs splits declaration specs separated by commas, semicolons
-// or newlines at nesting depth zero. Separating commas become
-// semicolons, which Go field/method lists accept.
+/**
+ * splitSpecs splits declaration specs separated by commas, semicolons
+ * or newlines at nesting depth zero. Separating commas become
+ * semicolons, which Go field/method lists accept.
+ */
 func (tr *gkTranslator) splitSpecs(start, end int) [][2]int {
 	var specs [][2]int
 	depth := 0
@@ -1205,9 +1215,11 @@ func (tr *gkTranslator) translateTypeSpec(start, end int) {
 	}
 }
 
-// specEnd finds the end of a declaration spec starting at start: the
-// first newline at depth zero that does not continue the spec, a
-// semicolon, or end.
+/**
+ * specEnd finds the end of a declaration spec starting at start: the
+ * first newline at depth zero that does not continue the spec, a
+ * semicolon, or end.
+ */
 func (tr *gkTranslator) specEnd(start, end int) int {
 	depth := 0
 	for i := start; i < end; i++ {
@@ -1280,9 +1292,11 @@ func (tr *gkTranslator) translateFunc(i, end int) int {
 	return next
 }
 
-// translateSignature translates a parameter list at sig index open and
-// the optional `: Result` after it, returning the sig index just past
-// the signature and whether a result was declared.
+/**
+ * translateSignature translates a parameter list at sig index open and
+ * the optional `: Result` after it, returning the sig index just past
+ * the signature and whether a result was declared.
+ */
 func (tr *gkTranslator) translateSignature(open, end int, pending *gkPending) (int, bool) {
 	close := tr.matchSig(open)
 	if close < 0 || close >= end {
@@ -1307,9 +1321,11 @@ func (tr *gkTranslator) translateSignature(open, end int, pending *gkPending) (i
 	return typeEnd, true
 }
 
-// translateParams rewrites `name: Type` parameters between the parens
-// at open/close. A nil pending means the names are not registered
-// (interface method specs).
+/**
+ * translateParams rewrites `name: Type` parameters between the parens
+ * at open/close. A nil pending means the names are not registered
+ * (interface method specs).
+ */
 func (tr *gkTranslator) translateParams(open, close int, pending *gkPending) {
 	if open+1 >= close {
 		return
@@ -1563,9 +1579,11 @@ name:
 	return i
 }
 
-// translateVarConst handles var/const declarations. In a header
-// (for/if/switch initializer) the declaration becomes a short
-// declaration, which is the only spelling Go allows there.
+/**
+ * translateVarConst handles var/const declarations. In a header
+ * (for/if/switch initializer) the declaration becomes a short
+ * declaration, which is the only spelling Go allows there.
+ */
 func (tr *gkTranslator) translateVarConst(i, end int, header bool) int {
 	j := i + 1
 	if tr.text(j) == "(" {
@@ -1583,9 +1601,11 @@ func (tr *gkTranslator) translateVarConst(i, end int, header bool) int {
 	return specEnd
 }
 
-// translateVarSpec translates one `names [: Type] [= values]` spec.
-// kw is the sig index of the var/const keyword (for grouped specs it
-// is shared and only rewritten once, by the first spec).
+/**
+ * translateVarSpec translates one `names [: Type] [= values]` spec.
+ * kw is the sig index of the var/const keyword (for grouped specs it
+ * is shared and only rewritten once, by the first spec).
+ */
 func (tr *gkTranslator) translateVarSpec(kw, start, end int, header bool) {
 	eq := tr.findTop(start, end, "=")
 	colon := tr.findTop(start, end, ":")
@@ -1645,9 +1665,11 @@ func (tr *gkTranslator) translateVarSpec(kw, start, end int, header bool) {
 	}
 }
 
-// constIsRuntime reports whether a const initializer is a runtime
-// value (a call, a template, a local variable) rather than a
-// compile-time constant.
+/**
+ * constIsRuntime reports whether a const initializer is a runtime
+ * value (a call, a template, a local variable) rather than a
+ * compile-time constant.
+ */
 func (tr *gkTranslator) constIsRuntime(start, end int) bool {
 	for i := start; i < end; i++ {
 		tok := tr.tok(i)
@@ -1778,9 +1800,11 @@ func (tr *gkTranslator) translateInit(start, end int) []string {
 	return nil
 }
 
-// assignmentTargets analyzes `a, b = ...` targets in [start, eq):
-// the plain names, whether they are all fresh (to be declared), and
-// whether the target list is a plain name/selector list at all.
+/**
+ * assignmentTargets analyzes `a, b = ...` targets in [start, eq):
+ * the plain names, whether they are all fresh (to be declared), and
+ * whether the target list is a plain name/selector list at all.
+ */
 func (tr *gkTranslator) assignmentTargets(start, eq int) (names []string, fresh bool, ok bool) {
 	parts := tr.splitTop(start, eq, ",")
 	declaredCount, freshCount := 0, 0
@@ -1900,9 +1924,11 @@ func (tr *gkTranslator) callArgs(open, end int) ([][2]int, int) {
 	return tr.splitTop(open+1, close, ","), close
 }
 
-// translatePrint lowers statement-position print/println to fmt.
-// The writer form is recognized for os.Stdout/os.Stderr; any other
-// first argument is a value, as in the common cgo wrapper case.
+/**
+ * translatePrint lowers statement-position print/println to fmt.
+ * The writer form is recognized for os.Stdout/os.Stderr; any other
+ * first argument is a value, as in the common cgo wrapper case.
+ */
 func (tr *gkTranslator) translatePrint(i, end int) int {
 	name := tr.text(i)
 	if tr.text(i+1) != "(" || tr.localDeclared(name) || tr.pkgNames[name] {

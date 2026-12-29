@@ -43,9 +43,11 @@ type geckoGraphMethod struct {
 	Name     string   `json:"name"`
 	Receiver string   `json:"receiver"`
 	Params   []string `json:"params"`
-	// Results is nil when the result type is neither written nor
-	// plainly inferable, and empty for a written void: the two must
-	// not be confused when an override is checked against it.
+	/**
+	 * Results is nil when the result type is neither written nor
+	 * plainly inferable, and empty for a written void: the two must
+	 * not be confused when an override is checked against it.
+	 */
 	Results  []string `json:"results"`
 	Exported bool     `json:"exported"`
 }
@@ -245,9 +247,11 @@ func (g *geckoPackageGraph) classTypeName(class *geckoGraphClass) string {
 	return geckoLowerFirst(class.Name)
 }
 
-// memberName is the lowered spelling of a class member: an exported
-// member title-cases, exactly as the exported-fields rewrite does in
-// the declaring file, so every file spells the member the same way.
+/**
+ * memberName is the lowered spelling of a class member: an exported
+ * member title-cases, exactly as the exported-fields rewrite does in
+ * the declaring file, so every file spells the member the same way.
+ */
 func (p *parser) geckoMemberSpelling(name string, exported bool) string {
 	if exported || p.geckoExportedFields[name] {
 		return geckoTitle(name)
@@ -291,9 +295,11 @@ func (g *geckoPackageGraph) importPathForBinding(binding string) string {
 	return ""
 }
 
-// originalForName is the exported name a named import of this
-// graph's package binds: itself, or the original of a renamed
-// import (import { Animal as Bicho } binds Bicho to Animal).
+/**
+ * originalForName is the exported name a named import of this
+ * graph's package binds: itself, or the original of a renamed
+ * import (import { Animal as Bicho } binds Bicho to Animal).
+ */
 func (g *geckoPackageGraph) originalForName(name string) string {
 	if g == nil {
 		return name
@@ -451,9 +457,11 @@ func (p *parser) geckoGraphTypeIn(graph *geckoPackageGraph, text string) string 
 		return p.geckoGraphTypeIn(graph, text[:at]) + "[" + strings.Join(args, ", ") + "]"
 	}
 	if at := strings.LastIndex(text, "."); at > 0 {
-		// pkg.Name as written in the graph's package: resolve the
-		// binding through that package's imports, then spell it
-		// with this file's binding for the same package.
+		/**
+		 * pkg.Name as written in the graph's package: resolve the
+		 * binding through that package's imports, then spell it
+		 * with this file's binding for the same package.
+		 */
 		if graph != nil {
 			if path := graph.importPathForBinding(text[:at]); path != "" {
 				if p.geckoGraph != nil && path == p.geckoGraph.Path {
@@ -710,9 +718,11 @@ func (p *parser) geckoSeedGraphNames() {
 	for i := range p.geckoGraph.Classes {
 		class := &p.geckoGraph.Classes[i]
 		if info, local := p.geckoClassInfo[class.Name]; local {
-			// The struct declaration carries the exported spelling;
-			// the info must agree or children in other files, whose
-			// parent names the exported type, never link to it.
+			/**
+			 * The struct declaration carries the exported spelling;
+			 * the info must agree or children in other files, whose
+			 * parent names the exported type, never link to it.
+			 */
 			info.typeName = p.geckoGraph.classTypeName(class)
 			info.id = info.typeName
 			info.embedName = info.typeName
@@ -755,9 +765,11 @@ func (p *parser) geckoSeedGraphNames() {
 	}
 }
 
-// geckoGraphSortedClasses returns graph classes in declaration order
-// with parents before children where the graph allows it, so helper
-// generation order is stable.
+/**
+ * geckoGraphSortedClasses returns graph classes in declaration order
+ * with parents before children where the graph allows it, so helper
+ * generation order is stable.
+ */
 func (g *geckoPackageGraph) sortedClasses() []*geckoGraphClass {
 	var out []*geckoGraphClass
 	seen := make(map[string]bool)
@@ -821,9 +833,11 @@ func (v *geckoPrintVisitor) geckoSeedGraphFieldTypes() {
 	}
 }
 
-// geckoGraphResult returns the single result type of a package
-// function or method by lowered name, when every declaration of
-// that name in the graph agrees on it.
+/**
+ * geckoGraphResult returns the single result type of a package
+ * function or method by lowered name, when every declaration of
+ * that name in the graph agrees on it.
+ */
 func (p *parser) geckoGraphResult(name string) string {
 	graph := p.geckoGraph
 	found := ""

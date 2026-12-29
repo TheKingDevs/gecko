@@ -70,9 +70,11 @@ type geckoPrintRole int
 const (
 	geckoPrintOutput geckoPrintRole = iota
 	geckoPrintString
-	// geckoPrintErrorContext is a rejected print in an error context,
-	// lowered to the error constructor only to avoid cascading type
-	// errors after the diagnostic.
+	/**
+	 * geckoPrintErrorContext is a rejected print in an error context,
+	 * lowered to the error constructor only to avoid cascading type
+	 * errors after the diagnostic.
+	 */
 	geckoPrintErrorContext
 )
 
@@ -148,9 +150,11 @@ func (v *geckoPrintVisitor) Visit(n Node) Visitor {
 	switch node := n.(type) {
 	case *CallExpr:
 		if sel, ok := node.Fun.(*SelectorExpr); ok {
-			// A template format spec lowers to _geckoFmt.Sprintf; the
-			// verb-versus-type check runs after the walk, when every
-			// declaration in the file is known.
+			/**
+			 * A template format spec lowers to _geckoFmt.Sprintf; the
+			 * verb-versus-type check runs after the walk, when every
+			 * declaration in the file is known.
+			 */
 			if base, ok := sel.X.(*Name); ok && base.Value == "_geckoFmt" &&
 				sel.Sel.Value == "Sprintf" {
 				parents := make([]Node, len(v.stack))
@@ -306,9 +310,11 @@ func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) (st
 			(line > int(pos.Line()) || (line == int(pos.Line()) && col > int(pos.Col()))) {
 			continue
 		}
-		// A declaration in the enclosing function shadows the package
-		// one wherever the package declaration sits, and a nearer
-		// local declaration shadows an earlier one.
+		/**
+		 * A declaration in the enclosing function shadows the package
+		 * one wherever the package declaration sits, and a nearer
+		 * local declaration shadows an earlier one.
+		 */
 		local := decl.scope != nil
 		if found && bestLocal && !local {
 			continue
@@ -366,9 +372,11 @@ func (v *geckoPrintVisitor) shadowed(name string, parents []Node, pos Pos) bool 
 	return false
 }
 
-// geckoLiteralType returns the type of a literal initializer, or "" when
-// the initializer is not a literal. It lets `var n = 42` participate in
-// the same static checks as `var n: int = 42`.
+/**
+ * geckoLiteralType returns the type of a literal initializer, or "" when
+ * the initializer is not a literal. It lets `var n = 42` participate in
+ * the same static checks as `var n: int = 42`.
+ */
 func geckoLiteralType(x Expr) string {
 	switch x := x.(type) {
 	case *BasicLit:
@@ -431,9 +439,11 @@ func (v *geckoPrintVisitor) geckoStaticType(x Expr, parents []Node, pos Pos) str
 	case *BasicLit, *Name:
 		if name, ok := x.(*Name); ok {
 			if typ, found := v.lookupType(name.Value, parents, pos); found {
-				// A same-file declaration decides, even when its
-				// type is unreadable: the graph's inference for
-				// the same global must not override it.
+				/**
+				 * A same-file declaration decides, even when its
+				 * type is unreadable: the graph's inference for
+				 * the same global must not override it.
+				 */
 				if typ != "" {
 					return typ
 				}
@@ -550,9 +560,11 @@ func (v *geckoPrintVisitor) geckoStaticType(x Expr, parents []Node, pos Pos) str
 	return ""
 }
 
-// geckoPrimitiveCategory classifies a type spelling for format checks.
-// Named types are "named": their underlying type and String/Format
-// methods are not visible here, so they are never rejected.
+/**
+ * geckoPrimitiveCategory classifies a type spelling for format checks.
+ * Named types are "named": their underlying type and String/Format
+ * methods are not visible here, so they are never rejected.
+ */
 func geckoPrimitiveCategory(typ string) string {
 	switch typ {
 	case "int", "int8", "int16", "int32", "int64",
@@ -580,10 +592,12 @@ func geckoPrimitiveCategory(typ string) string {
 	return "named"
 }
 
-// geckoVerbAccepts reports whether a format verb can format a value of
-// the given static type. Only primitive mismatches are rejected; a named
-// type may implement Stringer/Formatter or have a suitable underlying
-// type, and any may hold anything.
+/**
+ * geckoVerbAccepts reports whether a format verb can format a value of
+ * the given static type. Only primitive mismatches are rejected; a named
+ * type may implement Stringer/Formatter or have a suitable underlying
+ * type, and any may hold anything.
+ */
 func geckoVerbAccepts(verb byte, typ string) bool {
 	switch geckoPrimitiveCategory(typ) {
 	case "any", "named":
@@ -891,9 +905,11 @@ func (p *parser) geckoImportDecls(list []Decl) []Decl {
 		d.Path = path
 		list = append(list, d)
 	}
-	// Record what each binding means, so a parent class, a package
-	// call result or a type from another package can be followed
-	// through that package's graph later in the parse.
+	/**
+	 * Record what each binding means, so a parent class, a package
+	 * call result or a type from another package can be followed
+	 * through that package's graph later in the parse.
+	 */
 	if path != nil && !path.Bad {
 		if canonical, err := strconv.Unquote(path.Value); err == nil {
 			if p.geckoImportPaths == nil {
@@ -1117,10 +1133,12 @@ func geckoTypeString(x Expr) string {
 			}
 			typ := geckoTypeString(field.Type)
 			if typ == "" || typ == geckoUntypedParam {
-				// An unannotated callback parameter is any, so the
-				// function type itself is known: func run(cb) can
-				// infer cb from an arrow or named function passed
-				// to it instead of falling back to any.
+				/**
+				 * An unannotated callback parameter is any, so the
+				 * function type itself is known: func run(cb) can
+				 * infer cb from an arrow or named function passed
+				 * to it instead of falling back to any.
+				 */
 				typ = "any"
 			}
 			parts = append(parts, typ)
@@ -1321,10 +1339,12 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 		return ""
 	case *CallExpr:
 		if sel, ok := x.Fun.(*SelectorExpr); ok && ctx != nil {
-			// A package call reads its contract from the package
-			// graph: lib.make(...) infers exactly like a local call,
-			// so a common-mode result or parameter fed by it keeps
-			// the declared type instead of falling back to any.
+			/**
+			 * A package call reads its contract from the package
+			 * graph: lib.make(...) infers exactly like a local call,
+			 * so a common-mode result or parameter fed by it keeps
+			 * the declared type instead of falling back to any.
+			 */
 			if name, ok := sel.X.(*Name); ok {
 				if typ, ok := ctx.pkgFuncs[name.Value+"."+sel.Sel.Value]; ok {
 					if result := geckoFuncResult(typ); geckoKnownType(result) {
@@ -2049,13 +2069,15 @@ func (p *parser) geckoHeaderVarInit(keyword token) SimpleStmt {
  * reassignment of the name.
  */
 func (p *parser) geckoLowerConstBindings(f *File) {
-	// Collect the names known to be variables in this file (plus the
-	// package's other files, supplied by the driver), so a const
-	// initialized from a variable becomes an immutable binding. A
-	// name that is neither a known variable nor a known constant is
-	// assumed constant: it may be a constant from another file, and
-	// if it is really a variable the type checker rejects the const
-	// declaration loudly, exactly as before this lowering existed.
+	/**
+	 * Collect the names known to be variables in this file (plus the
+	 * package's other files, supplied by the driver), so a const
+	 * initialized from a variable becomes an immutable binding. A
+	 * name that is neither a known variable nor a known constant is
+	 * assumed constant: it may be a constant from another file, and
+	 * if it is really a variable the type checker rejects the const
+	 * declaration loudly, exactly as before this lowering existed.
+	 */
 	globalVars := make(map[string]bool)
 	for name := range geckoEnvNamesForFile(geckoBuildMetadata("packageVars", "GECKO_PACKAGE_VARS"), p.file.Filename()) {
 		globalVars[name] = true
@@ -2067,11 +2089,13 @@ func (p *parser) geckoLowerConstBindings(f *File) {
 			}
 		}
 	}
-	// Each const declaration is judged against the variables visible
-	// where it stands: top-level consts against package variables,
-	// local consts against their function's variables and parameters.
-	// A file-wide name set would misjudge a const that shares a name
-	// with an unrelated local elsewhere in the file.
+	/**
+	 * Each const declaration is judged against the variables visible
+	 * where it stands: top-level consts against package variables,
+	 * local consts against their function's variables and parameters.
+	 * A file-wide name set would misjudge a const that shares a name
+	 * with an unrelated local elsewhere in the file.
+	 */
 	declVars := make(map[*ConstDecl]map[string]bool)
 	decls := []*ConstDecl{}
 	for _, decl := range f.DeclList {
@@ -2279,10 +2303,12 @@ func geckoConstExpr(x Expr, varNames map[string]bool) bool {
 			}
 			if len(x.ArgList) == 1 && sel.Sel.Value != "" &&
 				sel.Sel.Value[0] >= 'A' && sel.Sel.Value[0] <= 'Z' {
-				// A conversion to a qualified named type
-				// (big.Word(0)) is a constant when its argument
-				// is; a real function call is rejected by the
-				// type checker in a const declaration.
+				/**
+				 * A conversion to a qualified named type
+				 * (big.Word(0)) is a constant when its argument
+				 * is; a real function call is rejected by the
+				 * type checker in a const declaration.
+				 */
 				return geckoConstExpr(x.ArgList[0], varNames)
 			}
 			return false
@@ -2293,17 +2319,21 @@ func geckoConstExpr(x Expr, varNames map[string]bool) bool {
 		}
 		if len(x.ArgList) == 1 && name.Value != "" &&
 			name.Value[0] >= 'A' && name.Value[0] <= 'Z' {
-			// A conversion to a named type (Errno(0x55)) is a
-			// constant when its argument is; if the name is really
-			// a function, the type checker rejects the const
-			// declaration loudly.
+			/**
+			 * A conversion to a named type (Errno(0x55)) is a
+			 * constant when its argument is; if the name is really
+			 * a function, the type checker rejects the const
+			 * declaration loudly.
+			 */
 			return geckoConstExpr(x.ArgList[0], varNames)
 		}
 		switch name.Value {
 		case "len", "cap":
-			// The length of an array is a constant and of a slice
-			// is not; only the type checker knows which, so this
-			// stays a constant declaration and it decides loudly.
+			/**
+			 * The length of an array is a constant and of a slice
+			 * is not; only the type checker knows which, so this
+			 * stays a constant declaration and it decides loudly.
+			 */
 			return true
 		case "min", "max", "real", "imag", "complex",
 			"bool", "byte", "rune", "string", "int", "int8", "int16",
@@ -3028,10 +3058,12 @@ func (p *parser) geckoInferCommonTypes(f *File) {
 	for _, decl := range f.DeclList {
 		if vd, ok := decl.(*VarDecl); ok && len(vd.NameList) == 1 {
 			if lit, ok := vd.Values.(*FuncLit); ok && lit.Type != nil && lit.Body != nil {
-				// A top-level arrow binding (export const Tts =
-				// (voz: string, prompt) => { ... }) infers its
-				// untyped parameters and result exactly like a
-				// function declaration of the same name.
+				/**
+				 * A top-level arrow binding (export const Tts =
+				 * (voz: string, prompt) => { ... }) infers its
+				 * untyped parameters and result exactly like a
+				 * function declaration of the same name.
+				 */
 				fn := new(FuncDecl)
 				fn.pos = vd.Pos()
 				fn.Name = vd.NameList[0]
@@ -3053,9 +3085,11 @@ func (p *parser) geckoInferCommonTypes(f *File) {
 				}
 				if fn.Type.ResultList != nil && len(fn.Type.ResultList) > 0 &&
 					strings.Contains(geckoTypeString(fn.Type.ResultList[0].Type), geckoUntypedParam) {
-					// The arrow's result was guessed from untyped
-					// parameters at parse time; infer it for real
-					// from the body and call sites instead.
+					/**
+					 * The arrow's result was guessed from untyped
+					 * parameters at parse time; infer it for real
+					 * from the body and call sites instead.
+					 */
 					fn.Type.ResultList = nil
 				}
 				if fn.Type.ResultList == nil {
@@ -3316,9 +3350,11 @@ func geckoResultTypes(parents []Node) []string {
 	return nil
 }
 
-// geckoStringish reports whether expr is visibly a string: a string
-// literal, a template (already lowered to concatenation or a Sprint
-// call), a quote/print call, or a name declared as string.
+/**
+ * geckoStringish reports whether expr is visibly a string: a string
+ * literal, a template (already lowered to concatenation or a Sprint
+ * call), a quote/print call, or a name declared as string.
+ */
 func (v *geckoPrintVisitor) geckoStringish(expr Expr, parents []Node, pos Pos) bool {
 	switch x := expr.(type) {
 	case *BasicLit:
@@ -3404,9 +3440,11 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc *geckoPrintCall) geckoPrintRole 
 		}
 		return role, ok
 	}
-	// Explicit destination: print(string, ...) formats to a string.
-	// print(error, ...) is the removed idiom. A user declaration named
-	// string/error shadows the destination spelling.
+	/**
+	 * Explicit destination: print(string, ...) formats to a string.
+	 * print(error, ...) is the removed idiom. A user declaration named
+	 * string/error shadows the destination spelling.
+	 */
 	if len(call.ArgList) > 0 {
 		if id, ok := call.ArgList[0].(*Name); ok && (id.Value == "string" || id.Value == "error") &&
 			!v.declared(id.Value, pc.parents, pos) {
@@ -3546,9 +3584,11 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc *geckoPrintCall) geckoPrintRole 
 				(sel.Sel.Value == "Sprint" || sel.Sel.Value == "Sprintf") {
 				return geckoPrintString
 			}
-			// errors.Is(err, target) / errors.As(err, &target) /
-			// errors.Join(errs...): the argument is an error by
-			// construction.
+			/**
+			 * errors.Is(err, target) / errors.As(err, &target) /
+			 * errors.Join(errs...): the argument is an error by
+			 * construction.
+			 */
 			if ((sel.Sel.Value == "Is" || sel.Sel.Value == "As") &&
 				len(p.ArgList) > 0 && p.ArgList[0] == Expr(call)) ||
 				(sel.Sel.Value == "Join" && func() bool {
@@ -3591,9 +3631,11 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc *geckoPrintCall) geckoPrintRole 
 		}
 		return geckoPrintOutput
 	case *ListExpr:
-		// A list element whose container decides: return and
-		// assignment lists are handled by their own parents above
-		// only when the call is a direct element, so look through.
+		/**
+		 * A list element whose container decides: return and
+		 * assignment lists are handled by their own parents above
+		 * only when the call is a direct element, so look through.
+		 */
 		if len(parents) >= 2 {
 			switch grand := parents[len(parents)-2].(type) {
 			case *ReturnStmt:
@@ -3670,10 +3712,12 @@ func (r *geckoTemplateRewrite) rewrite(expr Expr) Expr {
 	case *CallExpr:
 		if name, ok := x.Fun.(*Name); ok && len(x.ArgList) == 1 &&
 			(name.Value == "_geckoPrintArg" || name.Value == "_geckoEvalArg") {
-			// The null-normalizing wrapper around an interpolation:
-			// bind the value inside it, so an error there (including
-			// one nested in an inner template) still joins the chain
-			// instead of arriving as rendered text.
+			/**
+			 * The null-normalizing wrapper around an interpolation:
+			 * bind the value inside it, so an error there (including
+			 * one nested in an inner template) still joins the chain
+			 * instead of arriving as rendered text.
+			 */
 			x.ArgList[0] = r.bind(x.Pos(), r.rewrite(x.ArgList[0]))
 			return x
 		}
@@ -3686,10 +3730,12 @@ func (r *geckoTemplateRewrite) rewrite(expr Expr) Expr {
 			(sel.Sel.Value != "Sprint" && sel.Sel.Value != "Sprintf") {
 			return x
 		}
-		// The interpolated value is the last argument; any earlier
-		// Sprintf arguments are the format and dynamic width or
-		// precision. A nested template rewrites inside first, so its
-		// own interpolations keep their causes.
+		/**
+		 * The interpolated value is the last argument; any earlier
+		 * Sprintf arguments are the format and dynamic width or
+		 * precision. A nested template rewrites inside first, so its
+		 * own interpolations keep their causes.
+		 */
 		last := len(x.ArgList) - 1
 		x.ArgList[last] = r.bind(x.Pos(), r.rewrite(x.ArgList[last]))
 		return x
@@ -3926,11 +3972,13 @@ func geckoLowerPrints(p *parser, f *File) (lowered, needsFmt bool) {
 			}
 		}
 	}
-	// The migrated runtime implementation spells panic as throw and
-	// cannot import the helpers the error conversion needs, so its
-	// throw stays plain panic. The path check keeps a user package
-	// that merely happens to be named runtime on the language rule
-	// unless it also lives in a src/runtime directory.
+	/**
+	 * The migrated runtime implementation spells panic as throw and
+	 * cannot import the helpers the error conversion needs, so its
+	 * throw stays plain panic. The path check keeps a user package
+	 * that merely happens to be named runtime on the language rule
+	 * unless it also lives in a src/runtime directory.
+	 */
 	runtimeImpl := f.PkgName != nil && f.PkgName.Value == "runtime" &&
 		strings.Contains(p.file.Filename(), "/src/runtime/")
 	for _, pc := range v.throwCalls {
@@ -4389,9 +4437,11 @@ func (p *parser) geckoFinishTryFrame(frame *geckoTryFrame, body *BlockStmt, infe
 	}
 	if frame.placeholder {
 		if frame.nakedOnly && inferred == "" {
-			// Only a valueless return inside try: the function is
-			// void after all, and the generated naked return is
-			// already the right shape for it.
+			/**
+			 * Only a valueless return inside try: the function is
+			 * void after all, and the generated naked return is
+			 * already the right shape for it.
+			 */
 			frame.ft.ResultList = nil
 			frame.placeholder = false
 		} else if inferred != "" && len(frame.ft.ResultList) == 1 {
@@ -4421,9 +4471,11 @@ func (p *parser) geckoFinishTryFrame(frame *geckoTryFrame, body *BlockStmt, infe
 	}
 }
 
-// geckoStmtListTerminates reports whether a statement list certainly
-// returns or throws, conservatively: only shapes the try lowering itself
-// produces or plainly sees are counted.
+/**
+ * geckoStmtListTerminates reports whether a statement list certainly
+ * returns or throws, conservatively: only shapes the try lowering itself
+ * produces or plainly sees are counted.
+ */
 func (p *parser) geckoStmtListTerminates(list []Stmt) bool {
 	for _, stmt := range list {
 		if p.geckoStmtTerminates(stmt) {
@@ -4866,9 +4918,11 @@ func (p *parser) geckoTryStmt() Stmt {
 
 	var block []Stmt
 	if len(transform.actions) > 0 {
-		// A terminating try with no escape still needs the block
-		// below for its terminating mark, but no action variable:
-		// defining one would be declared and not used.
+		/**
+		 * A terminating try with no escape still needs the block
+		 * below for its terminating mark, but no action variable:
+		 * defining one would be declared and not used.
+		 */
 		zero := &BasicLit{Value: "0", Kind: IntLit}
 		zero.pos = pos
 		block = append(block, geckoDefineNode(pos, transform.actionName, zero))
@@ -4942,9 +4996,11 @@ func geckoDefineV(pos Pos, x Expr) *AssignStmt {
 	s.Lhs = NewName(pos, "_geckoV")
 	s.Rhs = x
 	if name, ok := x.(*Name); ok && name.Value == "nil" {
-		// `null ?? fallback`, `null?.name` and `null!` bind the null
-		// literal itself: the identity wrapper gives _geckoV the any
-		// type instead of the invalid `_geckoV := nil`.
+		/**
+		 * `null ?? fallback`, `null?.name` and `null!` bind the null
+		 * literal itself: the identity wrapper gives _geckoV the any
+		 * type instead of the invalid `_geckoV := nil`.
+		 */
 		s.Rhs = geckoCallNode(pos, NewName(pos, "_geckoEvalArg"), []Expr{x})
 	}
 	return s
@@ -4985,9 +5041,11 @@ func geckoCoalesce(pos Pos, lhs, rhs Expr) Expr {
 	return geckoClosure(pos, body)
 }
 
-// geckoOptChain lowers `lhs?.member...`, `lhs?.[index]` and
-// `lhs?.(args)` to a nil-short-circuiting closure.
-// The member expression already refers to the closure-local `_geckoV`.
+/**
+ * geckoOptChain lowers `lhs?.member...`, `lhs?.[index]` and
+ * `lhs?.(args)` to a nil-short-circuiting closure.
+ * The member expression already refers to the closure-local `_geckoV`.
+ */
 func geckoOptChain(pos Pos, lhs, member Expr) Expr {
 	body := []Stmt{
 		geckoDefineV(pos, lhs),
@@ -5869,9 +5927,11 @@ type geckoClassInfo struct {
 	hierarchy       bool
 	open            bool // can be subclassed: has children here, or is exported
 	exported        bool
-	// synthetic marks a class declared in another file, known only
-	// through a package graph: it has no declarations in this file,
-	// so helpers for it are generated where it is declared, not here.
+	/**
+	 * synthetic marks a class declared in another file, known only
+	 * through a package graph: it has no declarations in this file,
+	 * so helpers for it are generated where it is declared, not here.
+	 */
 	synthetic      bool
 	file           string
 	graph          *geckoPackageGraph
@@ -5978,9 +6038,11 @@ func geckoParseExportedFields(raw string) map[string]bool {
 	return fields
 }
 
-// geckoInGoroot reports whether filename is a standard-library source
-// inside the bundled goroot, where user-package environment context
-// (exported fields, package globals) must never apply.
+/**
+ * geckoInGoroot reports whether filename is a standard-library source
+ * inside the bundled goroot, where user-package environment context
+ * (exported fields, package globals) must never apply.
+ */
 func geckoInGoroot(filename string) bool {
 	slash := strings.ReplaceAll(filename, "\\", "/")
 	if strings.Contains(slash, "/libexec/gecko/src/") ||
@@ -6087,10 +6149,12 @@ func geckoIsClassModifier(text string) bool {
 	return false
 }
 
-// geckoExprTypeName is the written type of a field or constructor
-// parameter as a string, qualifier included: a promoted field of
-// type *lib.Animal keeps its package, or the generated struct
-// field names a type that does not exist here.
+/**
+ * geckoExprTypeName is the written type of a field or constructor
+ * parameter as a string, qualifier included: a promoted field of
+ * type *lib.Animal keeps its package, or the generated struct
+ * field names a type that does not exist here.
+ */
 func geckoExprTypeName(x Expr) string {
 	if typ := geckoTypeString(x); typ != "" {
 		return typ
@@ -6676,10 +6740,12 @@ func (p *parser) geckoClassDecl() []Decl {
 			parent = geckoLowerFirst(parentName.Value)
 			parentEmbed = parent
 			if p.tok == _Dot {
-				// extends lib.Animal: an exported class of an
-				// imported package. The inheritance pass follows
-				// the package graph to prove it exists, is a class
-				// and is exported.
+				/**
+				 * extends lib.Animal: an exported class of an
+				 * imported package. The inheritance pass follows
+				 * the package graph to prove it exists, is a class
+				 * and is exported.
+				 */
 				p.next()
 				member := ""
 				if p.tok == _Name {
@@ -6692,9 +6758,11 @@ func (p *parser) geckoClassDecl() []Decl {
 				parent = parentQual + "." + member
 				parentEmbed = member
 			} else if backing, ok := p.geckoNamedImports[parentSource]; ok {
-				// extends Animal with Animal a named import: the
-				// parent is that package's class, embedded under
-				// its generated package alias.
+				/**
+				 * extends Animal with Animal a named import: the
+				 * parent is that package's class, embedded under
+				 * its generated package alias.
+				 */
 				parts := strings.Split(backing, ".")
 				if len(parts) == 2 {
 					parentQual = parts[0]
@@ -6729,9 +6797,11 @@ func (p *parser) geckoClassDecl() []Decl {
 	p.geckoClassInfo[typeName] = info
 	p.geckoNameMap[name.Value] = typeName
 	if parent != "" && parentQual == "" {
-		// The parent may be declared later in this file or in another
-		// file of the package; its source spelling still lowers to the
-		// struct type name wherever it is written as a type.
+		/**
+		 * The parent may be declared later in this file or in another
+		 * file of the package; its source spelling still lowers to the
+		 * struct type name wherever it is written as a type.
+		 */
 		p.geckoNameMap[geckoTitle(parent)] = parent
 	}
 
@@ -6770,9 +6840,11 @@ func (p *parser) geckoClassDecl() []Decl {
 		}
 		if p.tok != _Name {
 			if p.tok == _Map || p.tok == _Type {
-				// map and type name types, so they stay hard in
-				// member position even though they may name a
-				// variable or function.
+				/**
+				 * map and type name types, so they stay hard in
+				 * member position even though they may name a
+				 * variable or function.
+				 */
 				p.syntaxError(p.lit + " is a keyword and cannot be a field or method name: rename the member, as in '" + p.lit + "Value'")
 			} else {
 				p.syntaxError("expected class member")
@@ -6889,9 +6961,11 @@ func (p *parser) geckoClassDecl() []Decl {
 		if !geckoHasField(fields, lower) {
 			typ := ctorParamTypes[assignment.param]
 			if typ == "" || typ == geckoUntypedParam {
-				// A field created by assignment takes the type of
-				// what the constructor assigns: this.n = 0 is an
-				// int field, not any, so this.n++ type-checks.
+				/**
+				 * A field created by assignment takes the type of
+				 * what the constructor assigns: this.n = 0 is an
+				 * int field, not any, so this.n++ type-checks.
+				 */
 				typ = geckoExprResultType(assignment.rhs, ctorParamTypes, fieldTypes, p.geckoMethodResults, p.geckoClassTypes())
 			}
 			if typ == "" || typ == geckoUntypedParam {
@@ -7153,10 +7227,12 @@ func geckoSingleArrayLiteral(pos, rbrack Pos, first Expr, expected Expr) Expr {
 	return lit
 }
 
-// geckoExpectedArray reports whether an expected type can type an
-// array shorthand literal. An expected type that is not an array or
-// slice (a call result type the literal merely feeds, say) must not
-// become the literal's type.
+/**
+ * geckoExpectedArray reports whether an expected type can type an
+ * array shorthand literal. An expected type that is not an array or
+ * slice (a call result type the literal merely feeds, say) must not
+ * become the literal's type.
+ */
 func geckoExpectedArray(expected Expr) bool {
 	typ, _ := geckoDerefExpected(expected)
 	switch typ.(type) {
@@ -7166,10 +7242,12 @@ func geckoExpectedArray(expected Expr) bool {
 	return false
 }
 
-// geckoExpectedBrace reports whether an expected type can type a
-// brace shorthand literal: a map, an array or slice with keyed
-// elements, a shape or a named type, never a primitive the literal
-// merely feeds.
+/**
+ * geckoExpectedBrace reports whether an expected type can type a
+ * brace shorthand literal: a map, an array or slice with keyed
+ * elements, a shape or a named type, never a primitive the literal
+ * merely feeds.
+ */
 func geckoExpectedBrace(expected Expr) bool {
 	typ, _ := geckoDerefExpected(expected)
 	switch typ := typ.(type) {
@@ -7334,9 +7412,11 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 				isMap = true
 			}
 		case _Lparen, _Lbrack, _Lbrace, _Operator, _Star, _Arrow:
-			// Expression key: {(key): v}, {-1: v}, {[2]int{...}: v}.
-			// The colon after a parenthesized key is the key colon,
-			// not an arrow result annotation.
+			/**
+			 * Expression key: {(key): v}, {-1: v}, {[2]int{...}: v}.
+			 * The colon after a parenthesized key is the key colon,
+			 * not an arrow result annotation.
+			 */
 			saved := p.geckoExpected
 			p.geckoExpected = nil
 			p.geckoNoArrowResult++
@@ -7458,19 +7538,23 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
  * form stays an error: entries are keyed, { name: value }.
  */
 
-// geckoShapeField is one field of a shape or class as written, kept
-// so an assignment target (holder.user = { ... }) can name the type
-// a shorthand literal must take. An embedded field carries the
-// embedded type and no name.
+/**
+ * geckoShapeField is one field of a shape or class as written, kept
+ * so an assignment target (holder.user = { ... }) can name the type
+ * a shorthand literal must take. An embedded field carries the
+ * embedded type and no name.
+ */
 type geckoShapeField struct {
 	name     string
 	typ      Expr
 	embedded bool
 }
 
-// geckoPushVarScope opens a declaration scope. The map is created on
-// first declaration, so a block that declares nothing allocates
-// nothing.
+/**
+ * geckoPushVarScope opens a declaration scope. The map is created on
+ * first declaration, so a block that declares nothing allocates
+ * nothing.
+ */
 func (p *parser) geckoPushVarScope() {
 	if !p.gecko {
 		return
@@ -7485,9 +7569,11 @@ func (p *parser) geckoPopVarScope() {
 	p.geckoVarTypes = p.geckoVarTypes[:len(p.geckoVarTypes)-1]
 }
 
-// geckoDeclareVar records a declared name and its type in the
-// innermost scope. A nil type still shadows an outer declaration:
-// the name is declared here, its type just cannot be read.
+/**
+ * geckoDeclareVar records a declared name and its type in the
+ * innermost scope. A nil type still shadows an outer declaration:
+ * the name is declared here, its type just cannot be read.
+ */
 func (p *parser) geckoDeclareVar(name string, typ Expr) {
 	if !p.gecko || name == "" || name == "_" || len(p.geckoVarTypes) == 0 {
 		return
@@ -7612,9 +7698,11 @@ func (p *parser) geckoNoteStructFields(name string, st *StructType) {
 	p.geckoNoteShapeFields(name, fields)
 }
 
-// geckoNoteShapeField records one more field of a shape or class
-// being declared, so a method parsed after the field can already
-// assign through it.
+/**
+ * geckoNoteShapeField records one more field of a shape or class
+ * being declared, so a method parsed after the field can already
+ * assign through it.
+ */
 func (p *parser) geckoNoteShapeField(shape, name string, typ Expr) {
 	if !p.gecko || shape == "" || name == "" {
 		return
@@ -7719,9 +7807,11 @@ func (p *parser) geckoSeedExpectedTypes() {
 	}
 }
 
-// geckoCallResults reads the annotated result types of a call whose
-// callee signature is known: a function of this package, or a method
-// whose result was recorded. Anything else is unreadable.
+/**
+ * geckoCallResults reads the annotated result types of a call whose
+ * callee signature is known: a function of this package, or a method
+ * whose result was recorded. Anything else is unreadable.
+ */
 func (p *parser) geckoCallResults(call *CallExpr) []Expr {
 	if call == nil {
 		return nil
@@ -8163,9 +8253,11 @@ func (p *parser) geckoExprListExpected(expected []Expr) Expr {
 	return t
 }
 
-// geckoRangeTypes reads the key and value types of a range
-// iterable when its declared type is syntactic: a map, slice, array,
-// string or channel, through a pointer or a type alias.
+/**
+ * geckoRangeTypes reads the key and value types of a range
+ * iterable when its declared type is syntactic: a map, slice, array,
+ * string or channel, through a pointer or a type alias.
+ */
 func (p *parser) geckoRangeTypes(x Expr) (key, value Expr) {
 	typ := p.geckoValueType(x)
 	if typ == nil {
@@ -8203,9 +8295,11 @@ func (p *parser) geckoRangeTypes(x Expr) (key, value Expr) {
 	return nil, nil
 }
 
-// geckoDeclareRangeTargets records range bindings in the header
-// scope. A single target is the key, except over a channel, where
-// it is the value; two targets are key and value.
+/**
+ * geckoDeclareRangeTargets records range bindings in the header
+ * scope. A single target is the key, except over a channel, where
+ * it is the value; two targets are key and value.
+ */
 func (p *parser) geckoDeclareRangeTargets(targets []Expr, x Expr) {
 	if !p.gecko || len(targets) == 0 {
 		return

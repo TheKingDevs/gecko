@@ -106,9 +106,11 @@ type geckoInherit struct {
 	ownPath     string // canonical import path of this package, "" when unknown
 }
 
-// geckoResolveNewPlaceholders rewrites _geckoNewClass names left by
-// geckoNewExpr when no inheritance pass is needed for the file: the
-// constructor naming convention is the whole resolution.
+/**
+ * geckoResolveNewPlaceholders rewrites _geckoNewClass names left by
+ * geckoNewExpr when no inheritance pass is needed for the file: the
+ * constructor naming convention is the whole resolution.
+ */
 type geckoNewRewriter struct{}
 
 func (v *geckoNewRewriter) Visit(n Node) Visitor {
@@ -214,9 +216,11 @@ func (h *geckoInherit) buildInfos(f *File) {
 			h.addInfo(p.geckoGraphClassInfoIn(p.geckoGraph, f.PkgName.Pos(), class))
 		}
 	}
-	// Imported packages this file binds: their exported classes,
-	// plus every ancestor of those classes, exported or not, so a
-	// chain through an unexported root still reads whole.
+	/**
+	 * Imported packages this file binds: their exported classes,
+	 * plus every ancestor of those classes, exported or not, so a
+	 * chain through an unexported root still reads whole.
+	 */
 	paths := make([]string, 0, len(p.geckoImportPaths))
 	seenPath := make(map[string]bool)
 	for _, path := range p.geckoImportPaths {
@@ -260,10 +264,12 @@ func (h *geckoInherit) buildInfos(f *File) {
 	}
 }
 
-// addGraphClass adds one graph class and, recursively, its parent
-// chain across graphs. A parent whose graph the driver did not
-// supply stops the chain; validation names that limit where a
-// local class extends into it.
+/**
+ * addGraphClass adds one graph class and, recursively, its parent
+ * chain across graphs. A parent whose graph the driver did not
+ * supply stops the chain; validation names that limit where a
+ * local class extends into it.
+ */
 func (h *geckoInherit) addGraphClass(graph *geckoPackageGraph, class *geckoGraphClass, pos Pos) *geckoClassInfo {
 	identity := class.Name
 	if graph != h.p.geckoGraph {
@@ -344,11 +350,13 @@ func (h *geckoInherit) resolveLocalParent(info *geckoClassInfo) {
 	info.parentEmbed = info.parent
 }
 
-// breakCycles reports an extends cycle in source names and cuts it,
-// so the rest of the pass and the type checker terminate with one
-// clear diagnostic instead of an embedded-struct cycle in lowered
-// names. A cycle can only close inside one package: an imported
-// parent chain cannot lead back into this package.
+/**
+ * breakCycles reports an extends cycle in source names and cuts it,
+ * so the rest of the pass and the type checker terminate with one
+ * clear diagnostic instead of an embedded-struct cycle in lowered
+ * names. A cycle can only close inside one package: an imported
+ * parent chain cannot lead back into this package.
+ */
 func (h *geckoInherit) breakCycles() {
 	for _, info := range h.order {
 		seen := map[string]*geckoClassInfo{}
@@ -506,9 +514,11 @@ func (h *geckoInherit) visibleMethods(info *geckoClassInfo) []geckoVisibleMethod
 	return out
 }
 
-// virtualMethods are the visible methods that dispatch through a
-// slot: those defined by an open class. A method a leaf class adds
-// for itself is plain, because nothing can override it.
+/**
+ * virtualMethods are the visible methods that dispatch through a
+ * slot: those defined by an open class. A method a leaf class adds
+ * for itself is plain, because nothing can override it.
+ */
 func (h *geckoInherit) virtualMethods(info *geckoClassInfo) []geckoVisibleMethod {
 	var out []geckoVisibleMethod
 	for _, method := range h.visibleMethods(info) {
@@ -703,9 +713,11 @@ func (h *geckoInherit) collectGraph(pos Pos) {
 	}
 }
 
-// collectGraphFuncs records one graph's functions, arrow bindings
-// and globals, under plain names for this package and qualified
-// names for an imported one.
+/**
+ * collectGraphFuncs records one graph's functions, arrow bindings
+ * and globals, under plain names for this package and qualified
+ * names for an imported one.
+ */
 func (h *geckoInherit) collectGraphFuncs(graph *geckoPackageGraph, pos Pos, qualifier string) {
 	p := h.p
 	key := func(name string) string {
@@ -933,10 +945,12 @@ func (h *geckoInherit) validate() {
 						" has no method "+source+
 						": check the spelling against the parent method, or remove override")
 				} else if near := h.nearMissMethod(parent, source); near != "" {
-					// A near-miss of a parent method is a typo
-					// until proven otherwise: silently adding a
-					// new method leaves the parent behavior in
-					// place and the author none the wiser.
+					/**
+					 * A near-miss of a parent method is a typo
+					 * until proven otherwise: silently adding a
+					 * new method leaves the parent behavior in
+					 * place and the author none the wiser.
+					 */
 					h.p.errorAt(method.Pos(), info.sourceName+"."+source+
 						" does not override any method of "+parent.sourceName+
 						": did you mean "+near+"? Write override "+near+
@@ -968,9 +982,11 @@ func (h *geckoInherit) validate() {
 	}
 }
 
-// nearMissMethod returns the visible parent method whose name is a
-// likely misspelling of source (edit distance at most two, same
-// first letter, at least four letters), or "".
+/**
+ * nearMissMethod returns the visible parent method whose name is a
+ * likely misspelling of source (edit distance at most two, same
+ * first letter, at least four letters), or "".
+ */
 func (h *geckoInherit) nearMissMethod(parent *geckoClassInfo, source string) string {
 	if len(source) < 4 {
 		return ""
@@ -1134,9 +1150,11 @@ func (h *geckoInherit) graphShape(graph *geckoPackageGraph, name string) bool {
 	return false
 }
 
-// cutEmbedding removes the embedded parent field of a class whose
-// parent does not exist, so the type checker does not restate the
-// extends diagnostic in lowered names.
+/**
+ * cutEmbedding removes the embedded parent field of a class whose
+ * parent does not exist, so the type checker does not restate the
+ * extends diagnostic in lowered names.
+ */
 func (h *geckoInherit) cutEmbedding(info *geckoClassInfo) {
 	if info.structDecl == nil {
 		return
@@ -1198,11 +1216,13 @@ func (h *geckoInherit) normalizeParents() {
 		if parent == nil {
 			continue
 		}
-		// A cross-package parent named through a named import
-		// keeps that binding: rewriting the embedding to another
-		// binding for the same package would leave the generated
-		// named-import alias unused. Any binding of the parent
-		// package naming the exported class is the same type.
+		/**
+		 * A cross-package parent named through a named import
+		 * keeps that binding: rewriting the embedding to another
+		 * binding for the same package would leave the generated
+		 * named-import alias unused. Any binding of the parent
+		 * package naming the exported class is the same type.
+		 */
 		if parent.qualifier != "" && info.parentQual != "" &&
 			h.p.geckoImportPaths[info.parentQual] == parent.pkgPath {
 			continue
@@ -1345,9 +1365,11 @@ func (h *geckoInherit) signatureCompatible(base geckoVisibleMethod, override *Fu
 	return true
 }
 
-// cloneType deep-copies a type expression for a generated
-// signature, so no syntax node is shared between the user's
-// declaration and generated helpers.
+/**
+ * cloneType deep-copies a type expression for a generated
+ * signature, so no syntax node is shared between the user's
+ * declaration and generated helpers.
+ */
 func cloneType(x Expr) Expr {
 	if x == nil {
 		return nil
@@ -1472,9 +1494,11 @@ func cloneFuncType(ft *FuncType) *FuncType {
 	return out
 }
 
-// generatedParams renames a method's parameters to fresh names for
-// a generated wrapper, returning the fields and the argument
-// expressions forwarding them.
+/**
+ * generatedParams renames a method's parameters to fresh names for
+ * a generated wrapper, returning the fields and the argument
+ * expressions forwarding them.
+ */
 func generatedParams(pos Pos, decl *FuncDecl) ([]*Field, []Expr, bool) {
 	var fields []*Field
 	var args []Expr
@@ -2521,10 +2545,12 @@ func (h *geckoInherit) transformSelectorCall(call *CallExpr, sel *SelectorExpr) 
 			if method, ok := h.visibleMethod(parent, sel.Sel.Value); ok {
 				h.checkMemberAccess(sel.Pos(), method.defining, sel.Sel.Value, method.exported)
 				h.transformArgs(call, paramTypes(method.decl))
-				// The parent implementation runs statically;
-				// this.method() inside it still dispatches. The
-				// super helper lives with the parent, so it can
-				// reach a private implementation too.
+				/**
+				 * The parent implementation runs statically;
+				 * this.method() inside it still dispatches. The
+				 * super helper lives with the parent, so it can
+				 * reach a private implementation too.
+				 */
 				call.Fun = h.superCallTarget(sel.Pos(), parent, method.source, method.exported)
 				call.ArgList = append([]Expr{h.upcastSelf(sel.Pos(), info, parent)}, call.ArgList...)
 				if results := resultTypes(method.decl); len(results) == 1 {
@@ -2549,10 +2575,12 @@ func (h *geckoInherit) transformSelectorCall(call *CallExpr, sel *SelectorExpr) 
 		return call, ""
 	}
 
-	// A package member call: lib.make(...), lib.NewAnimal(...).
-	// Arguments convert against the imported contract, so a
-	// subclass argument reaches a base parameter of another
-	// package already upcast.
+	/**
+	 * A package member call: lib.make(...), lib.NewAnimal(...).
+	 * Arguments convert against the imported contract, so a
+	 * subclass argument reaches a base parameter of another
+	 * package already upcast.
+	 */
 	if member, isPackage := h.packageMember(sel); isPackage {
 		if decl := h.pkgFuncs[member]; decl != nil {
 			h.transformArgs(call, paramTypes(decl))
@@ -2586,9 +2614,11 @@ func (h *geckoInherit) transformSelectorCall(call *CallExpr, sel *SelectorExpr) 
 			if len(results) == 1 {
 				result = results[0]
 			}
-			// The wrapper on the defining class dispatches through
-			// the slot; promotion reaches it from any subclass
-			// receiver, in this package or another.
+			/**
+			 * The wrapper on the defining class dispatches through
+			 * the slot; promotion reaches it from any subclass
+			 * receiver, in this package or another.
+			 */
 			call.Fun = geckoSelectNode(sel.Pos(), recv, method.lowered)
 			return call, result
 		}
@@ -2890,9 +2920,11 @@ func initName(info *geckoClassInfo) string {
 	return "_geckoInit" + encodeName(info.sourceName)
 }
 
-// superName is the static parent-implementation helper of a class
-// for one visible method, exported only when both class and
-// method are, so a private method never leaks through it.
+/**
+ * superName is the static parent-implementation helper of a class
+ * for one visible method, exported only when both class and
+ * method are, so a private method never leaks through it.
+ */
 func superName(info *geckoClassInfo, source string, exported bool) string {
 	if info.exported && exported {
 		return "GeckoSuper" + info.sourceName + encodeName(source)
@@ -2914,9 +2946,11 @@ func methodBindName(info *geckoClassInfo, source string, exported bool) string {
 	return "_geckoMethod" + encodeName(info.sourceName) + encodeName(source)
 }
 
-// upcastName is the local upcast helper from sub to ancestor. The
-// ancestor qualifier disambiguates two ancestors with one source
-// name in different packages.
+/**
+ * upcastName is the local upcast helper from sub to ancestor. The
+ * ancestor qualifier disambiguates two ancestors with one source
+ * name in different packages.
+ */
 func (h *geckoInherit) upcastNameFor(sub, ancestor *geckoClassInfo) string {
 	name := "_geckoUpcast" + encodeName(sub.sourceName)
 	if ancestor.qualifier != "" {
@@ -2933,10 +2967,12 @@ func upcastName(sub, ancestor *geckoClassInfo) string {
 	return name + encodeName(ancestor.sourceName)
 }
 
-// exportedUpcastName is deterministic from the two class names
-// and the ancestor package path, so a caller in another package
-// predicts the helper the defining package generated even when
-// two ancestors share a source name.
+/**
+ * exportedUpcastName is deterministic from the two class names
+ * and the ancestor package path, so a caller in another package
+ * predicts the helper the defining package generated even when
+ * two ancestors share a source name.
+ */
 func (h *geckoInherit) exportedUpcastName(sub, ancestor *geckoClassInfo) string {
 	path := ancestor.pkgPath
 	if path == "" {
@@ -2970,9 +3006,11 @@ func (h *geckoInherit) samePackage(a, b *geckoClassInfo) bool {
 	return pa == pb
 }
 
-// embedPath is the embedded-field chain from info down to
-// ancestor, nearest first: self.<path...> reaches the ancestor
-// subobject.
+/**
+ * embedPath is the embedded-field chain from info down to
+ * ancestor, nearest first: self.<path...> reaches the ancestor
+ * subobject.
+ */
 func (h *geckoInherit) embedPath(info, ancestor *geckoClassInfo) []string {
 	var path []string
 	seen := make(map[string]bool)
@@ -2991,10 +3029,12 @@ func (h *geckoInherit) subobject(pos Pos, self Expr, info, ancestor *geckoClassI
 	return out
 }
 
-// upcastCall wraps expr, a *sub, as a *ancestor through the
-// helper that owns the conversion: the local helper when sub is
-// declared in this package, the exported helper of sub's package
-// otherwise. Nil when no conversion is needed.
+/**
+ * upcastCall wraps expr, a *sub, as a *ancestor through the
+ * helper that owns the conversion: the local helper when sub is
+ * declared in this package, the exported helper of sub's package
+ * otherwise. Nil when no conversion is needed.
+ */
 func (h *geckoInherit) upcastCall(pos Pos, sub, ancestor *geckoClassInfo, expr Expr) Expr {
 	if sub == nil || ancestor == nil || sub == ancestor {
 		return nil
@@ -3096,9 +3136,11 @@ func (h *geckoInherit) bindCall(pos Pos, info *geckoClassInfo, self Expr) Expr {
 	return geckoCallNode(pos, target, args)
 }
 
-// overrideClosure is the closure info passes for one virtual
-// method of its nearest open class, or nil when info does not
-// validly override it.
+/**
+ * overrideClosure is the closure info passes for one virtual
+ * method of its nearest open class, or nil when info does not
+ * validly override it.
+ */
 func (h *geckoInherit) overrideClosure(pos Pos, info *geckoClassInfo, method geckoVisibleMethod) Expr {
 	own := h.ownMethod(info, method.source)
 	if own == nil {
@@ -3127,11 +3169,13 @@ func (h *geckoInherit) overrideClosure(pos Pos, info *geckoClassInfo, method gec
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
 	}
-	// Call info's implementation directly: the impl when info is
-	// open, the plain method when it is a leaf. Never the wrapper,
-	// which would recurse through the slot being bound. The
-	// receiver is captured from the constructor's this, so the
-	// closure and the object are one.
+	/**
+	 * Call info's implementation directly: the impl when info is
+	 * open, the plain method when it is a leaf. Never the wrapper,
+	 * which would recurse through the slot being bound. The
+	 * receiver is captured from the constructor's this, so the
+	 * closure and the object are one.
+	 */
 	impl := own.Name.Value
 	if info.open {
 		impl = implName(method.source)
@@ -3260,9 +3304,11 @@ func (h *geckoInherit) generatedDecls() []Decl {
 		if info.hierarchy {
 			for _, ancestor := range h.chain(info)[1:] {
 				if ancestor.qualifier != "" && !ancestor.exported {
-					// An unexported ancestor of another package
-					// cannot be named here; conversions to it are
-					// that package's own helpers' business.
+					/**
+					 * An unexported ancestor of another package
+					 * cannot be named here; conversions to it are
+					 * that package's own helpers' business.
+					 */
 					continue
 				}
 				decls = append(decls, h.upcastDecl(info, ancestor, false))
@@ -3276,10 +3322,12 @@ func (h *geckoInherit) generatedDecls() []Decl {
 	return decls
 }
 
-// superHelperWanted reports whether info's super helper for a
-// method can be generated here: the implementation is in this
-// package segment, or the method is exported so the defining
-// package's exported super helper can be delegated to.
+/**
+ * superHelperWanted reports whether info's super helper for a
+ * method can be generated here: the implementation is in this
+ * package segment, or the method is exported so the defining
+ * package's exported super helper can be delegated to.
+ */
 func (h *geckoInherit) superHelperWanted(info *geckoClassInfo, method geckoVisibleMethod) bool {
 	if h.samePackage(info, method.defining) {
 		return true
@@ -3287,9 +3335,11 @@ func (h *geckoInherit) superHelperWanted(info *geckoClassInfo, method geckoVisib
 	return method.exported
 }
 
-// addSlots adds one dispatch slot field per method an open class
-// defines. The slot is always private: only the defining
-// package's bind helper assigns it, whoever the subclass is.
+/**
+ * addSlots adds one dispatch slot field per method an open class
+ * defines. The slot is always private: only the defining
+ * package's bind helper assigns it, whoever the subclass is.
+ */
 func (h *geckoInherit) addSlots(info *geckoClassInfo) {
 	if info.structDecl == nil {
 		return
@@ -3307,9 +3357,11 @@ func (h *geckoInherit) addSlots(info *geckoClassInfo) {
 	}
 }
 
-// wrapperDecl is the method under its written name: it calls the
-// slot when bound and the implementation otherwise, so a nil
-// receiver or zero value still runs the implementation.
+/**
+ * wrapperDecl is the method under its written name: it calls the
+ * slot when bound and the implementation otherwise, so a nil
+ * receiver or zero value still runs the implementation.
+ */
 func (h *geckoInherit) wrapperDecl(info *geckoClassInfo, method *FuncDecl) Decl {
 	pos := info.pos
 	source := methodSource(info, method)
@@ -3379,9 +3431,11 @@ func (h *geckoInherit) bindSuperDecl(info *geckoClassInfo, method geckoVisibleMe
 		}, method.decl)
 }
 
-// bindFuncDecl generates func(self *Class) func(args...) results
-// whose returned closure captures the receiver, matching
-// method-value binding.
+/**
+ * bindFuncDecl generates func(self *Class) func(args...) results
+ * whose returned closure captures the receiver, matching
+ * method-value binding.
+ */
 func (h *geckoInherit) bindFuncDecl(pos Pos, name string, info *geckoClassInfo, makeCall func([]Expr, bool) Expr, decl *FuncDecl) Decl {
 	params, args, variadic := generatedParams(pos, decl)
 	inner := new(FuncType)
@@ -3412,11 +3466,13 @@ func (h *geckoInherit) bindFuncDecl(pos Pos, name string, info *geckoClassInfo, 
 	return geckoFuncDeclNode(pos, name, ft, geckoBlockNode(pos, []Stmt{geckoReturnNode(pos, lit)}), nil)
 }
 
-// superDecl is the static implementation helper for one visible
-// method of info: the most-derived implementation visible on
-// info, run without slot dispatch. When that implementation is
-// in another package, it delegates to that package's super
-// helper through the package-boundary ancestor.
+/**
+ * superDecl is the static implementation helper for one visible
+ * method of info: the most-derived implementation visible on
+ * info, run without slot dispatch. When that implementation is
+ * in another package, it delegates to that package's super
+ * helper through the package-boundary ancestor.
+ */
 func (h *geckoInherit) superDecl(info *geckoClassInfo, method geckoVisibleMethod) Decl {
 	pos := info.pos
 	params, args, variadic := generatedParams(pos, method.decl)
@@ -3437,9 +3493,11 @@ func (h *geckoInherit) superDecl(info *geckoClassInfo, method geckoVisibleMethod
 		c.HasDots = variadic
 		call = c
 	} else {
-		// Highest ancestor in info's package segment; its parent
-		// is the package-boundary class whose super helper runs
-		// the implementation.
+		/**
+		 * Highest ancestor in info's package segment; its parent
+		 * is the package-boundary class whose super helper runs
+		 * the implementation.
+		 */
 		seg := info
 		for {
 			parent := h.classes[seg.parent]
@@ -3732,9 +3790,11 @@ func (h *geckoInherit) delegatedClosure(pos Pos, info *geckoClassInfo, virtual [
 	return NewName(pos, varName)
 }
 
-// boundaryAncestor is the first ancestor of info, strictly
-// below ancestor, that lives in another package: the class
-// whose exported upcast helper crosses the rest of the chain.
+/**
+ * boundaryAncestor is the first ancestor of info, strictly
+ * below ancestor, that lives in another package: the class
+ * whose exported upcast helper crosses the rest of the chain.
+ */
 func (h *geckoInherit) boundaryAncestor(info, ancestor *geckoClassInfo) *geckoClassInfo {
 	seen := make(map[string]bool)
 	for cur := h.classes[info.parent]; cur != nil && cur != ancestor && !seen[cur.id]; cur = h.classes[cur.parent] {
@@ -3760,10 +3820,12 @@ func (h *geckoInherit) upcastDecl(info, ancestor *geckoClassInfo, exported bool)
 	ft.ParamList = []*Field{geckoFieldNode(pos, "_geckoSelf", "*"+info.typeName)}
 	ft.ResultList = []*Field{geckoFieldNode(pos, "", "*"+ancestor.typeName)}
 	cond := geckoBinaryNode(pos, Eql, NewName(pos, "_geckoSelf"), NewName(pos, "nil"))
-	// The embed chain may cross an unexported embedded class of
-	// another package, which this package cannot name. Compose
-	// through the exported upcast helper of the first ancestor
-	// in another package instead of reaching through its layout.
+	/**
+	 * The embed chain may cross an unexported embedded class of
+	 * another package, which this package cannot name. Compose
+	 * through the exported upcast helper of the first ancestor
+	 * in another package instead of reaching through its layout.
+	 */
 	var result Expr
 	if boundary := h.boundaryAncestor(info, ancestor); boundary != nil {
 		step := geckoUnaryNode(pos, And,
