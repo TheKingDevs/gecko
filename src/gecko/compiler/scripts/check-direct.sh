@@ -620,6 +620,7 @@ config["dependencies"] = {"greet": "./dep"}
 with open(path, "w", encoding="utf-8") as out:
     json.dump(config, out, indent=2)
 PY
+(cd "$tmp/project" && "$root/bin/gpm" add greet=./dep >/dev/null)
 printf '=== alias control (no alias)\n'
 if ! run_direct "$tmp/project" \
 	"$root/examples/expected/alias_collision_plain.txt"; then
@@ -643,6 +644,7 @@ config["dependencies"] = {"example.com/greet": "./lib"}
 with open(path, "w", encoding="utf-8") as out:
     json.dump(config, out, indent=2)
 PY
+(cd "$tmp/project" && "$root/bin/gpm" add example.com/greet=./lib >/dev/null)
 printf '=== named import types\n'
 if ! run_direct "$tmp/project" \
 	"$root/examples/expected/source_imports_dep.txt"; then
