@@ -62,6 +62,7 @@ for v in $mapped; do
 	# the probe the user set.
 	GKENV|GKWORK) grep -qx "$v=off" <<<"$listing" && ok "env forces $v" || bad "env forces $v" ;;
 	GKTOOLCHAIN) grep -qx "$v=local" <<<"$listing" && ok "env forces $v" || bad "env forces $v" ;;
+	GK111MODULE) grep -qx "$v=on" <<<"$listing" && ok "env forces $v" || bad "env forces $v" ;;
 	*) grep -q "^$v=probe-$v$" <<<"$listing" && ok "env lists $v" || bad "env lists $v" ;;
 	esac
 done
@@ -125,10 +126,11 @@ run_build "GK386=softfloat cross 386" ok GKOS=linux GKARCH=386 GK386=softfloat
 run_build "GKCACHE" ok "GKCACHE=$tmp/gkcache"
 [[ -d "$tmp/gkcache" ]] && ok "GKCACHE dir populated" || bad "GKCACHE dir populated"
 run_build "GKMODCACHE+GKPATH" ok "GKMODCACHE=$tmp/gkmodcache" "GKPATH=$tmp/gkpath"
-# GKMODCACHE alone (no GKCACHE) is honored, not overwritten by the
-# build-cache default: a module cache under a regular file makes a
-# build that needs the registry fail naming that cache. With the
-# overwrite, the same build failed later for a different reason.
+# A locked dependency that was never installed fails closed
+# teaching 'gpm install': the driver never fetches, whatever
+# GKPROXY says, so no module cache is consulted at build time.
+# (GKMODCACHE is still listed above and passed to the driver; it
+# just cannot turn a build into a download.)
 modproj="$tmp/modproj"
 mkdir -p "$modproj"
 cat > "$modproj/gecko.json" <<'JSON'
@@ -138,12 +140,11 @@ cat > "$modproj/gecko-lock.json" <<'JSON'
 {"name":"modtest","lockfileVersion":2,"generatedFrom":[],"dependencies":{"example.com/dep":{"version":"v1.0.0","sum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","manifestSum":"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"devDependencies":{}}
 JSON
 printf 'package main\n\nimport dep from "example.com/dep"\n\nfunc main() { println(dep.Hello()) }\n' > "$modproj/main.gk"
-touch "$tmp/afile"
-out="$(cd "$modproj" && timeout 180 env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKPROXY=off "GKMODCACHE=$tmp/afile/mod" "$gecko" build -o app 2>&1 || true)"
-if [[ "$out" == *"could not create module cache"* && "$out" == *"$tmp/afile/mod"* ]]; then
-	ok "GKMODCACHE honored without GKCACHE"
+out="$(cd "$modproj" && timeout 180 env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKPROXY=direct "$gecko" build -o app 2>&1 || true)"
+if [[ "$out" == *"is in gecko-lock.json but is not installed"* && "$out" == *"gpm install"* && "$out" != *"downloading"* ]]; then
+	ok "uninstalled dependency fails closed under GKPROXY=direct"
 else
-	bad "GKMODCACHE honored without GKCACHE"
+	bad "uninstalled dependency fails closed under GKPROXY=direct"
 	printf '%s\n' "$out" >&2
 fi
 run_build "GKBIN" ok "GKBIN=$tmp/gkbin"
@@ -188,6 +189,10 @@ run_build "GKDEBUG=http2client=0" ok GKDEBUG=http2client=0
 run_build "GKENV forced off" ok "GKENV=$tmp/nope.env"
 run_build "GKTOOLCHAIN forced local" ok GKTOOLCHAIN=go1.0.0
 run_build "GKWORK forced off" ok "GKWORK=$tmp/nope.work"
+run_build "GK111MODULE forced on" ok GK111MODULE=off
+# the graph is the lockfile: GKFLAGS cannot rewrite it
+run_build "GKFLAGS -mod=mod refused" fail GKFLAGS=-mod=mod
+run_build "GKFLAGS --modfile refused" fail GKFLAGS=--modfile=evil.mod
 
 # --- runtime knobs are accepted ---
 run_build "GKMAXPROCS/GKGC/GKMEMLIMIT/GKTRACEBACK" ok GKMAXPROCS=2 GKGC=50 GKMEMLIMIT=512MiB GKTRACEBACK=single

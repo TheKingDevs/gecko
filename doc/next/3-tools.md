@@ -62,6 +62,18 @@ transitive packages are recorded in `gecko-lock.json` only, marked
 prunes indirect entries nothing requires any more. A tampered cache
 copy or lockfile sum is still refused at build time.
 
+The build driver is now confined to that graph: fetching is `gpm`'s
+job alone, so the driver always runs with the proxy and checksum
+database off and `-mod=readonly`, whatever `GKPROXY`/`GKSUMDB` say
+(those two variables configure `gpm`; `gecko env` prints them as
+`gpm` sees them). A locked dependency that is not installed, a
+manifest dependency outside the lockfile, and a transitive
+requirement outside the lockfile all fail the build teaching
+`gpm install` instead of downloading anything, and `GKFLAGS`
+carrying `-mod` or `-modfile` is refused. Module mode is likewise
+forced on for the driver, so imports never resolve outside the
+generated module graph.
+
 `gpm verify` verifies cached package checksums and shows the OSV vulnerability
 report card. `gpm audit` audits locked registry versions against the OSV
 advisory database and automatically applies available fixes, updating
