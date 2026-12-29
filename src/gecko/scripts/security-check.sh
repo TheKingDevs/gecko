@@ -581,6 +581,74 @@ fi
 out="$("$gpm" search --json=maybe cobra 2>&1 || true)"
 check "search --json=maybe rejected" "invalid search flag" "$out"
 
+# 30. One color decision for both tools: FORCE_COLOR=false does not
+#     enable, NO_COLOR disables by presence (empty included), each
+#     tool answers only its own switch, and TERM=dumb in any case
+#     disables on a real terminal.
+out="$(FORCE_COLOR=false "$gpm" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "FAIL: FORCE_COLOR=false enabled color" >&2; fail=1
+else
+	echo "ok: FORCE_COLOR=false does not enable color"
+fi
+out="$(NO_COLOR= FORCE_COLOR=1 "$gpm" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "FAIL: empty NO_COLOR did not disable color" >&2; fail=1
+else
+	echo "ok: NO_COLOR presence disables color"
+fi
+out="$(GPM_COLOR=always "$gecko" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "FAIL: gecko answered GPM_COLOR" >&2; fail=1
+else
+	echo "ok: gecko ignores GPM_COLOR"
+fi
+out="$(GECKO_COLOR=always "$gecko" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "ok: gecko answers GECKO_COLOR"
+else
+	echo "FAIL: gecko answers GECKO_COLOR" >&2; fail=1
+fi
+if command -v script >/dev/null; then
+	out="$(TERM=DUMB script -qec "$gpm help" /dev/null 2>&1 || true)"
+	if [[ "$out" == *$'\x1b['* ]]; then
+		echo "FAIL: TERM=DUMB enabled color on a terminal" >&2; fail=1
+	else
+		echo "ok: TERM=DUMB disables color on a terminal"
+	fi
+	out="$(TERM=xterm script -qec "$gpm help" /dev/null 2>&1 || true)"
+	if [[ "$out" == *$'\x1b['* ]]; then
+		echo "ok: terminal enables color by default"
+	else
+		echo "FAIL: terminal enables color by default" >&2; fail=1
+	fi
+fi
+
+# 31. fmt declaration check knows no implements/is continuation, and
+#     diagnostic highlighting colors the 52 keywords and canonical
+#     builtins while float/nil stay uncolored as types.
+mkdir -p "$tmp/fmtwords"
+printf 'package main\n\nvar x = 1\nimplements\n' > "$tmp/fmtwords/a.gk"
+out="$(cd "$tmp/fmtwords" && "$gecko" fmt a.gk 2>&1 || true)"
+check "fmt rejects implements continuation" "expected a declaration" "$out"
+printf 'package main\n\nvar x = 1\nis\n' > "$tmp/fmtwords/a.gk"
+out="$(cd "$tmp/fmtwords" && "$gecko" fmt a.gk 2>&1 || true)"
+check "fmt rejects is continuation" "expected a declaration" "$out"
+mkdir -p "$tmp/highlight"
+printf '{"name":"h","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/highlight/gecko.json"
+printf 'package main\n\nfunc main() { var ch: chan int\n var float = 1\n println(ch, float, undefinedThing) }\n' > "$tmp/highlight/main.gk"
+out="$(cd "$tmp/highlight" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
+if [[ "$out" == *$'\x1b[94mchan\x1b[0m'* && "$out" == *$'\x1b[93mprintln\x1b[0m'* ]]; then
+	echo "ok: highlight keywords and builtins"
+else
+	echo "FAIL: highlight keywords and builtins" >&2; printf '%s\n' "$out" >&2; fail=1
+fi
+if [[ "$out" == *$'\x1b[96mfloat\x1b[0m'* ]]; then
+	echo "FAIL: highlight colors float as a type" >&2; fail=1
+else
+	echo "ok: highlight leaves float uncolored"
+fi
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1
