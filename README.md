@@ -160,7 +160,7 @@ execução, bootstrap e os fluxos do `gpm`. Detalhe em
 
 ## Estado do projeto
 
-Funciona hoje: build/run/test/fmt/env/version, `gpm` com init de 3
+Funciona hoje: build/run/test/fmt/cache/env/version, `gpm` com init de 3
 perguntas e `@latest` resolvido para a versão concreta no manifesto,
 tier `-fast` só em run/test, cross-compile, stdlib nativa (332 pacotes
 + `gecko/test`), módulos Go, CI com gate de performance.
@@ -171,9 +171,9 @@ Gecko, mas o bootstrap de um checkout limpo ainda usa o overlay stage0
 release foi publicada); os testes herdados da stdlib executados são um
 subset representativo, não a suíte inteira; não há relatório de
 cobertura (sem flag `-cover`); e a
-referência é o Go 1.28 em freeze (pin em
-`src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o 1.28 final sair, o
-pin sobe.
+referência é o `go1.28rc1`, o release candidate do Go 1.28 em freeze
+(pin em `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o 1.28 final
+sair, o pin sobe.
 
 ## Contribuindo
 

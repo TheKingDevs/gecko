@@ -63,7 +63,7 @@ func main() {
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
 cd gecko
-make bootstrap                 # once: pinned reference tree (stable Go + git + network)
+make bootstrap                 # once: pinned reference tree (stable Go 1.26.0+ + git + network)
 export PATH="$PWD/.bootstrap/go-tip/bin:$PATH"
 make dist                      # self-contained distribution in dist/gecko
 export PATH="$PWD/dist/gecko/bin:$PATH"
@@ -77,7 +77,7 @@ GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
 
 Go only enters the internal bootstrap/packaging: `make bootstrap` uses
-a stable Go to build the pinned tree and `make dist` uses only that
+a stable Go 1.26.0 or newer to build the pinned tree and `make dist` uses only that
 tree — a stable Go alone cannot build the distribution (the preflight
 says so before touching any file). With a previous Gecko distribution,
 `make build` needs neither: `GKBOOTSTRAP=/path/to/distribution make build`. Whoever receives the distribution — `bin/gecko`,
@@ -160,7 +160,7 @@ bootstrap and the `gpm` flows. Details in
 
 ## Project status
 
-Working today: build/run/test/fmt/env/version, `gpm` with a 3-question
+Working today: build/run/test/fmt/cache/env/version, `gpm` with a 3-question
 init and `@latest` resolved to the concrete version in the manifest,
 the `-fast` tier in run/test only, cross-compile, native stdlib
 (332 packages + `gecko/test`), Go modules, CI with a performance gate.
@@ -170,7 +170,8 @@ migrated Gecko one, but bootstrapping a clean checkout still uses the
 stage0 overlay (deleting it requires bootstrapping from a previous
 release, and no release has been published); the inherited stdlib tests
 that run are a representative subset, not the whole suite; there is no
-coverage report (no `-cover` flag); and the reference is Go 1.28 in freeze (pinned in
+coverage report (no `-cover` flag); and the reference is `go1.28rc1`,
+the Go 1.28 release candidate in freeze (pinned in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — when 1.28 final ships, the
 pin moves up.
 

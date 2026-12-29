@@ -846,9 +846,12 @@ println(os.Stderr, `saved ${quote(name)}`)
 ```
 
 Other familiar functions (`len`, `cap`, `append`, `make`, `new`, `delete`,
-`close`, `copy`, `panic`, `recover`) come from the backing bridge/runtime; use
+`close`, `copy`, `min`, `max`, `clear`, `panic`, `recover`) are universe
+identifiers resolved by the compiler and work in Gecko code today; use
 the Go standard library through normal imports when you need it. They are not
-Gecko-specific syntax.
+Gecko-specific syntax. The native builtins need no import either:
+`print`, `println`, `input`, `readLine`, `inputInt`, `parseInt`,
+`quote`, `error(...)` and `range(...)`.
 
 ### 17. Generics
 
@@ -964,13 +967,12 @@ gecko build
 gecko run
 ```
 
-For a `main` package split across several files, the manifest `main` may name
-only one of them. Build and run the package explicitly:
-
-```sh
-gecko build .
-gecko run .
-```
+For a `main` package split across several files, plain `gecko build` /
+`gecko run` already build the whole main package (every `.gk` file
+beside the manifest `main`). An explicit file argument builds that one
+file only; `gecko build .` / `gecko run .` build the whole tree.
+`gecko build` requires `package main` with `func main` — a library
+package is refused with exit code 1 and no artifact.
 
 ### Testing
 

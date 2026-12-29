@@ -20,12 +20,12 @@ before touching any file. With a previous Gecko distribution,
 `GKBOOTSTRAP=/path/to/distribution make build` skips the bootstrap.
 Installed `gecko`/`gpm` find their toolchain automatically in standard
 install locations (relative to the executable, Termux `$PREFIX`,
-`~/.local`, `/usr/local`, `/opt/gecko`); no `GECKO_HOME` is needed, and
-end users need no Go at all.
+`~/.local`, `~/.gecko`, `/usr/local`, `/opt/gecko`, and a checkout's
+`dist/gecko`); no `GECKO_HOME` is needed, and end users need no Go at all.
 
 ```sh
 gecko version       # gecko v1.0.0 (linux/amd64)
-gpm version         # gpm 1.0.0
+gpm version         # gpm v1.0.0 (linux/amd64)
 ```
 
 `gecko version`, `gpm version`, and `gpm help` work without a manifest. Ordinary
@@ -97,7 +97,7 @@ checksums, and local paths.
 ## `gecko` commands
 
 ```text
-gecko build      Compile .gk sources into a native binary or library.
+gecko build      Compile .gk sources into a native binary (package main required).
 gecko run        Build and run the main package.
 gecko test       Run the project tests (*.test.gk).
 gecko fmt        Format .gk sources with the Gecko frontend.
@@ -125,13 +125,21 @@ Options:
 | `-arch ARCH` | Target architecture |
 | `-module path` | Module path for the generated build |
 | `-strip` | Strip symbol/DWARF data (about a third smaller); opt-in only, panic traces lose symbol names |
+| `-json` | Diagnostics as JSON lines on stderr (one object per diagnostic, `schemaVersion` 1) instead of text; see `diagnostics.md` |
 
 Behavior:
 
+- `gecko build` requires a main package (`package main` with
+  `func main`). A library package is refused: the build compiles it to
+  surface real errors, then fails with exit code 1 (`no main package
+  found ... writes nothing for library packages`) and writes no
+  artifact. Import the library from a program instead.
 - With no paths, uses the `main` entry from `gecko.json` (default `main.gk`),
   unless `source.root` is set, in which case the whole source root is discovered.
-- If `main` names a single file, only that file is included. For a `main`
-  package split across files, pass the package directory: `gecko build .`.
+- The default build is the whole main package: every `.gk` file beside
+  the manifest `main` is included, so a package split across files
+  builds with a plain `gecko build`. An explicit file argument builds
+  that one file only; `gecko build .` builds the whole tree.
 - Discovers `.gk` files from the given paths, always reads `gecko.json`, and
   applies `gecko-lock.json` dependencies when present (including dev
   dependencies).
@@ -140,33 +148,32 @@ Behavior:
 - More than one `main` package is an error:
   `found N main packages; build one explicit path at a time`.
 - No sources is an error: `no .gk files found`.
-- A library package has no executable to produce: the build compiles it to
-  surface real errors, explains that, and writes no artifact.
 
 ### `gecko run`
 
 ```sh
-gecko run [options] [paths...]
+gecko run [options] [path] [-- program-args...]
 ```
 
-`gecko run` accepts `-os`, `-arch`, `-module`, `-o` (also keep the binary)
-and `-fast` (dev-only fast tier: most of the stdlib compiles without
+`gecko run` accepts `-os`, `-arch`, `-module`, `-o` (also keep the binary),
+`-json` (diagnostics as JSON lines; everything after `--` belongs to
+the program) and `-fast` (dev-only fast tier: most of the stdlib compiles without
 inlining while user code, the runtime and hot packages stay optimized;
-same semantics and unwinding). `gecko build` rejects `-fast`. `gecko run` requires exactly one `main`
+same semantics and unwinding). `gecko build` rejects `-fast`, and
+`gecko run` rejects `-strip` (the shipped binary is `gecko build
+-strip`; a run keeps symbols for panic traces). `gecko run` requires exactly one `main`
 package:
 
 ```text
 gecko run requires exactly one main package, found N
 ```
 
-With no paths it uses the manifest `main` entry, or the whole `source.root`
-when one is declared. If that entry names one file, sibling files in the same
-package are not included. For a multi-file `main`
-package, use:
-
-```sh
-gecko run .
-```
+With no path it uses the manifest `main` entry, or the whole `source.root`
+when one is declared. The default run builds the whole main package —
+every `.gk` file beside `main` — so a package split across files runs
+with a plain `gecko run`. An explicit file argument runs that one file
+only (`gecko run main.gk` does not pull in siblings); `gecko run .`
+builds the whole tree.
 
 Run from the project root. The manifest is found by walking upward, but paths
 are resolved from the current working directory.
@@ -182,8 +189,11 @@ gecko test [options] [paths...]
 | `-name text` | Only run cases whose full name contains this text |
 | `-timeout dur` | Timeout per `Test<Name>` function (default `10s`) |
 | `-module path` | Module path for the generated build |
-| `-strip` | Strip symbol/DWARF data (about a third smaller); opt-in only, panic traces lose symbol names |
 | `-fast` | Dev-only fast tier, same as `gecko run -fast` |
+| `-json` | Compile diagnostics as JSON lines instead of text; test results stay text |
+
+There is no `-strip` on `gecko test` (it is a `gecko build` flag);
+passing it is a flag error.
 
 Tests are `*.test.gk` files beside the code, same package, declaring
 `Test<Name>` functions; `describe`/`it`/`expect`/`beforeEach`/`afterEach`
@@ -237,38 +247,47 @@ gecko env
 It prints the installation root (`GKROOT`), `GKVERSION`, and the `GK*`
 variables in effect. No backend `GO*` names or proxy endpoints are shown.
 
-The forwarding table in v1.0.0:
+35 `GK*` variables are mapped into the driver environment. Each maps
+to the backend variable with the same suffix (`GKOS` → `GOOS`,
+`GK111MODULE` → `GO111MODULE`, and so on):
 
-| Gecko variable | Backend variable |
-| --- | --- |
-| `GKOS` | `GOOS` |
-| `GKARCH` | `GOARCH` |
-| `GKPROXY` | `GOPROXY` |
-| `GKSUMDB` | `GOSUMDB` |
-| `GKCACHE` | `GOCACHE` |
-| `GKFLAGS` | `GOFLAGS` |
-| `GKWORK` | `GOWORK` |
-| `GKTOOLCHAIN` | `GOTOOLCHAIN` |
-| `GK111MODULE` | `GO111MODULE` |
-| `GKAMD64` | `GOAMD64` |
-| `GK386` | `GO386` |
-| `GKARM` | `GOARM` |
-| `GKARM64` | `GOARM64` |
-| `GKPPC64` | `GOPPC64` |
-| `GKWASM` | `GOWASM` |
+`GKOS`, `GKARCH`, `GKPATH`, `GKBIN`, `GKPROXY`, `GKSUMDB`, `GKCACHE`,
+`GKMODCACHE`, `GKFLAGS`, `GKWORK`, `GKENV`, `GKTOOLCHAIN`,
+`GK111MODULE`, `GKAUTH`, `GKVCS`, `GKEXPERIMENT`, `GKDEBUG`,
+`GKTMPDIR`, `GKCACHEPROG`, `GKGCCFLAGS`, `GKHOSTOS`, `GKHOSTARCH`,
+`GKAMD64`, `GK386`, `GKARM`, `GKARM64`, `GKPPC64`, `GKRISCV64`,
+`GKMIPS`, `GKMIPS64`, `GKWASM`, `GKMAXPROCS`, `GKTRACEBACK`,
+`GKMEMLIMIT`, `GKGC`.
 
-Backend `GO*` variables are stripped from Gecko project builds. Use the `GK*`
-names, or the `-os`/`-arch` flags. `GKROOT` identifies the Gecko source
-checkout and is not part of this forwarding table.
+Deliberately not mapped (ignored if set, for security):
+`GKPRIVATE`/`GKNOPROXY`/`GKNOSUMDB`/`GKINSECURE` would silently
+disable module checksum verification; there is no telemetry or cover
+tool to configure. `GKENV`, `GKTOOLCHAIN` and `GKWORK` are mapped for
+visibility but forced by the driver (`GOENV=off`, `GOTOOLCHAIN=local`,
+`GOWORK=off`). Backend `GO*` variables are stripped from Gecko project
+builds. Use the `GK*` names, or the `-os`/`-arch` flags.
+
+`GKROOT` is not part of the forwarding table: it names the bundled
+toolchain root itself (the directory holding the driver and stdlib,
+e.g. `dist/gecko/libexec/gecko`), not a source checkout, and only
+overrides toolchain discovery — as does `GECKO_HOME`, with `GKROOT`
+taking precedence. Neither is needed for a standard install
+(discovery covers the layout relative to the binary, Termux `$PREFIX`,
+`~/.local`, `~/.gecko`, `/usr/local`, `/opt/gecko` and a checkout's
+`dist/gecko`). `GKVERSION` is only reported by `gecko env`.
 
 ### `GKDEBUG`
 
-`GKDEBUG` is an opt-in diagnostic variable. The inherited toolchain documents a
-comma-separated list of `key=value` debug knobs with unknown keys ignored
-(`doc/gkdebug.md`), but the built `gecko` checks one exact value:
-`GKDEBUG=gomod` prints the generated `go.mod` during a build. Use that exact
-spelling; ordinary projects do not need `GKDEBUG`, and it is not a project
-configuration file.
+`GKDEBUG` is one of the 35 mapped variables: at build time it carries
+a comma-separated list of `key=value` debug/compatibility knobs to the
+bundled driver (for example `GKDEBUG=gocacheverify=1 gecko build`);
+unknown keys are ignored and the full inherited list lives in
+`doc/gkdebug.md`. It does not bake defaults into the produced program:
+a compiled program reads the same settings at run time from the
+inherited `GODEBUG` name, and the two are not interchangeable today.
+Separately, the exact value `GKDEBUG=gomod` makes the CLI print the
+generated `go.mod` during a build. Ordinary projects do not need
+`GKDEBUG`, and it is not a project configuration file.
 
 ## Cross-compilation
 
@@ -309,8 +328,10 @@ and locks packages without invoking the compiler. The compiler only reads
 | `gpm version` | Show versions |
 | `gpm help` | Show help |
 
-`start`, `dev`, and `build` are manifest script names, not additional `gpm`
-subcommands listed in `gpm help`. Scripts run in a shell with the project
+`start`, `dev`, and `build` are real `gpm` subcommands: shorthands
+that run the same-named manifest script, exactly like `gpm run start`
+(and they are listed in `gpm help`). `test` has no shorthand — there
+is no `gpm test`; run the `test` script with `gpm run test`. Scripts run in a shell with the project
 directory as the working directory. `gpm run hello world` appends `world` as an
 argument to the `hello` script.
 
@@ -432,7 +453,8 @@ When vulnerabilities are found, the report shows package, version, severity, adv
 | `gpm: script "start" is not defined in gecko.json` | Add the script to the manifest, or use a defined name |
 | `invalid type "strict" in <manifest>: use "typed" or "common"` | Fix the manifest `type` field in `gecko.json` |
 | `typed mode requires explicit types: use 'name: Type'` | Add a type annotation, or switch the manifest to `"type": "common"` |
-| `undefined: helper` when building a multi-file package | Use `gecko build .` / `gecko run .` instead of the single-file manifest default |
+| `undefined: helper` when building one explicit file of a multi-file package | An explicit file argument builds that file only; use plain `gecko build` / `gecko run` (whole main package) or `gecko build .` |
+| `no main package found ... writes nothing for library packages` (exit 1) | `gecko build` on a library; import it from a `package main` program |
 | Local dependency changes are not visible | Refresh with `gpm install <module>` |
 
 For language diagnostics, see `diagnostics.md`.

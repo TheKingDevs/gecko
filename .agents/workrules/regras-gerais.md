@@ -50,8 +50,8 @@
   rejeita e sempre produz o binário otimizado.
 - `make test` = `build` + `smoke`. `make build-cross` faz cross-compilação para
   linux/darwin/windows × amd64/arm64 via `GKOS`/`GKARCH`.
-- O `gecko` construído expõe `build`, `run`, `test`, `fmt`, `env`,
-  `version`, `help`; não assumir subcomandos inexistentes.
+- O `gecko` construído expõe `build`, `run`, `test`, `fmt`, `cache`,
+  `env`, `version`, `help`; não assumir subcomandos inexistentes.
 - O harness herdado `src/*.bash`/`src/*.bat` foi removido (exigia o
   `cmd/dist` removido); os gates reais são os targets do Makefile e
   `src/gecko/scripts/*-check.sh`.
@@ -69,7 +69,9 @@
 - `type` aceita `"common"` (padrão quando ausente, com inferência) ou `"typed"`
   (exige tipos explícitos em declarações inferidas e parâmetros de arrow).
 - Scripts do projeto rodam via `gpm run|start|dev|build`, **nunca** via `gecko`.
-  `start`/`dev`/`build` são nomes de scripts no manifesto, não subcomandos reais.
+  `start`/`dev`/`build` são atalhos reais de subcomando para os scripts
+  homônimos do manifesto; `test` não tem atalho — o script `test` roda
+  com `gpm run test` (não existe `gpm test`).
 - `gecko build` lê `gecko.json` e aplica `gecko-lock.json` quando presente.
 - `gpm add`/`install` aceitam `module`, `module@version`, `module@latest`,
   fonte local/git/tarball; `@latest` é só pedido — o manifesto grava a

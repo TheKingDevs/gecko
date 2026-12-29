@@ -35,7 +35,7 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
   functions, and ES-style imports.
 - Visibility and cross-package exports, including construction with
   `new lib.ClassName(...)` or the generated `New<ClassName>` helper.
-- `gecko build/run/test/fmt/env/version`, the dev-only `-fast` tier in
+- `gecko build/run/test/fmt/cache/env/version`, the dev-only `-fast` tier in
   run/test, `GK*` variables, toolchain discovery without `GECKO_HOME`,
   and the full `gpm` command surface (`gpm init` asks name, description
   and entry; `@latest` resolves to the concrete version recorded).
