@@ -15,6 +15,7 @@ import flag from "flag"
 import os from "os"
 import filepath from "path/filepath"
 import runtime from "runtime"
+import sort from "sort"
 import strconv from "strconv"
 import strings from "strings"
 import frontend from "gecko/cmd/gecko/internal/gkfrontend"
@@ -77,8 +78,11 @@ func (s: *Service) Version(args: []string): error {
  * Env prints the Gecko environment: where Gecko is installed, its
  * version, and the `GK*` variables in effect. Variables the user set
  * print with their value; the built-in package registry defaults
- * print as `(default)` because the endpoint is internal. GKOS and
- * GKARCH fall back to the host values only when unset, so each name
+ * print as `(default)` because the endpoint is internal. GKPROXY
+ * and GKSUMDB print as gpm sees them — they configure fetching,
+ * which is gpm's job; the build driver always runs with fetching
+ * off, so the listing never claims a build downloads anything.
+ * GKOS and GKARCH fall back to the host values only when unset, so each name
  * is printed exactly once with one value.
  */
 func (s: *Service) Env(args: []string): error {
@@ -323,7 +327,11 @@ func fastDriverArgs(): []string {
 
 /**
  * defaultDriverArgs is the flag set every driver invocation starts
- * from. -trimpath is the default because sources are staged into a
+ * from. -mod=readonly is unconditional: the generated module graph
+ * is exactly gecko-lock.json with a local replace per dependency,
+ * and the driver must never rewrite it or resolve beyond it
+ * (GKFLAGS carrying -mod/-modfile is refused in BuildEnvironment).
+ * -trimpath is the default because sources are staged into a
  * fresh temporary directory per build: without it that random path
  * is part of every user package's compile action, so nothing the
  * user wrote is ever reused from the build cache, the link reruns,
@@ -337,6 +345,7 @@ func fastDriverArgs(): []string {
  * otherwise override the user's GKFLAGS setting.
  */
 func defaultDriverArgs(): []string {
+	var args: []string = []string{"-mod=readonly"}
 	var rawFlags: string
 	var hasFlags: bool
 	if (rawFlags, hasFlags = os.LookupEnv("GKFLAGS"); hasFlags) {
@@ -349,12 +358,12 @@ func defaultDriverArgs(): []string {
 				if (flag == "-trimpath" || flag == "--trimpath" ||
 					strings.HasPrefix(flag, "-trimpath=") ||
 					strings.HasPrefix(flag, "--trimpath=")) {
-					return null
+					return args
 				}
 			}
 		}
 	}
-	return []string{"-trimpath"}
+	return append(args, "-trimpath")
 }
 
 /**
@@ -1142,6 +1151,49 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 	for (dependencyName in lock.Dependencies) {
 		dependencies[dependencyName] = true
 	}
+	/**
+	 * Confinement: the build graph is the lockfile, installed. A
+	 * malformed lock entry is reported as malformed first; then a
+	 * dependency the manifest declares but the lock does not record
+	 * fails closed, because resolving it here would fetch outside
+	 * the graph gpm verified. The per-dependency installed check
+	 * below closes the same hole from the lock side. A project with
+	 * no dependencies passes both checks untouched.
+	 */
+	var installed: map[string]bool = map[string]bool{}
+	var installedName: string
+	var installedDep: project.Dependency
+	for (installedName, installedDep of lock.Dependencies) {
+		if (installedDep.Path != "") {
+			installed[installedName] = true
+		}
+	}
+	if (err = sourcefs.ValidateLockDependencies(lock, installed); err != null) {
+		return null, err
+	}
+	var declared: []string = []string{}
+	var declaredName: string
+	for (declaredName in load.cfg.Dependencies) {
+		declared = append(declared, declaredName)
+	}
+	for (declaredName in load.cfg.DevDependencies) {
+		var seen: bool = false
+		var prior: string
+		for (prior of declared) {
+			if (prior == declaredName) {
+				seen = true
+			}
+		}
+		if (!seen) {
+			declared = append(declared, declaredName)
+		}
+	}
+	sort.Strings(declared)
+	for (declaredName of declared) {
+		if (!dependencies[declaredName]) {
+			return null, error(`dependency ${declaredName} is declared in gecko.json but is not in gecko-lock.json; run 'gpm install' to install the full dependency graph before building`)
+		}
+	}
 	var ext: string = project.SourceExtension
 	var sources: []string
 	sources, err = sourcefs.CollectSources(load.cwd, inputs, ext)
@@ -1183,10 +1235,17 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 	var goVersion: string = tc.Version
 	var dependencyDirs: map[string]string = map[string]string{}
 	var name__gk2_: string
-	var dep__gk2: project.Dependency
-	for (name__gk2_, dep__gk2 of lock.Dependencies) {
+	for (name__gk2_ of project.SortedDependencyNames(lock.Dependencies)) {
+		var dep__gk2: project.Dependency = lock.Dependencies[name__gk2_]
+		/**
+		 * Every locked dependency — direct, dev or indirect — must
+		 * be installed locally. Skipping one without a Path used to
+		 * write its require with no replace, leaving the driver to
+		 * fetch it outside the lock's confinement; now it fails
+		 * closed teaching the install that closes the graph.
+		 */
 		if (dep__gk2.Path == "") {
-			continue
+			return null, error(`dependency ${name__gk2_} is in gecko-lock.json but is not installed; run 'gpm install' to install it into .gecko/packages before building`)
 		}
 		/**
 		 * The lockfile path is untrusted in a cloned project: confine it

@@ -40,12 +40,22 @@ native executable
   from the Go module proxy keep their `.go` sources and are compiled by the
   bundled driver next to `.gk` sources. This is the package source until
   Gecko has its own registry.
-- The driver runs with `GOTOOLCHAIN=local`, `GOENV=off`, `GOWORK=off` and
+- The driver runs with `GOTOOLCHAIN=local`, `GOENV=off`, `GOWORK=off`,
+  `GO111MODULE=on`, `GOPROXY=off`, `GOSUMDB=off` and
   `CGO_ENABLED=0` by default, so builds never download a toolchain, never
   read a user's Go configuration, and do not require a C compiler unless a
-  module opts into cgo.
-- Environment variables use the `GK` prefix: 35 `GK*` variables are mapped
-  into the driver environment, plus `GKROOT`/`GECKO_HOME` handled by
+  module opts into cgo. Fetching is `gpm`'s job, never the driver's: the
+  generated module graph is exactly `gecko-lock.json` with a local
+  replace per installed dependency, every driver invocation carries
+  `-mod=readonly`, and a locked dependency that is not installed, a
+  manifest dependency outside the lock, or a transitive requirement
+  outside the lock fails the build teaching `gpm install` instead of
+  downloading anything. `GKFLAGS` carrying `-mod` or `-modfile` (any
+  spelling) is refused for the same reason.
+- Environment variables use the `GK` prefix: 35 `GK*` variables form the
+  surface, 33 of them mapped into the driver environment — `GKPROXY`
+  and `GKSUMDB` are `gpm`'s alone (where it fetches from) and never
+  reach the driver — plus `GKROOT`/`GECKO_HOME` handled by
   toolchain discovery (`GKROOT` locates the bundled toolchain and takes
   precedence over `GECKO_HOME`); `GKVERSION` is only reported by
   `gecko env`. Neither variable is needed for

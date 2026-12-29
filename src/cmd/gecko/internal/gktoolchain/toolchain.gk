@@ -94,16 +94,13 @@ func BuildEnvironment(toolchainRoot: string, targetOS: string, targetArch: strin
 		}
 		env = append(env, item)
 	}
-	var name: string
-	for (name of SortedConfigEnvNames(DefaultGKEnvironment())) {
-		var mapped: string = gkToGoEnv[name]
-		if (mapped == "") {
-			continue
-		}
-		env = setEnv(env, mapped, DefaultGKEnvironment()[name])
-	}
 	var name__gk2: string
 	for (name__gk2 of SortedEnvNames()) {
+		// An empty mapping is a gpm-only variable (GKPROXY/GKSUMDB):
+		// it names where gpm fetches from and never reaches the driver.
+		if (gkToGoEnv[name__gk2] == "") {
+			continue
+		}
 		var value: string
 		var ok: bool
 		if (value, ok = os.LookupEnv(name__gk2); ok) {
@@ -125,15 +122,29 @@ func BuildEnvironment(toolchainRoot: string, targetOS: string, targetArch: strin
 		if (flagsErr != null) {
 			return null, flagsErr
 		}
-		env = setEnv(env, gkToGoEnv["GKFLAGS"], joinGKFLAGS(parsedFlags))
-	}
-	// "default" names the built-in registry/checksum defaults without
-	// exposing their endpoints; translate it before the driver sees it.
-	var configName: string
-	for (configName of SortedConfigEnvNames(DefaultGKEnvironment())) {
-		if (os.Getenv(configName) == "default") {
-			env = setEnv(env, gkToGoEnv[configName], DefaultGKEnvironment()[configName])
+		/**
+		 * The dependency graph is gecko-lock.json, installed by gpm
+		 * before the build starts. A -mod or -modfile in GKFLAGS, in
+		 * any spelling, would let the driver rewrite that graph or
+		 * read a different one, so it is refused here instead of
+		 * being silently overridden by the -mod=readonly every
+		 * driver invocation carries.
+		 */
+		var flag: string
+		for (flag of parsedFlags) {
+			var flagName: string = strings.TrimPrefix(flag, "-")
+			flagName = strings.TrimPrefix(flagName, "-")
+			if (flagName == "mod" || flagName == "modfile" ||
+				strings.HasPrefix(flagName, "mod=") ||
+				strings.HasPrefix(flagName, "modfile=")) {
+				var refused: string = "-mod"
+				if (strings.HasPrefix(flagName, "modfile")) {
+					refused = "-modfile"
+				}
+				return null, error(`parsing GKFLAGS: ${refused} is not allowed: the dependency graph is gecko-lock.json, installed by 'gpm install' before the build; remove ${refused} from GKFLAGS`)
+			}
 		}
+		env = setEnv(env, gkToGoEnv["GKFLAGS"], joinGKFLAGS(parsedFlags))
 	}
 	/**
 	 * The bundled Gecko toolchain is the only compiler driver. Pin its root
@@ -145,6 +156,17 @@ func BuildEnvironment(toolchainRoot: string, targetOS: string, targetArch: strin
 	for (forcedName of SortedConfigEnvNames(ForcedGKEnvironment())) {
 		env = setEnv(env, gkToGoEnv[forcedName], ForcedGKEnvironment()[forcedName])
 	}
+	/**
+	 * Fetching is gpm's job, never the driver's: every dependency in
+	 * the generated module graph is a local replace into the staged
+	 * copy of a locked, checksum-verified package, so the driver
+	 * runs with the proxy and the checksum database off whatever
+	 * GKPROXY/GKSUMDB say. Those two variables configure gpm (and
+	 * `gecko env` prints them as gpm sees them); a build that would
+	 * need the network is a missing 'gpm install', not a download.
+	 */
+	env = setEnv(env, "GOPROXY", "off")
+	env = setEnv(env, "GOSUMDB", "off")
 	/**
 	 * Each cache defaults on its own: a configured GKMODCACHE stands
 	 * even when GKCACHE is unset, and vice versa. Defaulting both
@@ -824,17 +846,22 @@ func copyCacheFile(src: string, dest: string): error {
  * GKNOPROXY, GKNOSUMDB and GKINSECURE would silently disable the module
  * checksums gpm recorded. GKTELEMETRY/GKTELEMETRYDIR and GKCOVERDIR are
  * absent because the driver has no telemetry and no cover tool. GKROOT is handled by FindToolchain, not mapped.
- * GKENV, GKTOOLCHAIN and GKWORK are mapped for visibility but forced by
- * BuildEnvironment (off/local/off) so no file or toolchain switch can
- * reintroduce reserved variables.
+ * GKENV, GKTOOLCHAIN, GKWORK and GK111MODULE are mapped for visibility
+ * but forced by BuildEnvironment (off/local/off/on) so no file,
+ * toolchain switch or module-mode switch can reintroduce reserved
+ * variables or resolve imports outside the generated module graph.
+ * GKPROXY and GKSUMDB map to the empty string: they are gpm's
+ * variables (where gpm fetches from, and what `gecko env` prints),
+ * and the driver always runs with fetching off, so they are never
+ * mapped into its environment.
  */
 var gkToGoEnv = (map[string]string{
 	"GKOS":           "GOOS",
 	"GKARCH":         "GOARCH",
 	"GKPATH":         "GOPATH",
 	"GKBIN":          "GOBIN",
-	"GKPROXY":        "GOPROXY",
-	"GKSUMDB":        "GOSUMDB",
+	"GKPROXY":        "",
+	"GKSUMDB":        "",
 	"GKCACHE":        "GOCACHE",
 	"GKMODCACHE":     "GOMODCACHE",
 	"GKFLAGS":        "GOFLAGS",
@@ -866,6 +893,12 @@ var gkToGoEnv = (map[string]string{
 	"GKGC":           "GOGC",
 })
 
+/**
+ * DefaultGKEnvironment names the built-in registry/checksum defaults
+ * gpm fetches with. `gecko env` prints them as `(default)` so the
+ * endpoint stays internal; the driver never sees them, because
+ * BuildEnvironment always runs it with fetching off.
+ */
 func DefaultGKEnvironment(): map[string]string {
 	return (map[string]string{
 		"GKPROXY":     "https://proxy.golang.org,direct",
@@ -885,6 +918,7 @@ func ForcedGKEnvironment(): map[string]string {
 		"GKENV":       "off",
 		"GKTOOLCHAIN": "local",
 		"GKWORK":      "off",
+		"GK111MODULE": "on",
 	})
 }
 

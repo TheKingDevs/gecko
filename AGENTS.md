@@ -74,14 +74,18 @@
 
 ## Toolchain and env
 
-- Gecko env vars are `GK*`: 35 are mapped into the driver environment
-  (see `doc/gecko-toolchain.md`). `gecko env` prints the installation
-  root (`GKROOT`), `GKVERSION` and the GK* variables in effect.
-  `GKROOT`/`GECKO_HOME` only override toolchain discovery; neither is
-  needed for a standard install.
-- The driver runs with `GOTOOLCHAIN=local`, `GOENV=off`, `GOWORK=off` and
-  `CGO_ENABLED=0` by default: no toolchain downloads, no user Go config
-  leaking in, no C compiler required unless a module opts into cgo.
+- Gecko env vars are `GK*`: 35 form the surface, 33 mapped into the
+  driver environment (`GKPROXY`/`GKSUMDB` are gpm's alone and never
+  reach the driver; see `doc/gecko-toolchain.md`). `gecko env` prints
+  the installation root (`GKROOT`), `GKVERSION` and the GK* variables
+  in effect. `GKROOT`/`GECKO_HOME` only override toolchain discovery;
+  neither is needed for a standard install.
+- The driver runs with `GOTOOLCHAIN=local`, `GOENV=off`, `GOWORK=off`,
+  `GO111MODULE=on`, `GOPROXY=off`, `GOSUMDB=off` and `CGO_ENABLED=0`
+  by default: no toolchain downloads, no user Go config leaking in,
+  no dependency fetching at build time (the graph is the installed
+  lockfile, `-mod=readonly` always), no C compiler required unless a
+  module opts into cgo.
 
 ## Manifests and packages
 

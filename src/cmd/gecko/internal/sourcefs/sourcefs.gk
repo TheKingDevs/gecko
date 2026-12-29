@@ -244,6 +244,149 @@ func validSumToken(sum: string): bool {
 	return true
 }
 
+/**
+ * ValidateLockDependencies checks every lockfile entry that will be
+ * interpolated into the generated go.mod/go.sum: a newline in a
+ * version or sum would otherwise inject arbitrary directives (for
+ * example a replace to an attacker-controlled directory), and a
+ * registry dependency on a private or loopback host with no local
+ * copy is refused before anything could fetch from it. local names
+ * the dependencies that have an installed local copy (a lockfile
+ * Path at staging time, a prepared directory in WriteModuleFiles).
+ * Staging runs this before the confinement checks so a malformed
+ * lockfile is reported as malformed, not as merely uninstalled.
+ */
+func ValidateLockDependencies(lock: project.Lock, local: map[string]bool): error {
+	var checkName: string
+	for (checkName of project.SortedDependencyNames(lock.Dependencies)) {
+		var checkDep: project.Dependency = lock.Dependencies[checkName]
+		if (!project.ValidateModulePath(checkName)) {
+			return error(`invalid dependency name ${quote(checkName)} in lockfile`)
+		}
+		var checkVersion: string = project.NormalizeDependencyVersion(checkDep.Version)
+		if (!validVersionToken(checkVersion) || !validSumToken(checkDep.Sum) || !validSumToken(checkDep.ManifestSum)) {
+			return error(`invalid version or checksum for dependency ${quote(checkName)} in lockfile`)
+		}
+		if (!local[checkName] && privateRegistryHost(checkName)) {
+			return error(`refusing registry dependency ${quote(checkName)} on a private or loopback host in lockfile`)
+		}
+	}
+	return null
+}
+
+/**
+ * dependencyRequirements lists the module paths a prepared
+ * dependency's go.mod requires, in file order. The parse is
+ * deliberately small and fail-closed: line comments are stripped
+ * (a module path or version never contains "//"), single-line and
+ * block require forms are read, every other directive is ignored
+ * (replace/exclude/retract in a dependency are ignored by the
+ * driver too; only the main module's count), and a require line
+ * that does not name a module and a version is an error instead of
+ * a requirement silently dropped from the closed-graph check.
+ */
+func dependencyRequirements(data: []byte): (_gkret0: []string, _gkret1: error) {
+	var required: []string = []string{}
+	var inBlock: bool = false
+	var line: string
+	for (line of strings.Split(string(data), "\n")) {
+		if (var at = strings.Index(line, "//"); at >= 0) {
+			line = line[:at]
+		}
+		line = strings.TrimSpace(line)
+		if (line == "") {
+			continue
+		}
+		if (inBlock) {
+			if (line == ")") {
+				inBlock = false
+				continue
+			}
+			var fields: []string = strings.Fields(line)
+			if (len(fields) < 2) {
+				return null, error(`malformed require ${quote(line)}`)
+			}
+			required = append(required, unquoteModulePath(fields[0]))
+			continue
+		}
+		if (line == "require (" || line == "require(") {
+			inBlock = true
+			continue
+		}
+		if (strings.HasPrefix(line, "require ") || strings.HasPrefix(line, "require\t")) {
+			var fields__gk2: []string = strings.Fields(line)
+			if (len(fields__gk2) < 3) {
+				return null, error(`malformed require ${quote(line)}`)
+			}
+			required = append(required, unquoteModulePath(fields__gk2[1]))
+		}
+	}
+	if (inBlock) {
+		return null, error(`unterminated require block`)
+	}
+	return required, null
+}
+
+// unquoteModulePath unwraps a quoted module path in a go.mod line.
+func unquoteModulePath(path: string): string {
+	if (strings.HasPrefix(path, "\"")) {
+		var unquoted: string
+		var err: error
+		unquoted, err = strconv.Unquote(path)
+		if (err == null) {
+			return unquoted
+		}
+	}
+	return path
+}
+
+/**
+ * checkClosedGraph refuses a prepared dependency that requires a
+ * module outside the lockfile. Legitimate transitives are already
+ * in the lock (marked indirect, installed and checksum-verified),
+ * so a requirement the lock does not name means the lockfile and
+ * the installed packages disagree: fetching it at build time would
+ * leave the confinement gpm established, so the build fails
+ * teaching 'gpm install' instead.
+ */
+func checkClosedGraph(modulePath: string, lock: project.Lock, dependencyDirs: map[string]string): error {
+	var name: string
+	for (name of project.SortedDependencyNames(lock.Dependencies)) {
+		var depDir: string = dependencyDirs[name]
+		var modPath: string = filepath.Join(depDir, "go.mod")
+		var info: os.FileInfo
+		var err: error
+		info, err = os.Stat(modPath)
+		if (err != null) {
+			continue
+		}
+		if (info.Size() > 1048576) {
+			return error(`dependency ${name} has an oversized go.mod; run 'gpm install' to reinstall it`)
+		}
+		var data: []byte
+		data, err = os.ReadFile(modPath)
+		if (err != null) {
+			return error(`dependency ${name}`, err)
+		}
+		var required: []string
+		required, err = dependencyRequirements(data)
+		if (err != null) {
+			return error(`dependency ${name} has a malformed go.mod (${err.Error()}); run 'gpm install' to reinstall it`)
+		}
+		var requirement: string
+		for (requirement of required) {
+			if (requirement == name || requirement == modulePath) {
+				continue
+			}
+			var locked: bool
+			if (_, locked = lock.Dependencies[requirement]; !locked) {
+				return error(`dependency ${name} requires ${requirement}, which is not in gecko-lock.json; run 'gpm install' to install the full dependency graph before building`)
+			}
+		}
+	}
+	return null
+}
+
 func WriteModuleFiles(dir: string, modulePath: string, goVersion: string, lock: project.Lock, dependencyDirs: map[string]string): error {
 	/**
 	 * Everything interpolated into go.mod/go.sum below comes from the
@@ -254,20 +397,30 @@ func WriteModuleFiles(dir: string, modulePath: string, goVersion: string, lock: 
 	if (!project.ValidateModulePath(modulePath)) {
 		return error(`invalid module path ${quote(modulePath)}`)
 	}
-	var checkName: string
-	for (checkName in lock.Dependencies) {
-		var checkDep: project.Dependency = lock.Dependencies[checkName]
-		if (!project.ValidateModulePath(checkName)) {
-			return error(`invalid dependency name ${quote(checkName)} in lockfile`)
+	var local: map[string]bool = map[string]bool{}
+	var localName: string
+	for (localName in dependencyDirs) {
+		local[localName] = true
+	}
+	var err: error
+	if (err = ValidateLockDependencies(lock, local); err != null) {
+		return err
+	}
+	/**
+	 * Confinement, as defense in depth behind staging: a require is
+	 * only ever written with a replace to the staged local copy, so
+	 * a locked dependency without one is an error here, never a
+	 * require the driver could fetch. The graph is closed the same
+	 * way: nothing a dependency requires may sit outside the lock.
+	 */
+	var name: string
+	for (name of project.SortedDependencyNames(lock.Dependencies)) {
+		if (!local[name]) {
+			return error(`dependency ${name} is in gecko-lock.json but is not installed; run 'gpm install' to install it into .gecko/packages before building`)
 		}
-		var checkVersion: string = project.NormalizeDependencyVersion(checkDep.Version)
-		if (!validVersionToken(checkVersion) || !validSumToken(checkDep.Sum) || !validSumToken(checkDep.ManifestSum)) {
-			return error(`invalid version or checksum for dependency ${quote(checkName)} in lockfile`)
-		}
-		var isLocalDep: bool
-		if (_, isLocalDep = dependencyDirs[checkName]; !isLocalDep && privateRegistryHost(checkName)) {
-			return error(`refusing registry dependency ${quote(checkName)} on a private or loopback host in lockfile`)
-		}
+	}
+	if (err = checkClosedGraph(modulePath, lock, dependencyDirs); err != null) {
+		return err
 	}
 	var mod: strings.Builder
 	print(&mod, `module ${modulePath}
@@ -295,34 +448,27 @@ go ${goVersion}
 		}
 		mod.WriteString(")\n")
 	}
-	var replacements: int = 0
-	var name__gk2: string
-	for (name__gk2 of names) {
-		var localDir, ok = dependencyDirs[name__gk2]
-		if (!ok) {
-			continue
-		}
-		if (replacements == 0) {
-			mod.WriteString("\nreplace (\n")
-		}
-		print(&mod, `	${name__gk2} => ${filepath.ToSlash(localDir)}
+	if (len(names) > 0) {
+		mod.WriteString("\nreplace (\n")
+		var name__gk2: string
+		for (name__gk2 of names) {
+			print(&mod, `	${name__gk2} => ${filepath.ToSlash(dependencyDirs[name__gk2])}
 `)
-		replacements++
-	}
-	if (replacements > 0) {
+		}
 		mod.WriteString(")\n")
 	}
-	var err: error
 	if (err = os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod.String()), 0o644); err != null) {
 		return err
 	}
+	/**
+	 * go.sum records exactly the checksums the lockfile carries and
+	 * nothing else: no sum is ever learned from the network or the
+	 * module cache at build time. Replaced local copies do not need
+	 * their lines to build, but the record stays complete.
+	 */
 	var sum: strings.Builder
 	var name__gk3: string
 	for (name__gk3 of names) {
-		var local__gk2: bool
-		if (_, local__gk2 = dependencyDirs[name__gk3]; local__gk2) {
-			continue
-		}
 		var dep__gk2: project.Dependency = lock.Dependencies[name__gk3]
 		var version__gk2: string = project.NormalizeDependencyVersion(dep__gk2.Version)
 		if (version__gk2 == "") {
@@ -897,5 +1043,6 @@ export {
 	PrepareDependencyDirect,
 	RelativeSourcePath,
 	WriteModuleFiles,
+	ValidateLockDependencies,
 	NamesForTree,
 }
