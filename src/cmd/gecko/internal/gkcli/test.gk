@@ -205,6 +205,10 @@ interface PreparedTestPackage {
 	hardErr: error
 	compileOutput: string
 	compileFailed: bool
+	// testCount is the number of discovered Test<Name> functions:
+	// the summary cross-check and the global deadline derive from it.
+	testCount: int
+	index: int
 }
 
 /**
@@ -522,6 +526,8 @@ ${strings.Join(cases, "\n")}
 		runnerRel:        runnerRel,
 		copyImportPath:   importPath,
 		runnerImportPath: importPath + "/" + runnerName,
+		testCount:        len(testNames),
+		index:            index,
 	}, null
 }
 
@@ -559,31 +565,105 @@ func (s: *Service) runPreparedTestPackage(staged: *StagedProject, pkg: *Prepared
 		runArgs = append(runArgs, "-name", nameFilter)
 	}
 	runArgs = append(runArgs, "-timeout", timeout.String())
+	/**
+	 * The counts travel through a summary file in the staging
+	 * directory, never through stdout: a test that prints a
+	 * summary-looking line and exits early (or at all) must not be
+	 * able to forge its own result. The per-function -timeout
+	 * cannot bound code stuck outside a Test function (an init, a
+	 * deadlock after the last case), so the binary also gets a
+	 * global deadline: every discovered function may use its full
+	 * timeout, plus startup grace. Captured output is capped so a
+	 * flooding test cannot exhaust memory; the summary file keeps
+	 * the counts exact even when the output is truncated.
+	 */
+	var summaryPath: string = filepath.Join(staged.work, "gecko-test-summary-"+strconv.Itoa(pkg.index)+".txt")
+	os.Remove(summaryPath)
+	var env: []string = append([]string{}, runEnv...)
+	env = toolchain.SetEnvValue(env, "GECKO_TEST_SUMMARY_FILE", summaryPath)
+	var deadline: time.Duration = timeout*time.Duration(pkg.testCount) + 5*time.Second
 	var output: string
 	var code: int
+	var timedOut: bool
 	var err: error
-	output, code, err = toolchain.RunCapture(pkg.binary, runEnv, pkg.dir, runArgs...)
+	output, code, timedOut, err = toolchain.RunCaptureBounded(pkg.binary, env, pkg.dir, deadline, 8388608, runArgs...)
 	if (err != null) {
 		return TestOutcome{}, err
 	}
 	var outcome: TestOutcome
 	var summaryFound: bool
-	output, outcome, summaryFound = parseTestSummary(output)
+	var summaryData: []byte
+	var summaryErr: error
+	summaryData, summaryErr = os.ReadFile(summaryPath)
+	if (summaryErr == null) {
+		outcome, summaryFound = parseTestSummary(string(summaryData))
+	}
+	var printedLabel: bool = false
 	if (strings.TrimSpace(output) != "") {
 		println(pkg.label)
+		printedLabel = true
 		print(output)
 		if (!strings.HasSuffix(output, "\n")) {
 			println()
 		}
 	}
+	if (timedOut) {
+		if (!printedLabel) {
+			println(pkg.label)
+		}
+		println(`  ✗ ${pkg.label}: test binary timed out after ${deadline} and was killed (stuck outside a Test function, or past its -timeout budget)`)
+		outcome.failed = outcome.failed + 1
+		return outcome, null
+	}
 	if (!summaryFound) {
-		println(pkg.label)
+		if (!printedLabel) {
+			println(pkg.label)
+		}
 		println(`  ✗ ${pkg.label}: test binary exited with code ${code} before reporting`)
 		outcome.failed = outcome.failed + 1
 		return outcome, null
 	}
-	if (code != 0 && code != 1 && code != 3 && outcome.failed == 0) {
-		println(`  ✗ ${pkg.label}: test binary exited with code ${code}`)
+	/**
+	 * The summary must agree with the exit code and with the
+	 * discovered test functions: every function accounts for at
+	 * least one passed, failed or filtered case in a complete run.
+	 * A non-zero exit with zero failures, a success exit with
+	 * failures, or counts that cannot cover the discovered tests
+	 * are not accepted as reported.
+	 */
+	var inconsistent: string = ""
+	var total: int = outcome.passed + outcome.failed + outcome.filtered
+	switch (code) {
+	case 0: {
+		if (outcome.failed > 0) {
+			inconsistent = `reported ${outcome.failed} failed but exited with code 0`
+		} else if (outcome.passed == 0) {
+			inconsistent = "reported no passed tests but exited with code 0"
+		} else if (total < pkg.testCount) {
+			inconsistent = `reported ${total} cases for ${pkg.testCount} discovered test functions`
+		}
+	}
+	case 1: {
+		if (outcome.failed == 0) {
+			inconsistent = "exited with code 1 but reported no failures"
+		}
+	}
+	case 3: {
+		if (outcome.passed+outcome.failed > 0) {
+			inconsistent = `reported ${outcome.passed} passed and ${outcome.failed} failed but exited with code 3 (no tests matched)`
+		} else if (outcome.filtered < pkg.testCount) {
+			inconsistent = `reported ${outcome.filtered} filtered cases for ${pkg.testCount} discovered test functions`
+		}
+	}
+	default {
+		inconsistent = `exited with code ${code}`
+	}
+	}
+	if (inconsistent != "") {
+		if (!printedLabel) {
+			println(pkg.label)
+		}
+		println(`  ✗ ${pkg.label}: test binary ${inconsistent}`)
 		outcome.failed = outcome.failed + 1
 	}
 	return outcome, null
@@ -667,26 +747,34 @@ func renamePackageClause(data: []byte, name: string): []byte {
 }
 
 /**
- * parseTestSummary removes the machine-readable summary line the test
- * binary prints and returns the counts it carried.
+ * parseTestSummary parses the summary file the test binary writes
+ * through the GECKO_TEST_SUMMARY_FILE channel. It is strict: exactly
+ * one summary line, the three counts present once each, every count
+ * a non-negative integer. Anything else is not a summary at all, so
+ * a malformed count can never silently read as zero.
  */
-func parseTestSummary(output: string): (_gkret0: string, _gkret1: TestOutcome, _gkret2: bool) {
-	var lines: []string = strings.Split(output, "\n")
-	var i: int
-	for (i = len(lines) - 1; i >= 0; i--) {
-		var line: string = strings.TrimSpace(lines[i])
-		if (!strings.HasPrefix(line, "gecko-test: ")) {
-			continue
+func parseTestSummary(content: string): (_gkret0: TestOutcome, _gkret1: bool) {
+	var line: string = strings.TrimSpace(content)
+	if (line == "" || strings.Contains(line, "\n") || !strings.HasPrefix(line, "gecko-test: ")) {
+		return TestOutcome{}, false
+	}
+	var outcome: TestOutcome
+	var seen: map[string]bool = map[string]bool{}
+	var field: string
+	for (field of strings.Fields(strings.TrimPrefix(line, "gecko-test: "))) {
+		var parts: []string = strings.SplitN(field, "=", 2)
+		if (len(parts) != 2 || seen[parts[0]]) {
+			return TestOutcome{}, false
 		}
-		var outcome: TestOutcome
-		var field: string
-		for (field of strings.Fields(strings.TrimPrefix(line, "gecko-test: "))) {
-			var parts: []string = strings.SplitN(field, "=", 2)
-			if (len(parts) != 2) {
-				continue
-			}
+		seen[parts[0]] = true
+		switch (parts[0]) {
+		case "passed", "failed", "filtered": {
 			var value: int
-			value, _ = strconv.Atoi(parts[1])
+			var err: error
+			value, err = strconv.Atoi(parts[1])
+			if (err != null || value < 0) {
+				return TestOutcome{}, false
+			}
 			switch (parts[0]) {
 			case "passed": {
 				outcome.passed = value
@@ -699,10 +787,20 @@ func parseTestSummary(output: string): (_gkret0: string, _gkret1: TestOutcome, _
 			}
 			}
 		}
-		lines = append(lines[:i], lines[i+1:]...)
-		return strings.Join(lines, "\n"), outcome, true
+		case "time": {
+			if (parts[1] == "") {
+				return TestOutcome{}, false
+			}
+		}
+		default {
+			return TestOutcome{}, false
+		}
+		}
 	}
-	return output, TestOutcome{}, false
+	if (!seen["passed"] || !seen["failed"] || !seen["filtered"]) {
+		return TestOutcome{}, false
+	}
+	return outcome, true
 }
 
 func testColorEnabled(): bool {

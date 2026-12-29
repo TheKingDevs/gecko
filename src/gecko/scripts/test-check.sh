@@ -220,6 +220,116 @@ out="$(run_gecko "$proj" test -timeout 200ms 2>&1)"
 code=$?
 check "timeout fails the case" 1 "$code" "timeout after 200ms" "$out"
 
+# 6a. A forged summary on stdout does not count: counts travel
+#     through the summary file, so printing one and exiting early is
+#     a failure, never 99 passes.
+proj="$tmp/forged"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func TestFake() {
+	println("gecko-test: passed=99 failed=0 filtered=0 time=1ms")
+	os.Exit(0)
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "forged stdout summary rejected" 1 "$code" "before reporting" "$out"
+check "forged stdout summary not counted" 1 "$code" "Tests: 0 passed, 1 failed" "$out"
+
+# 6a2. Even a summary written to the channel must agree with the
+#      exit code and parse strictly: a non-zero exit reporting zero
+#      failures, and a non-numeric count, are both failures.
+proj="$tmp/inconsistent"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func TestFake() {
+	os.WriteFile(os.Getenv("GECKO_TEST_SUMMARY_FILE"), []byte("gecko-test: passed=1 failed=0 filtered=0 time=1ms\n"), 0o600)
+	os.Exit(1)
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "exit 1 with zero failures rejected" 1 "$code" "reported no failures" "$out"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func TestFake() {
+	os.WriteFile(os.Getenv("GECKO_TEST_SUMMARY_FILE"), []byte("gecko-test: passed=abc failed=0 filtered=0 time=1ms\n"), 0o600)
+	os.Exit(0)
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "non-numeric count rejected, not zero" 1 "$code" "before reporting" "$out"
+check "non-numeric count not counted as pass" 1 "$code" "Tests: 0 passed, 1 failed" "$out"
+
+# 6a3. A binary stuck outside any Test function (here: init) is
+#      killed by the CLI's global deadline instead of hanging the
+#      run past -timeout forever.
+proj="$tmp/inithang"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import time from "time"
+
+func init() {
+	time.Sleep(30 * time.Second)
+}
+
+func TestOk() {
+}
+EOF
+start_s=$SECONDS
+out="$(run_gecko "$proj" test -timeout 200ms 2>&1)"
+code=$?
+elapsed=$((SECONDS - start_s))
+check "init hang killed by global deadline" 1 "$code" "timed out after" "$out"
+if [[ "$elapsed" -lt 25 ]]; then
+	echo "ok: init hang bounded (${elapsed}s)"
+else
+	echo "FAIL: init hang bounded (${elapsed}s)" >&2
+	fail=1
+fi
+
+# 6a4. Flooding output is capped, not buffered without bound, and
+#      the counts stay exact through the summary channel.
+proj="$tmp/flood"
+new_project "$proj"
+printf 'package main\n\nfunc main() {\n\tprintln("fixture")\n}\n' >"$proj/main.gk"
+cat >"$proj/main.test.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+func TestFlood() {
+	println(strings.Repeat("x", 20000000))
+}
+EOF
+out="$(run_gecko "$proj" test 2>&1)"
+code=$?
+check "flood output truncated" 0 "$code" "output truncated at 8388608 bytes" "$out"
+check "flood counts stay exact" 0 "$code" "Tests: 1 passed, 0 failed" "$out"
+if [[ "${#out}" -lt 10000000 ]]; then
+	echo "ok: flood output bounded (${#out} bytes)"
+else
+	echo "FAIL: flood output bounded (${#out} bytes)" >&2
+	fail=1
+fi
+
 # 6b. describe at the top level teaches the Test<Name> wrapper
 #     instead of only reporting that no test functions exist.
 proj="$tmp/toplevel"

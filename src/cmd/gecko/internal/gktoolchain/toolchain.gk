@@ -9,8 +9,11 @@
  */
 package toolchain
 
+import context from "context"
+import errors from "errors"
 import io from "io"
 import os from "os"
+import sync from "sync"
 import filepath from "path/filepath"
 import exec from "os/exec"
 import runtime from "runtime"
@@ -334,6 +337,76 @@ func RunCapture(path: string, env: []string, dir: string, args: ...string): (_gk
 		return string(out), exitErr.ExitCode(), null
 	}
 	return string(out), -1, err
+}
+
+// cappedBuffer keeps at most limit bytes of combined output and
+// discards the rest, so a flooding child cannot exhaust the parent's
+// memory. Discarding (instead of blocking on a full pipe) lets the
+// child keep running to its own verdict.
+interface cappedBuffer {
+	mu: sync.Mutex
+	buf: []byte
+	limit: int
+	truncated: bool
+}
+
+func (w: *cappedBuffer) Write(p: []byte): (_gkret0: int, _gkret1: error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var room: int = w.limit - len(w.buf)
+	if (room >= len(p)) {
+		w.buf = append(w.buf, p...)
+	} else {
+		if (room > 0) {
+			w.buf = append(w.buf, p[:room]...)
+		}
+		w.truncated = true
+	}
+	return len(p), null
+}
+
+/**
+ * RunCaptureBounded is RunCapture with a hard deadline and an output
+ * cap, for running untrusted-ish child code (a package's test
+ * binary): a child stuck outside any per-case timeout (an init
+ * function, a deadlock after the last case) is killed at the
+ * deadline instead of hanging the caller forever, and output past
+ * maxOutput bytes is truncated with a marker instead of buffered
+ * without bound. A timeout is data (timedOut), not an error; the
+ * error result is only for a command that could not start.
+ */
+func RunCaptureBounded(path: string, env: []string, dir: string, timeout: time.Duration, maxOutput: int, args: ...string): (_gkret0: string, _gkret1: int, _gkret2: bool, _gkret3: error) {
+	var ctx: context.Context
+	var cancel: context.CancelFunc
+	ctx, cancel = context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var cmd: *exec.Cmd = exec.CommandContext(ctx, path, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	// A grandchild inheriting the output pipes must not keep Wait
+	// blocked after the child itself is killed.
+	cmd.WaitDelay = 2 * time.Second
+	var writer: *cappedBuffer = &cappedBuffer{limit: maxOutput}
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+	var err: error = cmd.Run()
+	var output: string = string(writer.buf)
+	if (writer.truncated) {
+		output = output + `\n[gecko: output truncated at ${maxOutput} bytes]\n`
+	}
+	var timedOut: bool = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if (err == null) {
+		return output, 0, timedOut, null
+	}
+	var exitErr: *exec.ExitError
+	var ok: bool
+	if (exitErr, ok = err.(*exec.ExitError); ok) {
+		return output, exitErr.ExitCode(), timedOut, null
+	}
+	if (timedOut) {
+		return output, -1, true, null
+	}
+	return output, -1, false, err
 }
 
 /**
@@ -865,6 +938,7 @@ export {
 	Toolchain,
 	RunBinary,
 	RunCapture,
+	RunCaptureBounded,
 	SortedConfigEnvNames,
 	SortedEnvNames,
 }
