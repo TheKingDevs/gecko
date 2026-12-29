@@ -248,9 +248,11 @@ func geckoEnumStringDecl(pos Pos, info *geckoEnumInfo) *FuncDecl {
 		[]*Field{geckoFieldNode(pos, "", "string")}, []Stmt{sw})
 }
 
-// geckoEnumMarshalDecl builds MarshalText(): the variant name as
-// text, so JSON and other text encodings carry the name, never a
-// number the enum does not have.
+/**
+ * geckoEnumMarshalDecl builds MarshalText(): the variant name as
+ * text, so JSON and other text encodings carry the name, never a
+ * number the enum does not have.
+ */
 func geckoEnumMarshalDecl(pos Pos, info *geckoEnumInfo) *FuncDecl {
 	converted := &CallExpr{
 		expr:    expr{node: node{pos: pos}},
@@ -368,10 +370,12 @@ func (p *parser) geckoEnumRegistry() map[string]*geckoEnumInfo {
 	return registry
 }
 
-// geckoImportedEnum resolves qualifier.Name through the imported
-// package's graph. The second result reports that the graph knows
-// the name is an enum at all; an unexported one is an error the
-// caller reports, never a silent selector.
+/**
+ * geckoImportedEnum resolves qualifier.Name through the imported
+ * package's graph. The second result reports that the graph knows
+ * the name is an enum at all; an unexported one is an error the
+ * caller reports, never a silent selector.
+ */
 func (p *parser) geckoImportedEnum(qualifier, name string) (*geckoEnumInfo, bool) {
 	path := p.geckoImportPaths[qualifier]
 	if path == "" || p.geckoGraphs == nil {
@@ -396,10 +400,12 @@ func (p *parser) geckoImportedEnum(qualifier, name string) (*geckoEnumInfo, bool
 	}, true
 }
 
-// geckoEnumVariantOf reads an expression as an enum variant access
-// (Color.Red, lib.Color.Red) before rewriting. It returns the enum,
-// the variant name and whether the shape is a variant access at
-// all; a selector the graph does not know as an enum is left alone.
+/**
+ * geckoEnumVariantOf reads an expression as an enum variant access
+ * (Color.Red, lib.Color.Red) before rewriting. It returns the enum,
+ * the variant name and whether the shape is a variant access at
+ * all; a selector the graph does not know as an enum is left alone.
+ */
 func (p *parser) geckoEnumVariantOf(x Expr, registry map[string]*geckoEnumInfo) (*geckoEnumInfo, string, bool) {
 	sel, ok := x.(*SelectorExpr)
 	if !ok {
@@ -462,10 +468,12 @@ func (p *parser) geckoLowerEnums(f *File) {
 	Walk(f, v)
 }
 
-// geckoDropUserEnumMethods removes a generated String, MarshalText
-// or UnmarshalText the user declared themselves on the enum, in
-// this file or a sibling file, so their method is the one that
-// runs instead of a duplicate declaration error.
+/**
+ * geckoDropUserEnumMethods removes a generated String, MarshalText
+ * or UnmarshalText the user declared themselves on the enum, in
+ * this file or a sibling file, so their method is the one that
+ * runs instead of a duplicate declaration error.
+ */
 func (p *parser) geckoDropUserEnumMethods(f *File, registry map[string]*geckoEnumInfo) {
 	user := make(map[string]bool)
 	for _, decl := range f.DeclList {
@@ -504,11 +512,13 @@ func (p *parser) geckoDropUserEnumMethods(f *File, registry map[string]*geckoEnu
 			if info := registry[geckoTitle(recv)]; info != nil && info.local &&
 				user[info.sourceName+"."+fn.Name.Value] &&
 				(fn.Name.Value == "String" || fn.Name.Value == "MarshalText" || fn.Name.Value == "UnmarshalText") {
-				// A user method of the same name in this file is a
-				// different declaration; only the generated one
-				// carries the _geckoThis receiver with no user
-				// body position of its own, so drop the first
-				// generated match and keep the rest.
+				/**
+				 * A user method of the same name in this file is a
+				 * different declaration; only the generated one
+				 * carries the _geckoThis receiver with no user
+				 * body position of its own, so drop the first
+				 * generated match and keep the rest.
+				 */
 				delete(user, info.sourceName+"."+fn.Name.Value)
 				continue
 			}
@@ -632,9 +642,11 @@ func (v *geckoEnumVisitor) Visit(n Node) Visitor {
 	return v
 }
 
-// rewriteVariant validates one variant access and renames its base
-// to the holder: Color.Red becomes _geckoEnumColor.Red here, and
-// lib.Color.Red becomes lib.GeckoEnumColor.Red across packages.
+/**
+ * rewriteVariant validates one variant access and renames its base
+ * to the holder: Color.Red becomes _geckoEnumColor.Red here, and
+ * lib.Color.Red becomes lib.GeckoEnumColor.Red across packages.
+ */
 func (v *geckoEnumVisitor) rewriteVariant(sel *SelectorExpr) {
 	info, variant, ok := v.p.geckoEnumVariantOf(sel, v.registry)
 	if !ok {
@@ -682,9 +694,11 @@ func (v *geckoEnumVisitor) checkComposite(lit *CompositeLit) {
 	}
 	info := v.enumTypeOf(lit.Type)
 	if info == nil || (info.local && lit.Pos() == info.pos) {
-		// The generated holder values are composite literals at
-		// the declaration position; they are the lowering, not
-		// user code building a variant by hand.
+		/**
+		 * The generated holder values are composite literals at
+		 * the declaration position; they are the lowering, not
+		 * user code building a variant by hand.
+		 */
 		return
 	}
 	display := geckoEnumDisplay(info)
@@ -748,9 +762,11 @@ func (v *geckoEnumVisitor) enumOfTypeSpelling(typ string) *geckoEnumInfo {
 	return nil
 }
 
-// enumOfTag resolves the enum a switch tag carries, when it can be
-// read syntactically: a variant, a declared name, a field, or a
-// call whose result type is declared.
+/**
+ * enumOfTag resolves the enum a switch tag carries, when it can be
+ * read syntactically: a variant, a declared name, a field, or a
+ * call whose result type is declared.
+ */
 func (v *geckoEnumVisitor) enumOfTag(tag Expr) *geckoEnumInfo {
 	if paren, ok := tag.(*ParenExpr); ok {
 		return v.enumOfTag(paren.X)
@@ -850,9 +866,11 @@ func (v *geckoEnumVisitor) checkSwitch(sw *SwitchStmt) {
 		v.p.errorAt(sw.Pos(), "switch over "+geckoEnumDisplay(info)+" is not exhaustive: missing "+strings.Join(missing, ", ")+" (cover every variant or add a default clause)")
 	}
 	if len(missing) == 0 && !hasDefault {
-		// The closed set is covered, so the switch terminates like
-		// one with a default; the generated clause proves that to
-		// the checker and guards a value no variant produced.
+		/**
+		 * The closed set is covered, so the switch terminates like
+		 * one with a default; the generated clause proves that to
+		 * the checker and guards a value no variant produced.
+		 */
 		clause := new(CaseClause)
 		clause.pos = sw.Pos()
 		panicStmt := new(ExprStmt)
