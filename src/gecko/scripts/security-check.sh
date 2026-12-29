@@ -352,6 +352,79 @@ else
 	fail=1
 fi
 
+# 20. gpm clean refuses a symlinked .gecko (project and global)
+#     instead of deleting the target's packages.
+new_project "$tmp/cleansym"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/cleansym/gecko.json"
+mkdir -p "$tmp/clean-outside/packages"
+printf 'keep\n' > "$tmp/clean-outside/packages/keep.txt"
+ln -s "$tmp/clean-outside" "$tmp/cleansym/.gecko"
+out="$(cd "$tmp/cleansym" && "$gpm" clean 2>&1 || true)"
+check "gpm clean refuses symlinked .gecko" "is a symlink" "$out"
+mkdir -p "$tmp/ghome" "$tmp/gclean-outside/packages"
+printf 'keep\n' > "$tmp/gclean-outside/packages/keep.txt"
+ln -s "$tmp/gclean-outside" "$tmp/ghome/.gecko"
+out="$(HOME="$tmp/ghome" "$gpm" clean -g 2>&1 || true)"
+check "gpm clean -g refuses symlinked .gecko" "is a symlink" "$out"
+if [[ -f "$tmp/clean-outside/packages/keep.txt" && -f "$tmp/gclean-outside/packages/keep.txt" ]]; then
+	echo "ok: gpm clean symlink targets untouched"
+else
+	echo "FAIL: gpm clean symlink targets untouched" >&2
+	fail=1
+fi
+# A plain cache still cleans.
+rm "$tmp/cleansym/.gecko"
+mkdir -p "$tmp/cleansym/.gecko/packages/pkg"
+printf 'x\n' > "$tmp/cleansym/.gecko/packages/pkg/file"
+out="$(cd "$tmp/cleansym" && "$gpm" clean 2>&1 || true)"
+check "gpm clean plain cache" "gpm: cleaned" "$out"
+[[ ! -e "$tmp/cleansym/.gecko/packages" ]] || { echo "FAIL: gpm clean plain cache removed" >&2; fail=1; }
+
+# 21. Credential-shaped keys redact by containment (my_token,
+#     authToken) and in the fragment, in list output and in the
+#     refusal for a new source; the values never print.
+new_project "$tmp/redact"
+python3 - "$tmp/redact/gecko.json" <<'PYEOF'
+import json, sys
+cfg = {"name": "x", "version": "1.0.0", "description": "", "main": "main.gk",
+       "scripts": {}, "dependencies": {
+           "example.com/x": "git+https://example.com/x.git?my_token=hunter2value#access_token=hunter3value"}}
+json.dump(cfg, open(sys.argv[1], "w"))
+PYEOF
+out="$(cd "$tmp/redact" && "$gpm" list 2>&1 || true)"
+check "gpm list redacts unlocked spec" "redacted" "$out"
+if [[ "$out" == *"hunter2value"* || "$out" == *"hunter3value"* ]]; then
+	echo "FAIL: gpm list leaked a credential value" >&2
+	fail=1
+else
+	echo "ok: gpm list credential values hidden"
+fi
+(cd "$tmp/redact" && "$gpm" init -y >/dev/null 2>&1 || true)
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/redact/gecko.json"
+rm -f "$tmp/redact/gecko-lock.json"
+out="$(cd "$tmp/redact" && "$gpm" add "example.com/y=git+https://example.com/y.git?authToken=hunter4value" 2>&1 || true)"
+check "containing credential key refused" "credential in the query string" "$out"
+out="$(cd "$tmp/redact" && "$gpm" add "example.com/y=git+https://example.com/y.git#access_token=hunter5value" 2>&1 || true)"
+check "fragment credential refused" "credential in the fragment" "$out"
+if [[ "$out" == *"hunter5value"* ]]; then
+	echo "FAIL: fragment credential leaked in refusal" >&2
+	fail=1
+else
+	echo "ok: fragment credential hidden in refusal"
+fi
+
+# 22. An oversized lockfile (project and global) is refused by size,
+#     consistently, instead of read without bound.
+new_project "$tmp/biglock"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/biglock/gecko.json"
+head -c 4194305 /dev/zero | tr '\0' ' ' > "$tmp/biglock/gecko-lock.json"
+out="$(cd "$tmp/biglock" && "$gpm" list 2>&1 || true)"
+check "oversized project lockfile refused" "lockfile is too large" "$out"
+mkdir -p "$tmp/ghome2/.gecko"
+head -c 4194305 /dev/zero | tr '\0' ' ' > "$tmp/ghome2/.gecko/global-lock.json"
+out="$(HOME="$tmp/ghome2" "$gpm" list -g 2>&1 || true)"
+check "oversized global lockfile refused" "lockfile is too large" "$out"
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1
