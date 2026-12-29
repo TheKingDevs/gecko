@@ -30,6 +30,12 @@ project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/gecko-bootstrap-XXXXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 output_dir="${GK_OUTPUT_DIR:-$project_root/bin}"
+# A relative output directory names a place beside the caller, not
+# beside the staging tree the compile runs in: absolutize it (and the
+# bootstrap below) before the cd, or the tools land in the staging
+# directory and vanish with it. Paths may hold spaces throughout.
+mkdir -p "$output_dir"
+output_dir="$(cd "$output_dir" && pwd)"
 output_suffix="${GK_OUTPUT_SUFFIX:-}"
 case "$output_suffix" in
   *[!A-Za-z0-9._-]*)
@@ -38,22 +44,39 @@ case "$output_suffix" in
     ;;
 esac
 
-# resolve_driver prints "<driver> <toolchain-root>" for a bootstrap
-# candidate: a distribution directory, a toolchain root, or a driver
-# binary. The pre-flattening libexec/gecko/goroot layout is still
-# accepted so a previous release can bootstrap this one.
+# resolve_driver sets driver/toolchain_root for a bootstrap candidate:
+# a distribution directory, a toolchain root, or a driver binary. The
+# pre-flattening libexec/gecko/goroot layout is still accepted so a
+# previous release can bootstrap this one. Results travel in variables,
+# never in a space-separated line a path with spaces would corrupt.
+driver=""
+toolchain_root=""
 resolve_driver() {
   local candidate="$1"
   if [[ -x "$candidate/libexec/gecko/bin/driver" ]]; then
-    echo "$candidate/libexec/gecko/bin/driver $candidate/libexec/gecko"
+    driver="$candidate/libexec/gecko/bin/driver"
+    toolchain_root="$candidate/libexec/gecko"
   elif [[ -x "$candidate/libexec/gecko/goroot/bin/driver" ]]; then
-    echo "$candidate/libexec/gecko/goroot/bin/driver $candidate/libexec/gecko/goroot"
+    driver="$candidate/libexec/gecko/goroot/bin/driver"
+    toolchain_root="$candidate/libexec/gecko/goroot"
   elif [[ -x "$candidate/bin/driver" ]]; then
-    echo "$candidate/bin/driver $candidate"
+    driver="$candidate/bin/driver"
+    toolchain_root="$candidate"
   elif [[ -x "$candidate" && "$(basename "$candidate")" == "driver" ]]; then
-    echo "$candidate $(cd "$(dirname "$candidate")/.." && pwd)"
+    driver="$candidate"
+    toolchain_root="$(cd "$(dirname "$candidate")/.." && pwd)"
   else
     return 1
+  fi
+}
+
+# absolutize_path prints the absolute form of an existing file or
+# directory, resolved beside the caller.
+absolutize_path() {
+  if [[ -d "$1" ]]; then
+    (cd "$1" && pwd)
+  else
+    echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
   fi
 }
 
@@ -73,14 +96,15 @@ if [[ -z "$bootstrap" ]]; then
   GK_BOOTSTRAP_BUILDING_DIST=1 bash "$project_root/src/gecko/scripts/build-dist.sh" >&2
   bootstrap="$project_root/dist/gecko"
 fi
-if ! resolved="$(resolve_driver "$bootstrap")"; then
+if [[ -e "$bootstrap" ]]; then
+  bootstrap="$(absolutize_path "$bootstrap")"
+fi
+if ! resolve_driver "$bootstrap"; then
   echo "gecko: GKBOOTSTRAP=$bootstrap is not a Gecko distribution, toolchain root or driver binary" >&2
   exit 1
 fi
-driver="${resolved%% *}"
-toolchain_root="${resolved#* }"
 
-mkdir -p "$work_dir/cmd/gecko/internal" "$work_dir/cmd/internal" "$output_dir"
+mkdir -p "$work_dir/cmd/gecko/internal" "$work_dir/cmd/internal"
 cp -R "$project_root/src/cmd/gecko/gkmain" "$work_dir/cmd/gecko/gkmain"
 cp -R "$project_root/src/cmd/internal/gkhelp" "$work_dir/cmd/internal/gkhelp"
 cp -R "$project_root/src/cmd/internal/gkmanifest" "$work_dir/cmd/internal/gkmanifest"

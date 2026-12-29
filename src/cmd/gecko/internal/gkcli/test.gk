@@ -24,6 +24,7 @@ import frontend from "gecko/cmd/gecko/internal/gkfrontend"
 import project from "gecko/cmd/internal/gkmanifest"
 import sourcefs from "gecko/cmd/gecko/internal/sourcefs"
 import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
+import gkhelp from "gecko/cmd/internal/gkhelp"
 
 /**
  * Test runs the project tests. Test files are `*.test.gk` beside the
@@ -40,7 +41,7 @@ import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
  * doc/gecko-diagnostics.md); test results themselves stay text.
  */
 func (s: *Service) Test(args: []string): error {
-	s.jsonDiagnostics = scanJSONFlag(args, false)
+	s.jsonDiagnostics = scanJSONFlag(args)
 	var err: error = s.testCommand(args)
 	return s.renderJSONError(err)
 }
@@ -108,12 +109,10 @@ func (s: *Service) testCommand(args: []string): error {
 		byDir[dir] = append(byDir[dir], unit)
 	}
 	sort.Strings(packages)
-	var runEnv: []string
-	runEnv, err = toolchain.BuildEnvironment(staged.tc.Root, "", "")
-	if (err != null) {
-		return err
-	}
-	if (testColorEnabled()) {
+	// Test binaries inherit the caller's environment exactly, like
+	// a `gecko run` program: no compiler-driver context leaks in.
+	var runEnv: []string = os.Environ()
+	if (gkhelp.ColorEnabled(os.Stdout, "GECKO_COLOR")) {
 		runEnv = toolchain.SetEnvValue(runEnv, "GECKO_TEST_COLOR", "always")
 	}
 	var start: time.Time = time.Now()
@@ -803,26 +802,6 @@ func parseTestSummary(content: string): (_gkret0: TestOutcome, _gkret1: bool) {
 	return outcome, true
 }
 
-func testColorEnabled(): bool {
-	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
-	case "always", "1", "true": {
-		return true
-	}
-	case "never", "0", "false": {
-		return false
-	}
-	}
-	if (os.Getenv("NO_COLOR") != "") {
-		return false
-	}
-	var force: string = os.Getenv("FORCE_COLOR")
-	if (force != "" && force != "0") {
-		return true
-	}
-	var info, err = os.Stdout.Stat()
-	return err == null && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
-}
-
 /**
  * discoverTestFiles collects `*.test.gk` files under the given paths
  * (the project source base by default). Hidden, bin, node_modules and
@@ -865,7 +844,12 @@ func discoverTestFiles(load: *ProjectLoad, paths: []string): (_gkret0: []string,
 			if (!strings.HasSuffix(abs, ".test.gk")) {
 				return null, error(`test path ${quote(root)} is not a *.test.gk file or a directory`)
 			}
-			if (testFileApplies(abs)) {
+			var applies: bool
+			applies, err = testFileApplies(abs)
+			if (err != null) {
+				return null, err
+			}
+			if (applies) {
 				add(abs)
 			}
 			continue
@@ -885,7 +869,13 @@ func discoverTestFiles(load: *ProjectLoad, paths: []string): (_gkret0: []string,
 				if (!entry.Type().IsRegular()) {
 					return error(`refusing non-regular test file ${quote(path)}`)
 				}
-				if (testFileApplies(path)) {
+				var applies: bool
+				var appliesErr: error
+				applies, appliesErr = testFileApplies(path)
+				if (appliesErr != null) {
+					return appliesErr
+				}
+				if (applies) {
 					add(path)
 				}
 			}
@@ -903,7 +893,7 @@ var knownGOOS: map[string]bool = map[string]bool{
 	"aix": true, "android": true, "darwin": true, "dragonfly": true,
 	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
 	"js": true, "linux": true, "netbsd": true, "openbsd": true,
-	"plan9": true, "solaris": true, "wasip1": true, "windows": true,
+	"plan9": true, "solaris": true, "wasip1": true, "windows": true, "zos": true,
 }
 
 var knownGOARCH: map[string]bool = map[string]bool{
@@ -922,23 +912,29 @@ var unixGOOS: map[string]bool = map[string]bool{
 /**
  * testFileApplies evaluates the platform selection a test file carries:
  * a `_GOOS`, `_GOARCH` or `_GOOS_GOARCH` name suffix before `.test.gk`,
- * and a `//go:build` constraint over the usual tags.
+ * and every `//go:build` constraint before the package clause (several
+ * lines are ANDed). A bare platform name is not a suffix: a file called
+ * `windows.test.gk` tests windows handling and runs everywhere, exactly
+ * like `windows.go` in the backing build rules; only `x_windows.test.gk`
+ * is platform-selected. A malformed constraint is an error naming the
+ * file, never a silent skip: the author wrote a selection this build
+ * cannot honor, and quietly not running the test would hide it.
  */
-func testFileApplies(path: string): bool {
+func testFileApplies(path: string): (_gkret0: bool, _gkret1: error) {
 	var stem: string = strings.TrimSuffix(filepath.Base(path), ".test.gk")
 	var parts: []string = strings.Split(stem, "_")
-	if (len(parts) >= 2 && knownGOARCH[parts[len(parts)-1]] && knownGOOS[parts[len(parts)-2]]) {
+	if (len(parts) >= 3 && knownGOARCH[parts[len(parts)-1]] && knownGOOS[parts[len(parts)-2]]) {
 		if (parts[len(parts)-2] != runtime.GOOS || parts[len(parts)-1] != runtime.GOARCH) {
-			return false
+			return false, null
 		}
-	} else if (knownGOOS[parts[len(parts)-1]] && parts[len(parts)-1] != runtime.GOOS) {
-		return false
-	} else if (knownGOARCH[parts[len(parts)-1]] && parts[len(parts)-1] != runtime.GOARCH) {
-		return false
+	} else if (len(parts) >= 2 && knownGOOS[parts[len(parts)-1]] && parts[len(parts)-1] != runtime.GOOS) {
+		return false, null
+	} else if (len(parts) >= 2 && knownGOARCH[parts[len(parts)-1]] && parts[len(parts)-1] != runtime.GOARCH) {
+		return false, null
 	}
 	var data, err = os.ReadFile(path)
 	if (err != null) {
-		return false
+		return false, err
 	}
 	var head: string = string(data)
 	if (len(head) > 4096) {
@@ -947,14 +943,23 @@ func testFileApplies(path: string): bool {
 	var line: string
 	for (line of strings.Split(head, "\n")) {
 		line = strings.TrimSpace(line)
-		if (strings.HasPrefix(line, "//go:build ")) {
-			return evalBuildConstraint(strings.TrimPrefix(line, "//go:build "))
-		}
 		if (strings.HasPrefix(line, "package ")) {
 			break
 		}
+		if (line == "//go:build" || strings.HasPrefix(line, "//go:build ") || strings.HasPrefix(line, "//go:build\t")) {
+			var expr: string = strings.TrimSpace(strings.TrimPrefix(line, "//go:build"))
+			var applies: bool
+			var constraintErr: error
+			applies, constraintErr = evalBuildConstraint(expr)
+			if (constraintErr != null) {
+				return false, error(`${path}: malformed //go:build constraint ${quote(expr)}: ${constraintErr}; fix the constraint or remove it so the test selection is explicit`)
+			}
+			if (!applies) {
+				return false, null
+			}
+		}
 	}
-	return true
+	return true, null
 }
 
 func buildTagValue(tag: string): bool {
@@ -964,15 +969,29 @@ func buildTagValue(tag: string): bool {
 	if (tag == "unix") {
 		return unixGOOS[runtime.GOOS]
 	}
+	/**
+	 * Release tags name the language version the file needs:
+	 * go1.28 and everything before it hold on this toolchain, a
+	 * later release does not. The pinned reference version is the
+	 * ceiling; a file asking for more is skipped, not miscompiled.
+	 */
+	if (strings.HasPrefix(tag, "go1.")) {
+		var minorText: string = strings.TrimPrefix(tag, "go1.")
+		var minor: int
+		var err: error
+		minor, err = strconv.Atoi(minorText)
+		return err == null && minor >= 0 && minor <= 28
+	}
 	return false
 }
 
 /**
  * evalBuildConstraint evaluates a //go:build expression over build
- * tags: identifiers, !, &&, || and parentheses. Anything else makes
- * the file inapplicable here rather than silently running it.
+ * tags: identifiers, !, &&, || and parentheses. Anything else is a
+ * malformed constraint and returns an error: silently treating it
+ * as inapplicable would skip tests the author meant to select.
  */
-func evalBuildConstraint(expr: string): bool {
+func evalBuildConstraint(expr: string): (_gkret0: bool, _gkret1: error) {
 	var tokens: []string
 	var i: int = 0
 	while (i < len(expr)) {
@@ -1001,23 +1020,37 @@ func evalBuildConstraint(expr: string): bool {
 			j++
 		}
 		if (j == i) {
-			return false
+			return false, error(`unexpected character ${quote(expr[i:i+1])}`)
 		}
 		tokens = append(tokens, expr[i:j])
 		i = j
 	}
+	if (len(tokens) == 0) {
+		return false, error("empty constraint")
+	}
 	var parser: *BuildConstraintParser = &BuildConstraintParser{tokens: tokens}
 	var result: bool = parser.parseOr()
-	return result && parser.pos == len(tokens)
+	if (parser.err != "") {
+		return false, error(`${parser.err}`)
+	}
+	if (parser.pos != len(tokens)) {
+		return false, error(`unexpected ${quote(tokens[parser.pos])} after a complete constraint`)
+	}
+	return result, null
 }
 
 interface BuildConstraintParser {
 	tokens: []string
 	pos: int
+	err: string
 }
 
 func (parser: *BuildConstraintParser) parseUnary(): bool {
+	if (parser.err != "") {
+		return false
+	}
 	if (parser.pos >= len(parser.tokens)) {
+		parser.err = "constraint ends where a build tag was expected"
 		return false
 	}
 	var tok: string = parser.tokens[parser.pos]
@@ -1027,10 +1060,19 @@ func (parser: *BuildConstraintParser) parseUnary(): bool {
 	}
 	if (tok == "(") {
 		var value: bool = parser.parseOr()
-		if (parser.pos < len(parser.tokens) && parser.tokens[parser.pos] == ")") {
-			parser.pos++
+		if (parser.err != "") {
+			return false
 		}
+		if (parser.pos >= len(parser.tokens) || parser.tokens[parser.pos] != ")") {
+			parser.err = "missing closing parenthesis"
+			return false
+		}
+		parser.pos++
 		return value
+	}
+	if (tok == ")" || tok == "&&" || tok == "||") {
+		parser.err = `unexpected ${quote(tok)} where a build tag was expected`
+		return false
 	}
 	return buildTagValue(tok)
 }

@@ -3,25 +3,32 @@
  * license that can be found in the LICENSE file. */
 
 /**
- * Package gkhelp is the one help renderer shared by the gecko and
- * gpm commands: whether colors are enabled, the palette the usage
- * texts paint with, and the colorizer for per-command help. The
- * commands own their texts; this package owns how they look.
+ * Package gkhelp is the one terminal renderer shared by the gecko
+ * and gpm commands: whether colors are enabled, the palette the
+ * usage texts paint with, the colorizer for per-command help, and
+ * the terminal size. The commands own their texts and name their
+ * color switch (GECKO_COLOR or GPM_COLOR); this package owns how
+ * they look, so the rules exist exactly once.
  */
 package gkhelp
 
 import os from "os"
+import exec from "os/exec"
+import strconv from "strconv"
 import strings from "strings"
 
 /**
- * ColorEnabled decides whether help colors should be emitted.
- * Honors, in order: `GPM_COLOR` (`always`/`1`/`true` or
- * `never`/`0`/`false`), `NO_COLOR` and `FORCE_COLOR`. With no
- * deciding variable, colors only when the file is a character
- * device and `TERM` is not `dumb`.
+ * ColorEnabled decides whether colors should be emitted to file.
+ * switchName is the command's own switch (GECKO_COLOR for gecko,
+ * GPM_COLOR for gpm). Honors, in order: the switch
+ * (`always`/`1`/`true` or `never`/`0`/`false`), `NO_COLOR` by
+ * presence (any value, empty included, per no-color.org),
+ * `FORCE_COLOR` (a false spelling — `0`/`false`/`never`/`no`/`off`
+ * — disables, anything else non-empty enables), and finally a
+ * character-device file whose `TERM` is not `dumb` in any case.
  */
-func ColorEnabled(file: *os.File): bool {
-	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+func ColorEnabled(file: *os.File, switchName: string): bool {
+	switch (strings.ToLower(strings.TrimSpace(os.Getenv(switchName)))) {
 	case "always", "1", "true": {
 		return true
 	}
@@ -29,18 +36,134 @@ func ColorEnabled(file: *os.File): bool {
 		return false
 	}
 	}
-	if (os.Getenv("NO_COLOR") != "") {
+	var ok: bool
+	if (_, ok = os.LookupEnv("NO_COLOR"); ok) {
 		return false
 	}
-	var force: string = os.Getenv("FORCE_COLOR")
-	if (force != "" && force != "0") {
+	var force: string = strings.ToLower(strings.TrimSpace(os.Getenv("FORCE_COLOR")))
+	switch (force) {
+	case "0", "false", "never", "no", "off": {
+		return false
+	}
+	case "": {
+		// No forcing; fall through to the terminal check.
+	}
+	default {
 		return true
 	}
+	}
+	return IsTerminal(file) && strings.ToLower(os.Getenv("TERM")) != "dumb"
+}
+
+/**
+ * LiveEnabled decides whether progress may be redrawn in place on
+ * file: the command switch can veto it (`never`/`0`/`false`), a
+ * forced color mode still needs a real terminal (carriage returns
+ * never enter a pipe or log), and a `dumb` terminal in any case
+ * gets plain lines.
+ */
+func LiveEnabled(file: *os.File, switchName: string): bool {
+	switch (strings.ToLower(strings.TrimSpace(os.Getenv(switchName)))) {
+	case "never", "0", "false": {
+		return false
+	}
+	case "always", "1", "true": {
+		return IsTerminal(file)
+	}
+	}
+	return IsTerminal(file) && strings.ToLower(os.Getenv("TERM")) != "dumb"
+}
+
+// IsTerminal reports whether file is a character device.
+func IsTerminal(file: *os.File): bool {
 	var info, err = file.Stat()
 	if (err != null) {
 		return false
 	}
-	return info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+/**
+ * TerminalSize returns the current terminal width and height. It
+ * prefers the COLUMNS/LINES environment variables, then falls back
+ * to querying the tty, and finally defaults to 80x24. Width and
+ * height are clamped to sane minima so boxed output never
+ * collapses.
+ */
+func TerminalSize(): (width: int, height: int) {
+	width = parsePositiveSize(os.Getenv("COLUMNS"))
+	height = parsePositiveSize(os.Getenv("LINES"))
+	if (width <= 0 || height <= 0) {
+		var w: int
+		var h: int
+		w, h = ttySize()
+		if (width <= 0) {
+			width = w
+		}
+		if (height <= 0) {
+			height = h
+		}
+	}
+	if (width <= 0) {
+		width = 80
+	}
+	if (height <= 0) {
+		height = 24
+	}
+	if (width < 40) {
+		width = 40
+	}
+	if (height < 10) {
+		height = 10
+	}
+	return width, height
+}
+
+func parsePositiveSize(value: string): int {
+	value = strings.TrimSpace(value)
+	if (value == "") {
+		return 0
+	}
+	var n: int
+	var err: error
+	n, err = strconv.Atoi(value)
+	if (err != null || n <= 0) {
+		return 0
+	}
+	return n
+}
+
+/**
+ * ttySize asks the controlling terminal for its size. stty prints
+ * "rows cols". This keeps the tools dependency-free while still
+ * adapting to the user's real terminal dimensions.
+ */
+func ttySize(): (width: int, height: int) {
+	var cmd: *exec.Cmd = exec.Command("stty", "size")
+	var tty: *os.File
+	var err: error
+	tty, err = os.Open("/dev/tty")
+	if (err == null) {
+		defer tty.Close()
+		cmd.Stdin = tty
+	}
+	var out: []byte
+	out, err = cmd.Output()
+	if (err != null) {
+		return 0, 0
+	}
+	var fields: []string = strings.Fields(string(out))
+	if (len(fields) != 2) {
+		return 0, 0
+	}
+	var err1: error
+	height, err1 = strconv.Atoi(fields[0])
+	var err2: error
+	width, err2 = strconv.Atoi(fields[1])
+	if (err1 != null || err2 != null || width <= 0 || height <= 0) {
+		return 0, 0
+	}
+	return width, height
 }
 
 // paint wraps text in an ANSI color sequence when color is on.
@@ -60,9 +183,10 @@ interface Palette {
 	color: bool
 }
 
-// NewPalette returns the palette for one output file.
-func NewPalette(file: *os.File): Palette {
-	return Palette{color: ColorEnabled(file)}
+// NewPalette returns the palette for one output file under the
+// command's color switch (see ColorEnabled).
+func NewPalette(file: *os.File, switchName: string): Palette {
+	return Palette{color: ColorEnabled(file, switchName)}
 }
 
 func (p: Palette) Title(text: string): string {
@@ -91,8 +215,8 @@ func (p: Palette) Flag(text: string): string {
  * The title, section headings, options, usage lines for `command`,
  * alias labels and quoted spans are painted.
  */
-func Colorize(file: *os.File, command: string, text: string): string {
-	if (!ColorEnabled(file)) {
+func Colorize(file: *os.File, switchName: string, command: string, text: string): string {
+	if (!ColorEnabled(file, switchName)) {
 		return text
 	}
 	var lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
@@ -219,6 +343,9 @@ func colorizeInline(line: string): string {
 export {
 	ColorEnabled,
 	Colorize,
+	IsTerminal,
+	LiveEnabled,
 	NewPalette,
 	Palette,
+	TerminalSize,
 }

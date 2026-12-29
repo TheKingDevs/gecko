@@ -521,6 +521,134 @@ else
 	fail=1
 fi
 
+# 26. GKPROXY gpm cannot honor fails closed instead of silently
+#     fetching from the default registry; local sources still work.
+out="$(GKPROXY=off "$gpm" search cobra 2>&1 || true)"
+check "GKPROXY=off search fails closed" "unsupported GKPROXY" "$out"
+out="$(GKPROXY=https://proxy.example.com "$gpm" info github.com/spf13/cobra 2>&1 || true)"
+check "custom GKPROXY info fails closed" "unsupported GKPROXY" "$out"
+mkdir -p "$tmp/proxylocal/lib"
+printf 'package lib\n' > "$tmp/proxylocal/lib/lib.gk"
+out="$(cd "$tmp/proxylocal" && "$gpm" init -y >/dev/null && GKPROXY=off "$gpm" add "example.com/lib=./lib" 2>&1 || true)"
+check "GKPROXY=off local add still works" "example.com/lib" "$out"
+
+# 27. gpm run appends arguments quoted as literal words and runs in
+#     the manifest directory, even invoked from a subdirectory.
+mkdir -p "$tmp/scriptcwd/sub"
+python3 - "$tmp/scriptcwd/gecko.json" <<'PY'
+import json, sys
+json.dump({"name": "s", "version": "1.0.0", "description": "", "main": "main.gk",
+           "scripts": {"where": "pwd; echo script", "args": "printf '<%s>\\n'"}}, open(sys.argv[1], "w"))
+PY
+printf 'package main\n\nfunc main() {}\n' > "$tmp/scriptcwd/main.gk"
+out="$(cd "$tmp/scriptcwd/sub" && "$gpm" run where 'a b' '$(echo pwned)' "it's" 2>&1 || true)"
+check "script runs in manifest directory" "$tmp/scriptcwd" "$out"
+check "script arguments appended quoted" "script a b \$(echo pwned) it's" "$out"
+out="$(cd "$tmp/scriptcwd/sub" && "$gpm" run args -- 'a b' -h 2>&1 || true)"
+check "script argument with space stays one word" "<a b>" "$out"
+
+# 28. gpm help goes to stdout; -help and --version are commands.
+out="$("$gpm" help 2>/dev/null || true)"
+check "gpm help on stdout" "Gecko Package Manager" "$out"
+out="$("$gpm" -help 2>/dev/null || true)"
+check "gpm -help on stdout" "Gecko Package Manager" "$out"
+out="$("$gpm" --version 2>&1 || true)"
+check "gpm --version" "gpm v" "$out"
+
+# 29. init -y parses its boolean; remove finds devDependencies
+#     without -D; search --json parses its boolean.
+mkdir -p "$tmp/initbool"
+out="$(cd "$tmp/initbool" && "$gpm" init -y=maybe 2>&1 || true)"
+check "init -y=maybe rejected" "invalid init flag" "$out"
+if [[ ! -e "$tmp/initbool/gecko.json" ]]; then
+	echo "ok: init -y=maybe wrote nothing"
+else
+	echo "FAIL: init -y=maybe wrote nothing" >&2
+	fail=1
+fi
+out="$(cd "$tmp/initbool" && printf '' | "$gpm" init -y=false 2>&1 || true)"
+check "init -y=false creates" "gecko.json" "$out"
+mkdir -p "$tmp/removedev/lib"
+printf 'package lib\n' > "$tmp/removedev/lib/lib.gk"
+out="$(cd "$tmp/removedev" && "$gpm" init -y >/dev/null && "$gpm" add -D "example.com/lib=./lib" >/dev/null && "$gpm" remove lib 2>&1 || true)"
+check "remove devDependency without -D" "removed example.com/lib" "$out"
+if grep -q 'example.com/lib' "$tmp/removedev/gecko.json"; then
+	echo "FAIL: remove devDependency without -D left the entry" >&2
+	fail=1
+else
+	echo "ok: remove devDependency without -D cleared the entry"
+fi
+out="$("$gpm" search --json=maybe cobra 2>&1 || true)"
+check "search --json=maybe rejected" "invalid search flag" "$out"
+
+# 30. One color decision for both tools: FORCE_COLOR=false does not
+#     enable, NO_COLOR disables by presence (empty included), each
+#     tool answers only its own switch, and TERM=dumb in any case
+#     disables on a real terminal.
+out="$(FORCE_COLOR=false "$gpm" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "FAIL: FORCE_COLOR=false enabled color" >&2; fail=1
+else
+	echo "ok: FORCE_COLOR=false does not enable color"
+fi
+out="$(NO_COLOR= FORCE_COLOR=1 "$gpm" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "FAIL: empty NO_COLOR did not disable color" >&2; fail=1
+else
+	echo "ok: NO_COLOR presence disables color"
+fi
+out="$(GPM_COLOR=always "$gecko" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "FAIL: gecko answered GPM_COLOR" >&2; fail=1
+else
+	echo "ok: gecko ignores GPM_COLOR"
+fi
+out="$(GECKO_COLOR=always "$gecko" help 2>&1 || true)"
+if [[ "$out" == *$'\x1b['* ]]; then
+	echo "ok: gecko answers GECKO_COLOR"
+else
+	echo "FAIL: gecko answers GECKO_COLOR" >&2; fail=1
+fi
+if command -v script >/dev/null; then
+	out="$(TERM=DUMB script -qec "$gpm help" /dev/null 2>&1 || true)"
+	if [[ "$out" == *$'\x1b['* ]]; then
+		echo "FAIL: TERM=DUMB enabled color on a terminal" >&2; fail=1
+	else
+		echo "ok: TERM=DUMB disables color on a terminal"
+	fi
+	out="$(TERM=xterm script -qec "$gpm help" /dev/null 2>&1 || true)"
+	if [[ "$out" == *$'\x1b['* ]]; then
+		echo "ok: terminal enables color by default"
+	else
+		echo "FAIL: terminal enables color by default" >&2; fail=1
+	fi
+fi
+
+# 31. fmt declaration check knows no implements/is continuation, and
+#     diagnostic highlighting colors the 52 keywords and canonical
+#     builtins while float/nil stay uncolored as types.
+mkdir -p "$tmp/fmtwords"
+printf 'package main\n\nvar x = 1\nimplements\n' > "$tmp/fmtwords/a.gk"
+out="$(cd "$tmp/fmtwords" && "$gecko" fmt a.gk 2>&1 || true)"
+check "fmt rejects implements continuation" "expected a declaration" "$out"
+printf 'package main\n\nvar x = 1\nis\n' > "$tmp/fmtwords/a.gk"
+out="$(cd "$tmp/fmtwords" && "$gecko" fmt a.gk 2>&1 || true)"
+check "fmt rejects is continuation" "expected a declaration" "$out"
+mkdir -p "$tmp/highlight"
+printf '{"name":"h","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/highlight/gecko.json"
+printf 'package main\n\nfunc main() { var ch: chan int\n var float = 1\n println(ch, float, undefinedThing) }\n' > "$tmp/highlight/main.gk"
+out="$(cd "$tmp/highlight" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
+if [[ "$out" == *$'\x1b[94mchan\x1b[0m'* && "$out" == *$'\x1b[93mprintln\x1b[0m'* ]]; then
+	echo "ok: highlight keywords and builtins"
+else
+	echo "FAIL: highlight keywords and builtins" >&2; printf '%s\n' "$out" >&2; fail=1
+fi
+if [[ "$out" == *$'\x1b[96mfloat\x1b[0m'* ]]; then
+	echo "FAIL: highlight colors float as a type" >&2; fail=1
+else
+	echo "ok: highlight leaves float uncolored"
+fi
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1

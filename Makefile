@@ -426,8 +426,8 @@ smoke: build
 			rm -rf .gecko && \
 			"$(abspath $(GPM))" install >/dev/null && \
 			"$(abspath $(GPM))" verify >/dev/null && \
-			python3 -c 'import json; p="gecko.json"; d=json.load(open(p)); d["scripts"]={"fail":"exit 7","echoargs":"printf \"%s\\n\" \"$$@\""}; json.dump(d,open(p,"w"))' && \
-			"$(abspath $(GPM))" run echoargs -- a -h | grep -qx 'a' && \
+			python3 -c 'import json; p="gecko.json"; d=json.load(open(p)); d["scripts"]={"fail":"exit 7","echoargs":"printf \"%s\\n\""}; json.dump(d,open(p,"w"))' && \
+			"$(abspath $(GPM))" run echoargs -- 'a b' -h | grep -qx 'a b' && \
 			"$(abspath $(GPM))" run fail; test $$? -eq 7 && \
 			"$(abspath $(GPM))" add 'mylib=' 2>/dev/null; test $$? -eq 2 && \
 			printf 'keep\n' > .gecko/keep && \

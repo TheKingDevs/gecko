@@ -200,3 +200,22 @@ confined after symlink resolution (an explicit `-o` stays the
 operator's choice), `//go:embed` refuses patterns matching
 credential or hidden files and parses quoted patterns with spaces,
 and `gecko fmt -w` validates every file before writing any.
+
+A second audit wave fixed the quiet divergences around that surface:
+`GKMODCACHE` is honored on its own (it was overwritten by the
+build-cache default when `GKCACHE` was unset), `gecko run`/`gecko
+test` programs inherit the caller's environment instead of the
+compiler driver's, `gpm run` appends its arguments quoted as literal
+words and runs in the manifest directory, a `GKPROXY` gpm cannot
+honor fails closed instead of silently using the default registry
+(local sources still work), main-package detection ignores comments
+and strings, test discovery treats a bare `windows.test.gk` as an
+ordinary file, knows the `zos` suffix and `go1.28` release
+constraints, and reports a malformed `//go:build` constraint instead
+of silently skipping the file. The default build output lands beside
+the manifest from any subdirectory, `gecko env` prints the forced
+`GKENV`/`GKTOOLCHAIN`/`GKWORK` values the build actually runs with,
+`-json`/`--json`/`-y` parse real booleans (`-json=1`, `-json=false`,
+`-y=false`), `gpm help` writes to stdout with `-help`/`--version`
+accepted, `gpm remove` finds `devDependencies` without `-D`, and
+`gecko cache --help` with an extra argument is an error.
