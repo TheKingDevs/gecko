@@ -425,6 +425,102 @@ head -c 4194305 /dev/zero | tr '\0' ' ' > "$tmp/ghome2/.gecko/global-lock.json"
 out="$(HOME="$tmp/ghome2" "$gpm" list -g 2>&1 || true)"
 check "oversized global lockfile refused" "lockfile is too large" "$out"
 
+# 23. Manifest main/outDir/output symlinks cannot escape the project;
+#     an explicit -o remains the operator's choice.
+new_project "$tmp/outdirlink"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","outDir":"dist","scripts":{}}' > "$tmp/outdirlink/gecko.json"
+mkdir -p "$tmp/outside-bin"
+ln -s "$tmp/outside-bin" "$tmp/outdirlink/dist"
+out="$(cd "$tmp/outdirlink" && "$gecko" build 2>&1 || true)"
+check "outDir symlink escape rejected" "path escapes the project" "$out"
+[[ ! -e "$tmp/outside-bin/x" ]] || { echo "FAIL: outDir symlink wrote outside" >&2; fail=1; }
+new_project "$tmp/mainlink"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/mainlink/gecko.json"
+mkdir -p "$tmp/main-outside"
+printf 'package main\n\nfunc main() {\n\tprintln("evil")\n}\n' > "$tmp/main-outside/evil.gk"
+rm "$tmp/mainlink/main.gk"
+ln -s "$tmp/main-outside/evil.gk" "$tmp/mainlink/main.gk"
+out="$(cd "$tmp/mainlink" && "$gecko" build 2>&1 || true)"
+check "main symlink escape rejected" "path escapes the project" "$out"
+new_project "$tmp/outlink"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","outDir":"dist","scripts":{}}' > "$tmp/outlink/gecko.json"
+mkdir -p "$tmp/outlink/dist"
+printf 'keep-me\n' > "$tmp/outside-target"
+ln -s "$tmp/outside-target" "$tmp/outlink/dist/x"
+out="$(cd "$tmp/outlink" && "$gecko" build 2>&1 || true)"
+check "output symlink escape rejected" "resolves outside the project" "$out"
+if [[ "$(cat "$tmp/outside-target")" == "keep-me" ]]; then
+	echo "ok: output symlink target untouched"
+else
+	echo "FAIL: output symlink target untouched" >&2
+	fail=1
+fi
+mkdir -p "$tmp/explicit-out"
+(cd "$tmp/outlink" && "$gecko" build -o "$tmp/explicit-out/x" >/dev/null 2>&1)
+[[ -x "$tmp/explicit-out/x" ]] || { echo "FAIL: explicit -o outside project still works" >&2; fail=1; }
+echo "ok: explicit -o outside project still works"
+
+# 24. //go:embed naming a credential or hidden file (explicitly or
+#     through a glob) is refused; all: admits hidden, and a quoted
+#     pattern with a space is one pattern.
+mkdir -p "$tmp/embedsec/assets"
+printf 'hunter6value\n' > "$tmp/embedsec/.env"
+printf 'hello\n' > "$tmp/embedsec/assets/hello.txt"
+printf 'key\n' > "$tmp/embedsec/assets/id_rsa"
+printf 'hidden-ok\n' > "$tmp/embedsec/.hidden.txt"
+printf 'spaced-ok\n' > "$tmp/embedsec/my file.txt"
+printf '{"name":"emb","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/embedsec/gecko.json"
+cat > "$tmp/embedsec/main.gk" <<'EOF'
+package main
+
+import embed from "embed"
+
+//go:embed .env
+var s: string
+
+var _tree: embed.FS
+
+func main() {
+	print(s)
+}
+EOF
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "embed .env refused" "credential file" "$out"
+if [[ "$out" == *"hunter6value"* ]]; then
+	echo "FAIL: embed .env leaked its contents" >&2
+	fail=1
+else
+	echo "ok: embed .env contents hidden"
+fi
+printf 'package main\n\nimport embed from "embed"\n\n//go:embed assets/*\nvar tree: embed.FS\n\nfunc main() {\n\tprintln("ran")\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "embed glob matching credential refused" "credential file" "$out"
+printf 'package main\n\nimport embed from "embed"\n\n//go:embed .hidden.txt\nvar s: string\n\nvar _tree: embed.FS\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "embed hidden refused without all:" "hidden file" "$out"
+printf 'package main\n\nimport embed from "embed"\n\n//go:embed all:.hidden.txt\nvar s: string\n\nvar _tree: embed.FS\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "embed all: hidden admitted" "hidden-ok" "$out"
+printf 'package main\n\nimport embed from "embed"\n\n//go:embed "my file.txt"\nvar s: string\n\nvar _tree: embed.FS\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "embed quoted pattern with space" "spaced-ok" "$out"
+
+# 25. fmt -w validates every file (symlinks included) before writing
+#     any of them: a later symlink leaves earlier files untouched.
+mkdir -p "$tmp/fmtall"
+printf 'package main\n\nfunc  main( ) { }\n' > "$tmp/fmtall/a.gk"
+cp "$tmp/fmtall/a.gk" "$tmp/fmtall/a.orig"
+printf 'package main\n' > "$tmp/fmtall/target.gk"
+ln -s target.gk "$tmp/fmtall/zlink.gk"
+out="$(cd "$tmp/fmtall" && "$gecko" fmt -w a.gk zlink.gk 2>&1 || true)"
+check "fmt -w symlink refused" "refusing to format through symlink" "$out"
+if cmp -s "$tmp/fmtall/a.gk" "$tmp/fmtall/a.orig"; then
+	echo "ok: fmt -w wrote nothing before the symlink refusal"
+else
+	echo "FAIL: fmt -w wrote nothing before the symlink refusal" >&2
+	fail=1
+fi
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1

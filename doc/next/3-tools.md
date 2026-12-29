@@ -179,3 +179,24 @@ means there is no prune command or size limit to manage.
 (about a third smaller). It is opt-in only: panic traces and
 debuggers lose symbol names, so the default build keeps them and
 `gecko run` rejects the flag.
+
+### Audit hardening {#audit-hardening}
+
+A security audit of the tools closed a set of confinement and
+honesty gaps. `gecko test` counts now travel through a summary file
+instead of stdout, so a test printing a fake summary and exiting
+early cannot forge a pass; the counts are parsed strictly and must
+agree with the exit code and the discovered test functions, the
+test binary gets a global deadline derived from `-timeout` (a hang
+in `init` no longer hangs the run), and captured output is capped.
+`gecko cache clean` refuses a `GKCACHE` directory that does not look
+like a build cache and succeeds when the cache does not exist yet;
+cache seeding refuses a symlinked shard directory. `gpm clean`
+refuses a symlinked `.gecko` instead of deleting its target,
+credential-shaped source keys redact by containment and in URL
+fragments (including in `gpm list`), and lockfiles share one 4 MiB
+bound. Manifest `main`/`outDir` and the default build output are
+confined after symlink resolution (an explicit `-o` stays the
+operator's choice), `//go:embed` refuses patterns matching
+credential or hidden files and parses quoted patterns with spaces,
+and `gecko fmt -w` validates every file before writing any.

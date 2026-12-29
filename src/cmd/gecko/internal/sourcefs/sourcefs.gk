@@ -19,6 +19,7 @@ import os from "os"
 import filepath from "path/filepath"
 import regexp from "regexp"
 import sort from "sort"
+import strconv from "strconv"
 import strings from "strings"
 import frontend from "gecko/cmd/gecko/internal/gkfrontend"
 import project from "gecko/cmd/internal/gkmanifest"
@@ -522,7 +523,9 @@ func ResolveDependencyPath(projectDir: string, depPath: string): (resolved: stri
 /**
  * EmbedPatterns extracts the patterns from //go:embed directives in a
  * source file. Adjacency to the variable declaration is the compiler's
- * concern; the build only needs to know which assets to stage.
+ * concern; the build only needs to know which assets to stage. A
+ * quoted pattern ("my file.txt" or `my file.txt`) is one pattern,
+ * spaces included, exactly as the compiler reads it.
  */
 func EmbedPatterns(data: []byte): []string {
 	var patterns: []string = []
@@ -533,12 +536,50 @@ func EmbedPatterns(data: []byte): []string {
 			continue
 		}
 		var rest: string = strings.TrimSpace(strings.TrimPrefix(trimmed, "//go:embed"))
-		if (rest == "") {
-			continue
-		}
-		var field: string
-		for (field of strings.Fields(rest)) {
-			field = strings.Trim(field, "\"`")
+		var i: int = 0
+		for (i < len(rest)) {
+			for (i < len(rest) && (rest[i] == ' ' || rest[i] == '\t')) {
+				i++
+			}
+			if (i >= len(rest)) {
+				break
+			}
+			var field: string = ""
+			if (rest[i] == '"' || rest[i] == '`') {
+				var quoteByte: byte = rest[i]
+				var j: int = i + 1
+				for (j < len(rest) && rest[j] != quoteByte) {
+					if (quoteByte == '"' && rest[j] == '\\' && j+1 < len(rest)) {
+						j++
+					}
+					j++
+				}
+				if (j >= len(rest)) {
+					field = rest[i+1:]
+					i = len(rest)
+				} else {
+					if (quoteByte == '"') {
+						var unquoted: string
+						var err: error
+						unquoted, err = strconv.Unquote(rest[i : j+1])
+						if (err == null) {
+							field = unquoted
+						} else {
+							field = rest[i+1 : j]
+						}
+					} else {
+						field = rest[i+1 : j]
+					}
+					i = j + 1
+				}
+			} else {
+				var j: int = i
+				for (j < len(rest) && rest[j] != ' ' && rest[j] != '\t') {
+					j++
+				}
+				field = rest[i:j]
+				i = j
+			}
 			if (field != "") {
 				patterns = append(patterns, field)
 			}
@@ -552,8 +593,14 @@ func EmbedPatterns(data: []byte): []string {
  * to the copied sources, so `gecko run` and `gecko build` embed the same
  * assets the compiler would find in the project tree. Patterns are
  * confined to the project (no absolute paths, no "..", no symlinks out),
- * directories copy recursively, and hidden or credential files are
- * skipped unless the pattern uses the all: prefix.
+ * directories copy recursively, and hidden or credential files inside
+ * a matched directory are skipped unless the pattern uses the all:
+ * prefix (credential files are skipped even then). A pattern that
+ * itself matches a credential or hidden file — explicitly or through
+ * a glob — is refused with a clear error instead: silently embedding
+ * a .env because the directive named it is the leak this prevents,
+ * and silently skipping an explicitly named asset would hide the
+ * mistake.
  */
 func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, pattern: string): error {
 	var includeHidden: bool = false
@@ -574,7 +621,7 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 	var base: string = filepath.Dir(sourcePath)
 	var matches: []string
 	var err: error
-	if (strings.ContainsAny(pat, "*?[ ")) {
+	if (strings.ContainsAny(pat, "*?[")) {
 		matches, err = filepath.Glob(filepath.Join(base, filepath.FromSlash(pat)))
 		if (err != null) {
 			return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}`, err)
@@ -611,6 +658,37 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 		rel, err = filepath.Rel(baseResolved, resolved)
 		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
 			return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it resolves outside the project`)
+		}
+		/**
+		 * The match itself (and where a symlink match resolves,
+		 * relative to the source directory) must not be a
+		 * credential or hidden path. Checking both spellings
+		 * catches an innocent name linked to a .env.
+		 */
+		var matchRel: string
+		matchRel, err = filepath.Rel(base, match)
+		if (err != null) {
+			matchRel = filepath.Base(match)
+		}
+		var resolvedRel: string
+		resolvedRel, err = filepath.Rel(base, resolved)
+		if (err != null) {
+			resolvedRel = filepath.Base(resolved)
+		}
+		var relPath: string
+		for (relPath of []string{matchRel, resolvedRel}) {
+			var part: string
+			for (part of strings.Split(filepath.ToSlash(relPath), "/")) {
+				if (part == "" || part == "." || part == "..") {
+					continue
+				}
+				if (sensitiveName(part)) {
+					return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it matches credential file ${quote(part)}, which is never embedded; remove the pattern`)
+				}
+				if (!includeHidden && (strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_"))) {
+					return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it matches hidden file ${quote(part)}; use the all: prefix if embedding it is intended`)
+				}
+			}
 		}
 		var info: os.FileInfo
 		info, err = os.Stat(resolved)
