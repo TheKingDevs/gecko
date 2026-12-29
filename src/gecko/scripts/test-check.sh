@@ -896,6 +896,18 @@ else
 	echo "FAIL: arbitrary GKCACHE left untouched" >&2
 	fail=1
 fi
+# A bare "gecko" directory name (a checkout) is not a cache shape.
+mkdir -p "$tmp/gecko"
+printf 'keep\n' >"$tmp/gecko/keep.txt"
+out="$(env -i HOME="$cache_home" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/gecko" "$gecko" cache clean 2>&1)"
+code=$?
+check "cache clean refuses bare gecko directory" 1 "$code" "does not look like a Gecko build cache" "$out"
+if [[ -f "$tmp/gecko/keep.txt" ]]; then
+	echo "ok: bare gecko directory left untouched"
+else
+	echo "FAIL: bare gecko directory left untouched" >&2
+	fail=1
+fi
 # A cache that does not exist yet cleans successfully.
 out="$(env -i HOME="$tmp/nohome2" PATH=/usr/bin:/bin TMPDIR="$tmp" GKCACHE="$tmp/missing/cache-gecko" "$gecko" cache clean 2>&1)"
 code=$?
