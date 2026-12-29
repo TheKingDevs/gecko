@@ -8,8 +8,8 @@
 
 ## 2. Testes e verificações recomendadas
 
-- **Build básico**: `make build` para garantir que `bin/gecko` e `bin/gpm` são
-  gerados corretamente após alterações relevantes.
+- **Build básico**: `make build` para garantir que `bin/gecko`, `bin/gpm` e
+  `bin/gecko-lsp` são gerados corretamente após alterações relevantes.
 - **Validação padrão**: `make test` (executa build + smoke) quando a mudança
   puder afetar comportamento de CLI, build, gpm, scripts ou fluxos cobertos pelo
   smoke.
@@ -60,7 +60,8 @@
 A tabela completa vive em `doc/gecko-toolchain.md`. No mínimo, conforme a
 área tocada: `make dist`, `make check-direct`,
 `make check-migrated-frontend`, `make migrate-check`, `make std-test`,
-`make test-check`, `make env-check`, `make security-check` e
+`make test-check`, `make env-check`, `make security-check`,
+`make lsp-check` e
 `examples/check.sh`. `make test` sozinho é só build + smoke. O tier
 `-fast` serve para o loop de desenvolvimento (`run`/`test`), nunca como
 prova do binário de produção.

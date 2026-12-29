@@ -6,7 +6,7 @@
 | `examples/**/*.gk` | User-facing examples | Full Gecko syntax; `examples/check.sh` validates |
 | `src/cmd/gecko/**`, `src/cmd/gpm/**`, `src/cmd/internal/**` | Native Gecko CLI/gpm | Full Gecko syntax, current style rules |
 | `src/cmd/compile/internal/syntax/*.gk` | Production compiler frontend, migrated | Gecko syntax; parity gate `make check-migrated-frontend` |
-| `src/<stdlib>/**/*.gk` | Migrated stdlib (333 packages in `src/gecko/compiler/migrated-std.txt`) | Gecko syntax in the compatible subset; do not mass-rename |
+| `src/<stdlib>/**/*.gk` | Migrated stdlib (332 packages plus `gecko/test` — 333 entries in `src/gecko/compiler/migrated-std.txt`) | Gecko syntax in the compatible subset; do not mass-rename |
 | `src/gecko/compiler/overlay/**` | Stage0 bootstrap frontend + loader/driver mirroring GOROOT paths | Bootstrap only; production is the migrated frontend |
 | Rest of `src/**`, `test/**` | Go-derived toolchain tree | Inherited conventions; comments in English, copyright by origin |
 
@@ -19,14 +19,17 @@ conventions; read it before editing toolchain code.
   distribution (`bin/gecko`, `bin/gpm`, `bin/gecko-lsp`, `libexec/gecko`);
   installed binaries discover their toolchain in standard locations, no
   `GECKO_HOME` needed.
-- Clean checkout: `make bootstrap` once (pinned reference tree; stable Go
-  + git + network), put `.bootstrap/go-tip/bin` on `PATH`, then `make dist`.
+- Clean checkout: `make bootstrap` once (pinned reference tree,
+  `go1.28rc1`; stable Go 1.26.0+ + git + network), put
+  `.bootstrap/go-tip/bin` on `PATH`, then `make dist`.
   With a previous distribution, `GKBOOTSTRAP=/path/to/distribution make
   build` skips the bootstrap. `make build` itself uses no Go.
 - There is no root `go.mod`/`go.work`; `go test ./...` from the root does
   not work. Gates: `make test`, `examples/check.sh`, `make check-direct`,
   `make check-migrated-frontend`, `make migrate-check`, `make env-check`,
-  `make security-check`, `make test-check`, `make std-test`.
+  `make security-check`, `make test-check`, `make std-test`,
+  `make lsp-check`. `make build` produces `bin/gecko`, `bin/gpm` and
+  `bin/gecko-lsp`.
 - `bin/`, `dist/`, `pkg/`, `.gecko/`, `.bootstrap/` are ignored artifacts.
 - User projects use `GK*` variables and `-os`/`-arch`, never `GO*`.
   `gecko env` prints `GKROOT`, `GKVERSION` and the `GK*` in effect.

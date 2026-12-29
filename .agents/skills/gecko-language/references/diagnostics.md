@@ -37,6 +37,50 @@ carets are bright red. Redirected output is plain. `GECKO_COLOR=always` and
 `GECKO_COLOR=never` override `NO_COLOR`/`FORCE_COLOR`. The first error is
 usually the only one worth fixing; later errors are often cascades.
 
+## Stable codes and `-json`
+
+A code names a category, not one message, and stays put when the
+wording is rewritten. The catalog has 16 codes today (full contract in
+`doc/gecko-diagnostics.md`):
+
+| Code | Category |
+| --- | --- |
+| `GK1001` | syntax (not Gecko syntax) |
+| `GK1002` | undefined name |
+| `GK1003` | null-safety (unguarded possibly-null use; `null` where only an optional fits) |
+| `GK1004` | invalid enum (non-exhaustive switch, missing/duplicate/valued variant) |
+| `GK1005` | invalid export |
+| `GK1006` | wrong arity |
+| `GK1007` | missing or inaccessible member |
+| `GK1008` | `boolean` spelling (the only name is `bool`) |
+| `GK1009` | legacy loop form |
+| `GK1010` | unresolved or unused import |
+| `GK1011` | redeclaration or duplicate |
+| `GK1012` | assignment to `const`, a `readonly` field or a non-variable |
+| `GK1013` | invalid conversion |
+| `GK1014` | missing or invalid return |
+| `GK1015` | `void` value used as a value |
+| `GK1024` | incompatible types |
+
+`GK1016`–`GK1023` are unassigned: the gap is not a category and no
+diagnostic emits a number from that range today. Categories with no
+clear shape yet (typed-mode explicit-type demands, GkDoc divergence,
+declared-and-unused, manifest errors) render without a code — plain
+`error:` in text, no `code` field in JSON.
+
+`gecko build -json`, `gecko run -json` and `gecko test -json` print
+one JSON object per diagnostic, one per line, on stderr, and nothing
+else in place of the diagnostic; the exit code is the same as the text
+form. In `gecko test` only compile diagnostics become JSON (test
+results stay text); in `gecko run`, everything after `--` belongs to
+the program. Fields (`schemaVersion` 1): `severity` and `message`
+always; `code` only where the category has one; `file`/`line`/`column`
+(1-based) and `endColumn` (just past the underlined span) when there
+is a position; `expected`/`received` only on known type mismatches;
+`help` only when there is a concrete fix to teach. Within a version,
+fields are only added. Text caps at 20 diagnostics; JSON emits all of
+them.
+
 ## Gecko frontend diagnostics
 
 These come from Gecko's own parser and are fixed by changing the Gecko syntax.
@@ -235,7 +279,7 @@ compiler feature.
 | `*ValidationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so it was lowered unexported | Add `export { Error }` in the same package |
 | `cannot convert "Ana" (untyped string constant) to type model.Person` | Bare `model.Person(...)` across packages | Construct with `new model.Person(...)` or `model.NewPerson(...)` |
 | `NewPerson redeclared in this block` | You declared `func NewPerson(...)`; the frontend already generates it for `class Person` | Remove your function; construct with `new model.Person(...)` or `model.NewPerson(...)` |
-| `undefined: helper` when building a multi-file package | The manifest `main` names one file; sibling files were not included | Use `gecko build .` or `gecko run .` |
+| `undefined: helper` when building one explicit file of a multi-file package | An explicit file argument builds that file only | Use plain `gecko build` / `gecko run` (whole main package) or `gecko build .` |
 | `declared and not used: x` | The backend rejects unused local variables | Use the variable or remove it |
 | `syntax error` / `unexpected ?` around a ternary | `a ? b : c` used outside `${...}`; Gecko lowers ternaries only inside templates | Move the expression into a template `${...}` or use `if`/`else` |
 | `imported and not used: "fmt"` | The backend rejects unused imports | Remove the import or use it |

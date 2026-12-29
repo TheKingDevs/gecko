@@ -102,7 +102,7 @@ native executable
 ## Bootstrap and packaging (`make dist`)
 
 Go is used only here, on the release builder's machine, against a pinned
-reference tree (the Go 1.28 release candidate; the exact pin lives in
+reference tree (`go1.28rc1`, the Go 1.28 release candidate; the exact pin lives in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`). There is no patch script:
 the stage0 frontend, loader and driver are a real source tree in
 `src/gecko/compiler/overlay/`, mirroring GOROOT paths, copied over the
@@ -181,7 +181,7 @@ Custom Gecko project code lives under `src/`, except `tools/gecko-lsp`,
 | Path | What |
 | --- | --- |
 | `src/cmd/gecko/gkmain` | `gecko` CLI entry point |
-| `src/cmd/gecko/internal/gkcli` | build/run/test/fmt/env use cases |
+| `src/cmd/gecko/internal/gkcli` | build/run/test/fmt/cache/env use cases |
 | `src/cmd/gecko/internal/gkfrontend` | lexer/parser/diagnostics/formatter |
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/sourcefs` | build staging |
@@ -208,6 +208,7 @@ Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 | `make check-migrated-frontend` | rebuilt migrated frontend vs shipped production compile parity |
 | `make bench` | paired Go/Gecko performance against `bench/baseline.json` |
 | `make security-check` | security regressions |
+| `make lsp-check` | `gecko-lsp` protocol test against `bin/` (diagnostics, hover, definition) |
 | `make test-check` | `gecko test` fixtures (pass/fail/throw/filter/timeout) |
 | `make std-test` | inherited std `*_test.gk` subset through the distribution |
 | `make env-check` | every `GK*` variable against the distribution |

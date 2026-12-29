@@ -1080,12 +1080,16 @@ as ordinary names elsewhere — `var type = "tipo"`, `func map(xs)`,
 `var class = "turma"` and `var string = "texto"` are all valid:
 
 `map`, `type`, `class`, `enum`, `extends`, `super`, `this`, `new`,
-`export`, `from`, `get`, `set`, `in`, `of`, `override`, `private`,
+`export`, `from`, `as`, `get`, `set`, `in`, `of`, `override`, `private`,
 `public`, `protected`, `readonly`, `constructor`, `void`, and the
 type names (`bool`, `string`, `int`, `error`, `number`, `byte`,
 `any`) plus the native builtins (`print`,
-`println`, `input`, `quote`, `len`, `append`, `cap`, `make`, `copy`,
-`delete`, `panic`, `recover`). Declaring one of these shadows it in
+`println`, `input`, `readLine`, `inputInt`, `parseInt`, `quote`,
+`error(...)`, `range(...)`, `len`, `append`, `cap`, `make`, `copy`,
+`delete`, `close`, `min`, `max`, `clear`, `panic`, `recover`).
+`as` means something only in an import rename
+(`import { Animal as Bicho } from "..."`); elsewhere it is an ordinary
+name (`var as = 3` is valid). Declaring one of these shadows it in
 that scope — after `var string = "texto"`, later `: string`
 annotations in the same scope no longer name the type — so shadow
 only when the name is worth it. `null`, `true` and `false` are
@@ -1362,8 +1366,10 @@ type: writing `boolean` is a compile error whose diagnostic teaches
 
 There are no uppercase aliases: `String`, `Number`, `Int`, `Bool`,
 `Byte` and `Any` are undefined names. Spellings inherited from the
-backing representation (`float`, `float64`, `interface{}`) are accepted
-where a type is expected; new Gecko code should not use them.
+backing representation (`float64`, `interface{}`) are accepted
+where a type is expected; new Gecko code should not use them. `float`
+is not accepted either — it is an undefined name; write `number` (or
+the backing `float64`).
 
 Composite and generic types keep their structure; only the element names
 follow the rules above.

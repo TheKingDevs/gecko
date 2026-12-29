@@ -8,12 +8,14 @@ e agentes consomem nascem do mesmo modelo, então os dois não divergem.
 
 ```
 gecko: error[GK1024]: incompatible types in age
-  --> src/user.gk:4:18
+  --> main.gk:5:17
      |
   03 | func main() {
-> 04 |   var age: int = "twenty"
-     |                  ^^^^^^^^
-  05 |   println(age)
+  04 |     var a = 1
+> 05 |     var age: int = "twenty"
+     |                    ^^^^^^^^
+  06 |     println(age)
+  07 |     println(a)
      |
 expected: int
 received: string
@@ -34,7 +36,7 @@ o resultado dos testes continua texto. Em `gecko run`, tudo depois de
 `--` pertence ao programa e nunca é lido como flag.
 
 ```json
-{"schemaVersion":1,"severity":"error","code":"GK1024","message":"incompatible types in age","file":"src/user.gk","line":4,"column":18,"endColumn":26,"expected":"int","received":"string","help":"convert the value to an integer, for example with strconv.Atoi, or change the declared type"}
+{"schemaVersion":1,"severity":"error","code":"GK1024","message":"incompatible types in age","file":"main.gk","line":5,"column":17,"endColumn":25,"expected":"int","received":"string","help":"convert the value to an integer, for example with strconv.Atoi, or change the declared type"}
 ```
 
 ### Contrato (schemaVersion 1)
@@ -83,6 +85,11 @@ não muda quando a frase do diagnóstico é reescrita. Hoje:
 | `GK1014` | retorno faltante ou inválido (número de valores diferente do declarado) | `error[GK1014]: missing return` |
 | `GK1015` | uso de valor `void` como valor | `error[GK1015]: noop() (no value) used as value` |
 | `GK1024` | tipos incompatíveis (literal contra anotação, valor contra tipo esperado) | `error[GK1024]: incompatible types in age` |
+
+Os números `GK1016`–`GK1023` não estão atribuídos: a lacuna entre
+`GK1015` e `GK1024` não é categoria nem promessa — código novo só nasce
+quando uma categoria ganha forma clara, e nenhum diagnóstico emite um
+número dessa faixa hoje.
 
 O mesmo código vale venha o diagnóstico do frontend ou da tradução
 do compilador: é a categoria que tem dono, não o sítio. A

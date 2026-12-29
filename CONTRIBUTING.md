@@ -36,7 +36,9 @@ in the README before sending patches. A fresh user project manifest contains
 only `name`, `version`, `description`, `main`, `type` and `scripts`; `dependencies` and
 `devDependencies` are added by `gpm` after the first install (the latter only
 with `-D`/`--save-dev`). Scripts run through `gpm run`, `gpm start`, `gpm dev`
-and `gpm build`, never through `gecko`. Registry endpoints, cache and lockfile
+and `gpm build`, never through `gecko`; `start`/`dev`/`build` are real
+shorthands for the same-named scripts, while `test` has no shorthand — the
+`test` script runs with `gpm run test`. Registry endpoints, cache and lockfile
 locations are internal to Gecko. The standard library already ships as native
 Gecko (332 packages plus `gecko/test`, see `doc/gecko-toolchain.md`); until Gecko has its own
 registry, packages are resolved from the public Go module proxy and checksum
@@ -60,7 +62,8 @@ Run the gates for the area you touched; the full table is in
 the suite. Toolchain/stdlib changes should pass the whole table,
 including `make dist`, `make check-direct`, `make check-migrated-frontend`,
 `make migrate-check`, `make std-test`, `make test-check`,
-`make security-check`, `make env-check` and `examples/check.sh`. End users never need Go
+`make security-check`, `make env-check`, `make lsp-check` and
+`examples/check.sh`. End users never need Go
 installed; Go is used only by the internal bootstrap/packaging step.
 
 Unless otherwise noted, the Gecko source files are distributed under the

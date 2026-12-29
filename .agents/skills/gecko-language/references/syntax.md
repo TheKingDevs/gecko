@@ -27,8 +27,10 @@ func main() {
   verified reference. Comments use `//`, `/* ... */`, and GkDoc `/** ... */`.
 - Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
   syntax, including files copied from installed packages.
-- `print`, `println`, and `input` are native builtins; the example above uses
-  `fmt.Println` to show an ES default import of a standard-library package.
+- `print`, `println`, `input`, `readLine`, `inputInt`, `parseInt`,
+  `quote`, `error(...)` and `range(...)` are native builtins; the example
+  above uses `fmt.Println` to show an ES default import of a
+  standard-library package.
 
 ## Declarations and assignment
 
@@ -647,8 +649,9 @@ The ternary form is available only inside a template expression. An empty
 
 ## Native builtins
 
-Only `print`, `println`, and `input` are rewritten by the Gecko frontend; no
-import is needed for them.
+`print`, `println`, `input`, `readLine`, `inputInt`, `parseInt`,
+`quote`, `error(...)` and `range(...)` are native: no import is needed
+for them, and declaring one of these names shadows it in that scope.
 
 ```gecko
 func main() {
@@ -660,14 +663,28 @@ func main() {
 ```
 
 `input("prompt")` reads one full line and returns a string; the prompt is
-optional. Template strings lower to `_geckoFmt.Sprint(...)` and the template
-ternary lowers to `map[bool]any{true: (...), false: (...)}[(...)]`; that is why a
-ternary outside `${...}` is not Gecko-level syntax.
+optional, only the line terminator (`\n`/`\r\n`) is trimmed, an empty
+line returns `""`, and EOF before any byte throws an error wrapping
+`io.EOF`. Its companions share the same reader: `readLine()` returns
+`(string, error)` instead of throwing, `inputInt()` reads a line and
+parses a whole decimal integer (throwing on EOF or invalid text), and
+`parseInt(text)` converts text already in hand, returning
+`(int, error)`. `quote(x)` renders a string with quoted escaping.
+`error(message, causes...)` builds an error value in any position,
+keeping a cause argument (or an error interpolated into the message
+template) for `errors.Is`/`As`; `error(err)` is that error unchanged
+and `error(null)` is `null`. `range(stop)`, `range(start, stop)` and
+`range(start, stop, step)` build the `[]int` they return. Template
+strings lower to `_geckoFmt.Sprint(...)` and the template ternary
+lowers to `map[bool]any{true: (...), false: (...)}[(...)]`; that is
+why a ternary outside `${...}` is not Gecko-level syntax.
 
-`len`, `cap`, `append`, `make`, `copy`, `delete`, `close`, `panic`, `recover`,
-and `new(T)` for non-class types are **not** frontend builtins. They are Go
-universe identifiers resolved by the compiler. `min`, `max`, and `clear` are not documented or verified
-Gecko builtins. `strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
+`len`, `cap`, `append`, `make`, `copy`, `delete`, `close`, `min`,
+`max`, `clear`, `panic`, `recover`, and `new(T)` for non-class types
+are universe identifiers resolved by the compiler, not frontend
+rewrites — and they all work in Gecko code today: `close(ch)`,
+`min(3, 1)`, `max(3, 1)` and `clear(m)` (empties a map) included.
+`strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
 normal import. Formatting never does: `print`/`println` cover writing,
 string formatting, and error building.
 
@@ -1071,8 +1088,15 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   bare/aliased quoted imports are rejected.
 - **PascalCase type declarations:** declared `interface`/`class` names and
   parents in `extends` must start with an uppercase letter.
-- **Lowercase primitives are canonical:** write `string`, `number`, `bool`,
-  `int`, `byte`, and `any`; the uppercase aliases are accepted but legacy.
+- **Lowercase primitives are the only spelling:** write `string`,
+  `number`, `bool`, `int`, `byte`, and `any`; uppercase aliases
+  (`String`, `Number`, ...) and `float` are undefined names. The
+  backing spellings `float64`/`interface{}` are accepted where a type
+  is expected, but new code does not use them.
+- **`as` is contextual:** it means something only in an import rename
+  (`import { Animal as Bicho } from "..."`); elsewhere it is an
+  ordinary name (`var as = 3` is valid), like `map`, `type`, `class`
+  and `string`.
 - **Every case is braced:** `public case`/`private case` are rejected. Shared
   switch values are `var` declarations before the first `case`.
 - **Tests:** `*.test.gk` files beside the code, same package,
@@ -1091,9 +1115,13 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
 - **Ternary is only a template feature:** `a > b ? x : y` outside `${...}` is
   rejected.
 - **`try`/`catch`/`finally`/`throw` are unsupported inside function literals.**
-- **A manifest `main` may be a single file:** when it names one file, sibling
-  files in the same package are not included; run `gecko build .` and
-  `gecko run .` for the whole package.
+- **The default build/run is the whole main package:** every `.gk`
+  file beside the manifest `main` is included, so a split package
+  needs no extra command. An explicit file argument
+  (`gecko run main.gk`) builds that one file only; `gecko build .` /
+  `gecko run .` build the whole tree. `gecko build` on a library
+  package is refused (exit 1, no artifact): it needs `package main`
+  with `func main`.
 - **Cross-package classes:** construct with `new model.Person(...)` or
   `model.NewPerson(...)`, never bare `model.Person(...)`; never declare
   `NewPerson` yourself.

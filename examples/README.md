@@ -32,16 +32,30 @@ não apenas a sintaxe de controle. A saída esperada fica em
 
 ## Executar
 
-Depois de `make build`, rode um exemplo isolado com:
+Não há `gecko.json` na raiz do repo nem em `examples/`, então um exemplo
+não roda direto do checkout: `gecko run` exige um manifesto alcançável.
+Depois de `make build`, copie o exemplo para um projeto temporário com o
+`type` da pasta dele — é o que `check.sh` faz automaticamente para cada
+exemplo:
 
 ```sh
-gecko run examples/typed/hello_world.gk
-gecko run examples/common/conditions.gk
+# from the repository root, after `make build`
+tmp="$(mktemp -d)"
+cp examples/typed/hello_world.gk "$tmp/main.gk"
+cat > "$tmp/gecko.json" <<'JSON'
+{
+  "name": "example",
+  "version": "1.0.0",
+  "description": "Gecko example.",
+  "main": "main.gk",
+  "type": "typed",
+  "scripts": {}
+}
+JSON
+(cd "$tmp" && "$OLDPWD/bin/gecko" run)  # $OLDPWD is the repo root
 ```
 
-O manifesto da raiz do repo não declara `type` (padrão `common`), então para
-testar um arquivo da pasta `typed/` de forma isolada use um projeto com
-`"type": "typed"` — é o que `check.sh` faz automaticamente.
+Para um exemplo de `common/` ou `annotated/`, use `"type": "common"`.
 
 Para validar a suíte inteira (saída esperada, formatação, build, compilação
 cruzada, dependências locais e diagnósticos de erro nas duas pastas):
@@ -50,12 +64,14 @@ cruzada, dependências locais e diagnósticos de erro nas duas pastas):
 examples/check.sh
 ```
 
-O comando também faz parte de `make test`.
+`examples/check.sh` é um gate próprio: não faz parte de `make test`
+(que é só build + smoke).
 
 ## Exemplos
 
 Os arquivos marcados com † existem em `typed/` e, em modo common com anotações,
-em `annotated/`; os demais existem em `typed/` e em `common/`.
+em `annotated/`; os marcados com ‡ existem só em `annotated/`; os demais
+existem em `typed/` e em `common/`.
 
 | Arquivo | Recursos |
 | --- | --- |
@@ -70,7 +86,7 @@ em `annotated/`; os demais existem em `typed/` e em `common/`.
 | `strings.gk` | aspas duplas com escapes (`\n`), `len` em bytes vs. `utf8.RuneCountInString`, `strconv.Atoi` com erro propagado sem panic |
 | `template_strings.gk` | template strings com `${...}`: variáveis, expressões, ternários, templates aninhados e quebra de linha literal |
 | `interfaces.gk` † | `interface` com campos `:`, receivers com `:` (obrigatório), métodos com resultado, ponteiros, `Stringer`, `export { Point, String }` em bloco (campos inclusos) |
-| `native_interface.gk` † | `interface` nativa, tipos `String`/`Number`, `export { User }` em bloco (campos inclusos) |
+| `native_interface.gk` † | `interface` nativa, tipos `string`/`number`, `export { User }` em bloco (campos inclusos) |
 | `classes.gk` | `class`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método inferido, campos inferidos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, `override` verificado, herança de campos e métodos, com GkDoc `@param` no construtor de `typed/` |
 | `generics.gk` † | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
@@ -92,6 +108,8 @@ em `annotated/`; os demais existem em `typed/` e em `common/`.
 | `regressions.gk` | regressões travadas: declarações múltiplas, receive, `errors.As` |
 | `print_roles.gk` † | `print`/`println` como valor (string), `error(...)` com causa, `errors.Is` |
 | `void.gk` | resultado inferido em `common/`, `void` explícito em `typed/`, com saída idêntica |
+| `explicit_types.gk` ‡ | anotações explícitas em modo common: interface, generics, tipo de função/arrow e literal de objeto tipado |
+| `pointers.gk` ‡ | inferência de ponteiros: `new`, `&valor`, `*p`, parâmetros e resultados de ponteiro, valores de método e `null` |
 
 Os exemplos de `invalid/` são negativos e compartilhados pelos dois modos:
 `examples/check.sh` confirma que `gecko build` os rejeita com mensagem, arquivo,
