@@ -231,3 +231,11 @@ the manifest from any subdirectory, `gecko env` prints the forced
 `-y=false`), `gpm help` writes to stdout with `-help`/`--version`
 accepted, `gpm remove` finds `devDependencies` without `-D`, and
 `gecko cache --help` with an extra argument is an error.
+`gpm` now verifies checksum-database answers against the
+transparency log before recording any registry sum: both pinned
+signatures (ML-DSA-44 and Ed25519) must verify, the record must be
+included in the signed Merkle tree, and the tree must be consistent
+with the latest head accepted on the machine. A tampered or
+unverifiable answer fails the install closed and is never cached;
+TLS alone no longer authenticates sums. `GKSUMDB=off` stays the
+explicit opt-out.

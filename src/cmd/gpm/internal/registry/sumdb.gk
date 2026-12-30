@@ -1,0 +1,360 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+package registry
+
+import bytes from "bytes"
+import fips140 from "crypto/fips140"
+import errors from "errors"
+import io from "io"
+import fs from "io/fs"
+import http from "net/http"
+import url from "net/url"
+import os from "os"
+import filepath from "path/filepath"
+import strings from "strings"
+import sync from "sync"
+import domain from "gecko/cmd/gpm/internal/domain"
+import sumdb from "gecko/cmd/gpm/internal/xmod/sumdb"
+import note from "gecko/cmd/gpm/internal/xmod/sumdb/note"
+import tlog from "gecko/cmd/gpm/internal/xmod/sumdb/tlog"
+
+/**
+ * Checksum-database verification for registry downloads, in the shape
+ * of the current cmd/go: every lookup is verified sequentially under
+ * both pinned keys (ML-DSA-44 first, then Ed25519), so a record is
+ * accepted only when both signatures verify, the record is included
+ * in the signed Merkle tree (tile proofs), and the tree is consistent
+ * with the latest head this machine has already accepted. The client
+ * itself is the vendored x/mod/sumdb client the driver uses, staged
+ * into the gpm build from src/cmd/vendor by build-gecko.sh; only the
+ * operations below (remote fetch, on-disk cache, latest head) are
+ * gpm's. Nothing here trusts TLS alone: a tampered or inconsistent
+ * answer fails closed and is never written to the cache.
+ *
+ * The keys are the same pinned verifier keys as
+ * src/cmd/gecko/internal/modfetch/key.gk; the two binaries cannot
+ * share the constant, so they must be rotated together.
+ */
+const sumDBMLDSAKey = "sum.golang.org+c987407f+BjyK38Wvx91l/CPqPVRHgDgf+rabx7zGT36P7NdCmNXM6+rCZk6v9WdNxHntHWHwZAB5lDBTv3uxgOl8mpeDbKX/VXY991yo62slcnoNhfjIR6gT5oxK2KxOwZMDeLPhvh+G0Ny8ehSKrRvZYZ2XNZUvEUmN/jU++vV+/Ts035az2yRTt4s0Io1LKK+tvfQ22T6734wPEDrV1ZcPwQv9kADPjQn/FxUowpn3OMdmQP0IG0rfhZEXCoG84/xd0ayEOl8nldLxfLsPxXbN2QbRKRiDj4A44F+BuaoxAd8WHtt51U7ilFG5QMn23Vgmx2DBnG47TWo2RRCdpWax88SQEmMYJHP1t7n7ktqBNWstR3G90hYoVYuX9cxOcjy+p2aUHTtCAvQ+MKGJX3q5eOnHipOfI7sLCI8IC3QeTwVld5nXqXe/6OH+txkT1OASnZuHQHI81J8HresXzyszoINLcRDPFRUpan9Q1hZFpn0luDhA1x2jmby5Y7Gl7wHM/xACBy3GRI2XRwJQhnaEOLJS6cuAp4SYyjyK835rlHMqfJOx6qm/Qy2TBhaDiyS9r+JH3nKb+xVVn6rGL+38XN7uNVPnjQMKcwv3d5uNuRtuozRUTeEQ1DvVJn18iT6tq8pae6CIQCbu2aIinDD5WaKylu7hy4DZDzZEhZwzzliTsNL2tIdApwTwF/k2D6/Q1KvV/xdxBkMn+Q8vTbX9ls30vdDrqnGDpdlxVY3dNJBNsVzA5PrpSlaSnNBlxS8ZXM1xJA+HYzqHXxY6rVxL3Sd4A83htY3vAPF00JdFqvI7NUMmAyoIE0Bpa0rWlcoW/6+AO30z0B3GGnAMiz/j99ZdfD6bOktFDs+ARSqI22hFe7kUR7lpjYe7dGV/0LlOBODY6d+8zQ/4c1PujCsngXPteB2iyxWiBzcpFIXl+MRSPUC4QWLMuiyz6+6h5ldC0Ojkfoi+Xrrdnywjmfc3IxWVxIioOl6EepIJ8Eu/y4YL2Bw4VlFiJCMeMOboBEQbkf2VI90K+u8CC6KHwg4QPIa3HSChFtvQJemiT9RyiR6bXJLNtY15HhSLsxLCxwgvtcUP5U7i5xiM+f4SrXykb7fCbCKOu9BidtYHsiDKfu6xKnopDSpCP4qv+eo38lfyJx1hqXhwH3Wlp+GAX2tTkFlhcIkhRSwrMN86OFuRMsMhPLVGuVNJM8knVMmIDKrneM5J05H4gCzzFGKg9ybW+3sZGLHw4bCphv4qI+QxE3OqQ7jhtmor4mZi2RVerllNHbGkqeBXUuEYry+ibkhyGT6+VnF11+EIiFq0KJK7JuDQOC/916vHbLQrSAQOG5eci5sb+tUodS3ISLnKCYMVzPbjRYfU2f1N0XrWZGsxb4UXeAm7YVBQMvXiJQY7krMXFURBc+6KuN4/VBNjgjZIj+XhG78EjKni4wLiAn1SGV0AQQyhSrjjkSRu8C3tLmxRKmsqyepm/GAQdAGO6+M43eER2JwDgGQLXGUdF3WZ/ziBkIaTGE2mp84yXdeFjqArBQ8TPtdwwCHyvpx7MuFd2IZRx1K/oFX9JwWOkcE1N7V3tXpKZKwcar715OdvGYKDQlcqz7uZRgjU+LRv4FqEjTmRccsYX52nkhYNXHOYyAdODq1SkFErCYwIpf+HxaJRWDG/ovO8nUnYB6umC/vnJ4KUoFRxFtflXquGP6EwsEQAamWlWXsgvd3vsEkpT7UB+N4TGfL9Z7yLydgU2LaKunwRAtA="
+const sumDBEd25519Key = "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8"
+
+func sumDBKeys(): []string {
+  // ML-DSA-44 is unavailable in the FIPS 140-3 module v1.0.x, the
+  // same fallback cmd/go makes; Ed25519 still verifies alone there.
+  if (strings.HasPrefix(fips140.Version(), "v1.0.")) {
+    return []string{sumDBEd25519Key}
+  }
+  return []string{sumDBMLDSAKey, sumDBEd25519Key}
+}
+
+/**
+ * sumDBShared is state shared by the per-key clients: verified remote
+ * answers pass from the newer key to the older one in memory, so disk
+ * is written only after every key has verified them, exactly as in
+ * cmd/go. The oldest key owns the on-disk latest head and cache.
+ */
+interface SumDBShared {
+  root: string
+  remote: sync.Map
+  mu: sync.Mutex
+  security: string
+}
+
+interface SumDBOps {
+  shared: *SumDBShared
+  key: string
+  verifiers: note.Verifiers
+  oldest: bool
+  client: *sumdb.Client
+}
+
+func sumDBRoot(): (root: string, err: error) {
+  var cacheHome: string
+  cacheHome, err = os.UserCacheDir()
+  if (err != null) {
+    return "", error(`locate user cache directory for checksum database`, err)
+  }
+  return filepath.Join(cacheHome, "gecko", "sumdb"), null
+}
+
+/**
+ * lookupVerifiedSums returns the go.sum lines for module@version only
+ * after both keys verify the signed record, its Merkle inclusion and
+ * tree consistency. Any failure is an error: sums are never taken
+ * from an unverified answer.
+ */
+func lookupVerifiedSums(module: string, version: string): (lines: []string, err: error) {
+  var root: string
+  root, err = sumDBRoot()
+  if (err != null) {
+    return null, err
+  }
+  var shared: *SumDBShared = &SumDBShared{root: root}
+  var keys: []string = sumDBKeys()
+  var i: int
+  var key: string
+  for (i, key of keys) {
+    var verifier: note.Verifier
+    verifier, err = note.NewVerifier(key)
+    if (err != null) {
+      return null, error(`invalid pinned checksum database key`, err)
+    }
+    var ops: *SumDBOps = &SumDBOps{
+      shared: shared,
+      key: key,
+      verifiers: note.VerifierList(verifier),
+      oldest: i == len(keys) - 1,
+    }
+    ops.client = sumdb.NewClient(ops)
+    // Lookup returns only the lines for the exact version asked, so
+    // the module sum and the go.mod sum are two lookups sharing one
+    // verified record, as in cmd/go.
+    var got: []string
+    got, err = ops.client.Lookup(module, version)
+    if (err == null) {
+      var modLines: []string
+      modLines, err = ops.client.Lookup(module, version + "/go.mod")
+      got = append(got, modLines...)
+    }
+    if (err != null) {
+      if (shared.security != "") {
+        return null, error(`checksum database verification failed for ${module}@${version}: ${shared.security}`)
+      }
+      var urlErr: *url.Error
+      var isURL: bool
+      urlErr, isURL = err.(*url.Error)
+      if (isURL) {
+        return null, domain.UnavailableError(`checksum database for ${module}@${version}`, urlErr)
+      }
+      // A reachable database whose answer does not verify is not
+      // "unavailable": name the verification failure and its cause.
+      return null, error(`checksum database verification failed for ${module}@${version}`, err)
+    }
+    if (i == 0) {
+      lines = got
+    } else if (strings.Join(lines, "\n") != strings.Join(got, "\n")) {
+      return null, error(`inconsistent checksum database responses for ${module}@${version}`)
+    }
+  }
+  return lines, null
+}
+
+export ReadRemote
+
+func (o: *SumDBOps) ReadRemote(path: string): (data: []byte, err: error) {
+  var cached: any
+  var ok: bool
+  cached, ok = o.shared.remote.Load(path)
+  if (ok) {
+    return cached.([]byte), null
+  }
+  if (!strings.HasPrefix(path, "/lookup/") && !strings.HasPrefix(path, "/tile/")) {
+    return null, error(`refusing checksum database path ${quote(path)}`)
+  }
+  if (strings.Contains(path, "..") || strings.Contains(path, "\\")) {
+    return null, error(`refusing checksum database path ${quote(path)}`)
+  }
+  var response: *http.Response
+  response, err = registryClient().Get(sumDB + path)
+  if (err != null) {
+    return null, err
+  }
+  defer response.Body.Close()
+  if (response.StatusCode != http.StatusOK) {
+    return null, error(`checksum database returned ${response.Status} for ${path}`)
+  }
+  data, err = io.ReadAll(io.LimitReader(response.Body, 1<<20))
+  if (err != null) {
+    return null, err
+  }
+  if (!o.oldest) {
+    o.shared.remote.Store(path, data)
+  }
+  return data, null
+}
+
+/**
+ * cachePath confines a client-supplied cache/config name under the
+ * sumdb root: no absolute path, no traversal, no symlink component
+ * is followed for writing.
+ */
+func (o: *SumDBOps) cachePath(file: string): (path: string, err: error) {
+  if (file == "" || filepath.IsAbs(file)) {
+    return "", error(`refusing checksum database cache path ${quote(file)}`)
+  }
+  var clean: string = filepath.Clean(file)
+  if (clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator))) {
+    return "", error(`refusing checksum database cache path ${quote(file)}`)
+  }
+  return filepath.Join(o.shared.root, clean), null
+}
+
+export ReadConfig
+
+func (o: *SumDBOps) ReadConfig(file: string): (data: []byte, err: error) {
+  if (file == "key") {
+    return []byte(o.key), null
+  }
+  var path: string
+  path, err = o.cachePath(file)
+  if (err != null) {
+    return null, err
+  }
+  data, err = os.ReadFile(path)
+  if (errors.Is(err, fs.ErrNotExist)) {
+    // No accepted head yet: start from the empty tree, as cmd/go.
+    return []byte{}, null
+  }
+  if (err == null && !o.oldest && o.missingSig(data)) {
+    /**
+     * A latest head cached before the ML-DSA key existed carries no
+     * signature for it; treat it as empty for the newer key and let
+     * the oldest key check consistency against the stored head.
+     */
+    return []byte{}, null
+  }
+  return data, err
+}
+
+export WriteConfig
+
+func (o: *SumDBOps) WriteConfig(file: string, old: []byte, newData: []byte): error {
+  if (!o.oldest) {
+    return null
+  }
+  var path: string
+  var err: error
+  path, err = o.cachePath(file)
+  if (err != null) {
+    return err
+  }
+  o.shared.mu.Lock()
+  defer o.shared.mu.Unlock()
+  var current: []byte
+  current, err = os.ReadFile(path)
+  if (errors.Is(err, fs.ErrNotExist)) {
+    current = []byte{}
+    err = null
+  }
+  if (err != null) {
+    return err
+  }
+  if (!bytes.Equal(current, old)) {
+    return sumdb.ErrWriteConflict
+  }
+  return writeSumDBFile(path, newData)
+}
+
+export ReadCache
+
+func (o: *SumDBOps) ReadCache(file: string): (data: []byte, err: error) {
+  var path: string
+  path, err = o.cachePath(file)
+  if (err != null) {
+    return null, err
+  }
+  if (!o.oldest) {
+    // A fresh answer verified by this key waits in memory; the
+    // on-disk copy may predate its signature, so it is a miss here.
+    var remotePath: string = "/" + strings.TrimPrefix(file, "sum.golang.org/")
+    var _, remoteOk = o.shared.remote.Load(remotePath)
+    if (remoteOk) {
+      return null, &fs.PathError{Op: "read", Path: path, Err: fs.ErrNotExist}
+    }
+  }
+  data, err = os.ReadFile(path)
+  if (err == null && len(data) == 0) {
+    err = &fs.PathError{Op: "read", Path: path, Err: fs.ErrNotExist}
+  }
+  if (err == null && !o.oldest && strings.Contains(file, "/lookup/")) {
+    var treeMsg: []byte
+    _, _, treeMsg, err = tlog.ParseRecord(data)
+    if (err == null && o.missingSig(treeMsg)) {
+      return null, &fs.PathError{Op: "read", Path: path, Err: fs.ErrNotExist}
+    }
+    err = null
+  }
+  return data, err
+}
+
+export WriteCache
+
+func (o: *SumDBOps) WriteCache(file: string, data: []byte) {
+  if (!o.oldest) {
+    return
+  }
+  var path: string
+  var err: error
+  path, err = o.cachePath(file)
+  if (err != null) {
+    return
+  }
+  o.shared.mu.Lock()
+  defer o.shared.mu.Unlock()
+  // Best effort, as in cmd/go: a cache write failure only costs a
+  // refetch next time, never an unverified acceptance.
+  writeSumDBFile(path, data)
+}
+
+export Log
+
+func (o: *SumDBOps) Log(msg: string) {
+}
+
+export SecurityError
+
+func (o: *SumDBOps) SecurityError(msg: string) {
+  o.shared.mu.Lock()
+  defer o.shared.mu.Unlock()
+  if (o.shared.security == "") {
+    o.shared.security = msg
+  }
+}
+
+/**
+ * missingSig reports whether msg is a signed note with no signature
+ * this key accepts.
+ */
+func (o: *SumDBOps) missingSig(msg: []byte): bool {
+  var _, err = note.Open(msg, o.verifiers)
+  var _, ok = errors.AsType[*note.UnverifiedNoteError](err)
+  return ok
+}
+
+/**
+ * writeSumDBFile replaces path atomically with private permissions,
+ * refusing a symlinked final component.
+ */
+func writeSumDBFile(path: string, data: []byte): error {
+  var dir: string = filepath.Dir(path)
+  var err: error = os.MkdirAll(dir, 0o700)
+  if (err != null) {
+    return err
+  }
+  var info: os.FileInfo
+  var statErr: error
+  info, statErr = os.Lstat(path)
+  if (statErr == null && info.Mode()&fs.ModeSymlink != 0) {
+    return error(`refusing to write checksum database cache through symlink ${quote(path)}`)
+  }
+  var tmp: *os.File
+  tmp, err = os.CreateTemp(dir, ".sumdb-*")
+  if (err != null) {
+    return err
+  }
+  var tmpName: string = tmp.Name()
+  defer os.Remove(tmpName)
+  if (err = tmp.Chmod(0o600); err != null) {
+    tmp.Close()
+    return err
+  }
+  if (_, err = tmp.Write(data); err != null) {
+    tmp.Close()
+    return err
+  }
+  if (err = tmp.Close(); err != null) {
+    return err
+  }
+  return os.Rename(tmpName, path)
+}

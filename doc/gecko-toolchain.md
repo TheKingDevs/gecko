@@ -66,6 +66,16 @@ native executable
   installs the whole distribution under `$PREFIX` (Termux) or `~/.local`.
   Variables that would silently
   disable module checksum verification are intentionally not mapped.
+  Registry sums are accepted only after transparency-log
+  verification in `gpm`: every checksum-database lookup must verify
+  under both pinned keys (ML-DSA-44 and Ed25519, the same keys the
+  driver carries), with Merkle inclusion of the record and
+  consistency against the latest tree head accepted on this machine
+  (cached under the user cache directory, `gecko/sumdb`). A tampered,
+  inconsistent or unverifiable answer fails the install closed and
+  is never cached; `GKSUMDB=off` remains the explicit operator
+  opt-out, recording sums from the download itself, and local, git
+  and tarball sources never consult the checksum database.
   `gecko env` prints the GK* variables in effect; `make env-check` exercises all of them
   against the distribution.
 - Builds are reproducible and cache-friendly by default. Sources are
