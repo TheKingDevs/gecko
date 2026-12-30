@@ -141,12 +141,8 @@ func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo,
  * ignored while sums are quietly taken from the default instead. The
  * historical explicit name of the default database stays accepted.
  *
- * Known limit: the lookup response carries the record lines plus a signed
- * tree head, but no Merkle inclusion proof for the record, so gpm cannot
- * verify the signature binds these lines without a full transparency-log
- * tile client. Until that exists, sums are authenticated by TLS to
- * sum.golang.org and then pinned in the lockfile and go.sum, where the
- * driver re-verifies downloads against them.
+ * Sums are accepted only after transparency-log verification
+ * under both pinned keys (ML-DSA-44 and Ed25519); see sumdb.gk.
  */
 /**
  * ProxyMode fails closed on a GKPROXY gpm cannot honor. The registry
@@ -171,7 +167,7 @@ func ProxyMode(): error {
 func SumDBMode(): (mode: string, err: error) {
   var value: string = strings.TrimSpace(os.Getenv("GKSUMDB"))
   switch (value) {
-    case "", "default", "sum.golang.org", "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8": {
+    case "", "default", "sum.golang.org", sumDBEd25519Key, sumDBMLDSAKey: {
       return "sum.golang.org", null
     }
     case "off": {
@@ -184,10 +180,12 @@ func SumDBMode(): (mode: string, err: error) {
 }
 
 /**
- * FetchModuleSums reads the checksums for a module version from the public
- * checksum database, honoring GKSUMDB (see SumDBMode). The registry
- * metadata does not include checksums, but the compiler needs them to
- * produce reproducible sums.
+ * FetchModuleSums reads the checksums for a module version from the
+ * public checksum database, honoring GKSUMDB (see SumDBMode), and
+ * returns them only after transparency-log verification under both
+ * pinned keys (see sumdb.gk). The registry metadata does not include
+ * checksums, but the compiler needs them to produce reproducible
+ * sums. A verification failure is an error, never an unverified sum.
  */
 func FetchModuleSums(module: string, version: string): (sum: string, modSum: string, err: error) {
   if (version == "" || version == "latest" || version == "v0.0.0") {
@@ -201,23 +199,13 @@ func FetchModuleSums(module: string, version: string): (sum: string, modSum: str
   if (mode == "off") {
     return "", "", null
   }
-  var endpoint: string = sumDB + "/lookup/" + EscapeModule(module) + "@" + url.PathEscape(version)
-  var response: *http.Response
-  response, err = registryClient().Get(endpoint)
-  if (err != null) {
-    return "", "", domain.UnavailableError(`checksum database for ${module}@${version}`, err)
-  }
-  defer response.Body.Close()
-  if (response.StatusCode != http.StatusOK) {
-    return "", "", error(`checksum database returned ${response.Status} for ${module}@${version}`)
-  }
-  var body: []byte
-  body, err = io.ReadAll(io.LimitReader(response.Body, 1<<20))
+  var lines: []string
+  lines, err = lookupVerifiedSums(module, version)
   if (err != null) {
     return "", "", err
   }
   var line: string
-  for (line of strings.Split(string(body), "\n")) {
+  for (line of lines) {
     var fields: []string = strings.Fields(line)
     if (len(fields) != 3 || fields[0] != module || !strings.HasPrefix(fields[2], "h1:")) {
       continue
@@ -230,6 +218,9 @@ func FetchModuleSums(module: string, version: string): (sum: string, modSum: str
         modSum = fields[2]
       }
     }
+  }
+  if (sum == "" || modSum == "") {
+    return "", "", error(`checksum database record for ${module}@${version} is missing module or go.mod sums`)
   }
   return sum, modSum, null
 }

@@ -112,6 +112,21 @@ for pkg in gkcli gkfrontend gktoolchain sourcefs; do
 	cp -R "$project_root/src/cmd/gecko/internal/$pkg" "$work_dir/cmd/gecko/internal/$pkg"
 done
 cp -R "$project_root/src/cmd/gpm" "$work_dir/cmd/gpm"
+# Stage the vendored x/mod transparency-log client gpm verifies
+# checksum-database answers with (both pinned signatures, Merkle
+# inclusion and tree consistency, as cmd/go does). The single source
+# stays src/cmd/vendor; only the import prefix is rewritten to the
+# bootstrap module. Server/test files are not staged.
+xmod_src="$project_root/src/cmd/vendor/golang.org/x/mod"
+xmod_dst="$work_dir/cmd/gpm/internal/xmod"
+mkdir -p "$xmod_dst/module" "$xmod_dst/semver" "$xmod_dst/internal/lazyregexp" "$xmod_dst/sumdb/note" "$xmod_dst/sumdb/tlog"
+cp "$xmod_src"/module/*.gk "$xmod_dst/module/"
+cp "$xmod_src"/semver/*.gk "$xmod_dst/semver/"
+cp "$xmod_src"/internal/lazyregexp/*.gk "$xmod_dst/internal/lazyregexp/"
+cp "$xmod_src/sumdb/client.gk" "$xmod_src/sumdb/cache.gk" "$xmod_dst/sumdb/"
+cp "$xmod_src"/sumdb/note/*.gk "$xmod_dst/sumdb/note/"
+cp "$xmod_src"/sumdb/tlog/*.gk "$xmod_dst/sumdb/tlog/"
+find "$xmod_dst" -name '*.gk' -exec sed -i 's#golang.org/x/mod#gecko/cmd/gpm/internal/xmod#g' {} +
 mkdir -p "$work_dir/cmd/gecko-lsp"
 cp "$project_root/tools/gecko-lsp/main.gk" "$work_dir/cmd/gecko-lsp/main.gk"
 

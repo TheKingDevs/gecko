@@ -835,6 +835,39 @@ else
 	echo "ok: typed git source keeps operator configuration"
 fi
 
+# 34. Checksum-database verification: the pinned keys in gpm and in
+# the driver are identical and hash-valid (a corrupted ML-DSA key
+# once shipped unnoticed because the driver runs with the database
+# off), and a tampered cached record is never accepted offline.
+python3 - "$root" <<'PYEOF'
+import base64, hashlib, re, sys
+root = sys.argv[1]
+def keys(path):
+    return re.findall(r'"(sum\.golang\.org\+[^"]+)"', open(path).read())
+gpm = keys(root + "/src/cmd/gpm/internal/registry/sumdb.gk")
+driver = keys(root + "/src/cmd/gecko/internal/modfetch/key.gk")
+assert gpm == driver and len(gpm) == 2, "pinned sumdb keys diverge between gpm and driver"
+for k in gpm:
+    name, rest = k.split("+", 1)
+    h, key64 = rest.split("+", 1)
+    digest = hashlib.sha256(name.encode() + b"\n" + base64.b64decode(key64)).hexdigest()[:8]
+    assert digest == h, f"pinned sumdb key hash invalid: {h} != {digest}"
+print("ok: pinned sumdb keys identical and hash-valid")
+PYEOF
+[[ $? == 0 ]] || fail=1
+new_project "$tmp/sumdb"
+(cd "$tmp/sumdb" && "$gpm" init -y >/dev/null)
+mkdir -p "$tmp/sumdb-cache/gecko/sumdb/sum.golang.org/lookup/github.com/spf13"
+printf '1\ngithub.com/spf13/cobra v1.8.1 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\ngithub.com/spf13/cobra v1.8.1/go.mod h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\ngo.sum database tree\n1\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\n— sum.golang.org AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\n' \
+  > "$tmp/sumdb-cache/gecko/sumdb/sum.golang.org/lookup/github.com/spf13/cobra@v1.8.1"
+out="$(cd "$tmp/sumdb" && HOME="$tmp/sumdb-home" XDG_CACHE_HOME="$tmp/sumdb-cache" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 "$gpm" add github.com/spf13/cobra@v1.8.1 2>&1 || true)"
+if [[ -e "$tmp/sumdb/gecko-lock.json" ]]; then
+  echo "FAIL: tampered sumdb cache produced a lockfile" >&2; fail=1
+else
+  echo "ok: tampered sumdb cache accepted nothing"
+fi
+
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1
