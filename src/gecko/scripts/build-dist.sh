@@ -113,6 +113,13 @@ rm -rf "$toolchain/.git" "$toolchain/.github" "$toolchain/doc" "$toolchain/misc"
 	"$toolchain/README.md" "$toolchain/SECURITY.md" "$toolchain/codereview.cfg" \
 	"$toolchain/VERSION.cache"
 bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$toolchain" >/dev/null
+# The repository lib/ is the shipped lib/: the time zone archive the
+# time package falls back to under GKROOT and the wasm host scripts
+# (Gecko class and GK* variables, not the bootstrap tree's Go names).
+# Replace the copied bootstrap copies so the two cannot drift apart;
+# lib/fips140 has no repository counterpart and stays as copied.
+rm -rf "$toolchain/lib/time" "$toolchain/lib/wasm"
+cp -a --no-preserve=ownership "$root/lib/time" "$root/lib/wasm" "$toolchain/lib/"
 # Devel reference trees have no VERSION file; stamp the pinned version so
 # `gecko env` reports the real toolchain version.
 if [[ ! -f "$toolchain/VERSION" ]]; then
