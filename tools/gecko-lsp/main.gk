@@ -106,11 +106,14 @@ var builtinTypes: map[string]bool = map[string]bool{
 	"uintptr": true,
 }
 
+// The canonical native builtin set, matching the frontend's
+// diagnostic coloring list; lsp-check fails if the two drift.
 var builtinFuncs: map[string]bool = map[string]bool{
-	"append": true, "cap": true, "close": true, "copy": true,
-	"delete": true, "input": true, "len": true, "make": true,
-	"panic": true, "print": true, "println": true, "quote": true,
-	"recover": true,
+	"append": true, "cap": true, "clear": true, "close": true,
+	"copy": true, "delete": true, "input": true, "inputInt": true,
+	"len": true, "make": true, "max": true, "min": true,
+	"panic": true, "parseInt": true, "print": true, "println": true,
+	"quote": true, "readLine": true, "recover": true,
 }
 // How long typing must pause before a diagnostic build starts. A build
 // takes about a second with a warm cache, so checks also run in the
@@ -128,24 +131,39 @@ const maxCopyBytes: int64 = 256 * 1024 * 1024
  * declaration or to nothing.
  */
 var builtinDocs: map[string]string = map[string]string{
-	"any":     "`any` — Gecko type accepting a value of any type",
-	"bool":    "`bool` — the Gecko truth type (the only spelling; `boolean` is an error)",
-	"boolean": "`boolean` is not a Gecko type: use `bool`",
-	"byte":    "`byte` — Gecko byte type",
-	"error":   "`error` — Gecko error type; `error(message, causes...)` builds an error value",
-	"input":   "`input(prompt?)` — native builtin reading one line from stdin as a string",
-	"int":     "`int` — Gecko integer type",
-	"nil":     "`nil` is not Gecko syntax: use `null`",
-	"null":    "`null` — the Gecko null literal",
-	"number":  "`number` — Gecko 64-bit floating-point type",
-	"print":   "`print(...)` — native builtin formatting text (no import needed)",
-	"println": "`println(...)` — native builtin formatting text with a newline (no import needed)",
-	"quote":   "`quote(x)` — native builtin rendering Go-style quoted text",
-	"range":   "`range(n)` — native builtin building the `[]int` it returns",
-	"rune":    "`rune` — Gecko rune type",
-	"string":  "`string` — Gecko string type",
-	"struct":  "`struct` is not Gecko syntax: use `interface Name { Field: Type }`",
-	"void":    "`void` — result type of a function that returns no value",
+	"any":      "`any` — Gecko type accepting a value of any type",
+	"append":   "`append(slice, elems...)` — native builtin appending to a slice",
+	"bool":     "`bool` — the Gecko truth type (the only spelling; `boolean` is an error)",
+	"boolean":  "`boolean` is not a Gecko type: use `bool`",
+	"byte":     "`byte` — Gecko byte type",
+	"cap":      "`cap(x)` — native builtin reporting the capacity of a slice, array or channel",
+	"clear":    "`clear(x)` — native builtin zeroing a map or slice in place",
+	"close":    "`close(ch)` — native builtin closing a channel",
+	"copy":     "`copy(dst, src)` — native builtin copying slice or string elements",
+	"delete":   "`delete(m, key)` — native builtin removing a map entry",
+	"error":    "`error` — Gecko error type; `error(message, causes...)` builds an error value",
+	"input":    "`input(prompt?)` — native builtin reading one line from stdin as a string",
+	"inputInt": "`inputInt()` — native builtin reading a line and parsing a whole decimal integer, throwing on EOF or invalid text",
+	"int":      "`int` — Gecko integer type",
+	"len":      "`len(x)` — native builtin reporting the length of a string, slice, map or channel",
+	"make":     "`make(T, ...)` — native builtin allocating a slice, map or channel",
+	"max":      "`max(a, b, ...)` — native builtin returning the largest argument",
+	"min":      "`min(a, b, ...)` — native builtin returning the smallest argument",
+	"nil":      "`nil` is not Gecko syntax: use `null`",
+	"null":     "`null` — the Gecko null literal",
+	"number":   "`number` — Gecko 64-bit floating-point type",
+	"panic":    "`panic(v)` — native builtin unwinding with a value",
+	"parseInt": "`parseInt(text)` — native builtin converting text to an integer, returning `(int, error)`",
+	"print":    "`print(...)` — native builtin formatting text (no import needed)",
+	"println":  "`println(...)` — native builtin formatting text with a newline (no import needed)",
+	"quote":    "`quote(x)` — native builtin rendering Go-style quoted text",
+	"range":    "`range(n)` — native builtin building the `[]int` it returns",
+	"readLine": "`readLine()` — native builtin reading one line from stdin, returning `(string, error)` instead of throwing",
+	"recover":  "`recover()` — native builtin stopping a panic in a deferred call",
+	"rune":     "`rune` — Gecko rune type",
+	"string":   "`string` — Gecko string type",
+	"struct":   "`struct` is not Gecko syntax: use `interface Name { Field: Type }`",
+	"void":     "`void` — result type of a function that returns no value",
 }
 interface Token {
 	line: uint32
@@ -1640,14 +1658,6 @@ func packageName(text: string): string {
 	return ""
 }
 /**
- * tokenize scans source into identifiers, numbers, strings and
- * single-character punctuation with UTF-16 columns, skipping
- * comments and whitespace. Strings (including templates) are one
- * token, so braces inside them never disturb declaration depth;
- * hover inside a template interpolation still resolves by name,
- * only declarations cannot hide inside a string.
- */
-/**
  * scanTemplate returns the offset just past the template starting
  * at the backtick at start, following ${...} interpolations and
  * templates nested inside them so their braces and backticks do
@@ -1693,7 +1703,16 @@ func scanTemplate(src: string, start: int): int {
 	return i
 }
 
-func tokenize(src: string): []Word {
+/**
+ * scanWords is the server's single scanner: identifiers, numbers,
+ * strings (templates included, as one word so braces inside them
+ * never disturb declaration depth), comments and single-rune
+ * punctuation, with UTF-16 columns. Symbol extraction consumes it
+ * through tokenize (comments dropped); semantic highlighting
+ * consumes it through lex. One scanner, so the two surfaces can
+ * never disagree about where a token starts or ends.
+ */
+func scanWords(src: string): []Word {
 	var words: []Word
 	var i: int = 0
 	var line: int = 0
@@ -1713,6 +1732,9 @@ func tokenize(src: string): []Word {
 			col++
 			continue
 		}
+		var startLine: int = line
+		var startCol: int = col
+		var startOffset: int = i
 		if (r == '/' && i+1 < len(src) && src[i+1] == '/') {
 			for (i < len(src) && src[i] != '\n') {
 				var commentRune: rune
@@ -1721,6 +1743,7 @@ func tokenize(src: string): []Word {
 				i += commentSize
 				col += utf16Units(commentRune)
 			}
+			words = append(words, Word{text: src[startOffset:i], kind: "comment", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
 			continue
 		}
 		if (r == '/' && i+1 < len(src) && src[i+1] == '*') {
@@ -1743,11 +1766,9 @@ func tokenize(src: string): []Word {
 					col += utf16Units(commentRune)
 				}
 			}
+			words = append(words, Word{text: src[startOffset:i], kind: "comment", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
 			continue
 		}
-		var startLine: int = line
-		var startCol: int = col
-		var startOffset: int = i
 		if (r == '`') {
 			var end: int = scanTemplate(src, i)
 			for (i < end) {
@@ -1793,16 +1814,11 @@ func tokenize(src: string): []Word {
 					col++
 					break
 				}
-				if (stringRune == '\n' && quoteRune != '`') {
+				if (stringRune == '\n') {
 					break
 				}
 				i += stringSize
-				if (stringRune == '\n') {
-					line++
-					col = 0
-				} else {
-					col += utf16Units(stringRune)
-				}
+				col += utf16Units(stringRune)
 			}
 			words = append(words, Word{text: src[startOffset:i], kind: "string", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
 			continue
@@ -1839,6 +1855,19 @@ func tokenize(src: string): []Word {
 		i += size
 		col += utf16Units(r)
 		words = append(words, Word{text: src[startOffset:i], kind: "punct", line: startLine, col: startCol, endCol: col, offset: startOffset, endOffset: i})
+	}
+	return words
+}
+
+// tokenize is scanWords without comments, for symbol extraction:
+// declarations cannot hide inside a comment or a string.
+func tokenize(src: string): []Word {
+	var words: []Word
+	var word: Word
+	for (word of scanWords(src)) {
+		if (word.kind != "comment") {
+			words = append(words, word)
+		}
 	}
 	return words
 }
@@ -2461,219 +2490,87 @@ func memberDeclaration(uri: string, path: string, src: string, words: []Word, na
 	return []Symbol{}
 }
 /**
- * lex scans Gecko source and returns semantic tokens in source order.
+ * lex turns the shared scan into semantic tokens in source order.
  * Columns and lengths are UTF-16 code units, as LSP requires, so an
  * emoji in a string or comment shifts what follows by two units.
+ * A word spanning lines (block comment, template, string with an
+ * escaped newline) emits one token per non-empty line segment.
  */
 func lex(src: string): []Token {
 	var tokens: []Token
-	var i: int = 0
-	var line: uint32 = 0
-	var col: uint32 = 0
 	var prevKeyword: string = ""
 	var prevText: string = ""
-	var add: func(tokenLine uint32, tokenCol uint32, length int, typ uint32) = func(tokenLine: uint32, tokenCol: uint32, length: int, typ: uint32) {
-		tokens = append(tokens, Token{line: tokenLine, col: tokenCol, length: uint32(length), typ: typ})
-	}
-	for (i < len(src)) {
-		var r: rune
-		var size: int
-		r, size = utf8.DecodeRuneInString(src[i:])
-		if (r == '\n') {
-			i += size
-			line++
-			col = 0
-			continue
-		}
-		if (r == '\r' || r == ' ' || r == '\t') {
-			i += size
-			col++
-			continue
-		}
-		var startLine: uint32 = line
-		var startCol: uint32 = col
-		if (r == '/' && i+1 < len(src) && src[i+1] == '/') {
-			for (i < len(src) && src[i] != '\n') {
-				var commentRune: rune
-				var commentSize: int
-				commentRune, commentSize = utf8.DecodeRuneInString(src[i:])
-				i += commentSize
-				col += uint32(utf16Units(commentRune))
-			}
-			add(startLine, startCol, int(col-startCol), tokTypeComment)
+	var word: Word
+	for (word of scanWords(src)) {
+		switch (word.kind) {
+		case "comment": {
+			tokens = appendWordSegments(tokens, word, tokTypeComment)
 			prevKeyword = ""
 			prevText = ""
-			continue
 		}
-		if (r == '/' && i+1 < len(src) && src[i+1] == '*') {
-			i += 2
-			col += 2
-			var segLine: uint32 = line
-			var segCol: uint32 = col - 2
-			for (i < len(src)) {
-				if (i+1 < len(src) && src[i] == '*' && src[i+1] == '/') {
-					i += 2
-					col += 2
-					break
-				}
-				var commentRune: rune
-				var commentSize: int
-				commentRune, commentSize = utf8.DecodeRuneInString(src[i:])
-				i += commentSize
-				if (commentRune == '\n') {
-					if (col > segCol) {
-						add(segLine, segCol, int(col-segCol), tokTypeComment)
-					}
-					line++
-					col = 0
-					segLine = line
-					segCol = col
-					continue
-				}
-				col += uint32(utf16Units(commentRune))
-			}
-			if (col > segCol) {
-				add(segLine, segCol, int(col-segCol), tokTypeComment)
-			}
-			prevKeyword = ""
-			prevText = ""
-			continue
-		}
-		if (r == '`') {
-			var end: int = scanTemplate(src, i)
-			var segLine: uint32 = line
-			var segCol: uint32 = col
-			for (i < end) {
-				var templateRune: rune
-				var templateSize: int
-				templateRune, templateSize = utf8.DecodeRuneInString(src[i:])
-				i += templateSize
-				if (templateRune == '\n') {
-					if (col > segCol) {
-						add(segLine, segCol, int(col-segCol), tokTypeString)
-					}
-					line++
-					col = 0
-					segLine = line
-					segCol = col
-				} else {
-					col += uint32(utf16Units(templateRune))
-				}
-			}
-			if (col > segCol) {
-				add(segLine, segCol, int(col-segCol), tokTypeString)
-			}
+		case "string": {
+			tokens = appendWordSegments(tokens, word, tokTypeString)
 			prevKeyword = ""
 			prevText = "string"
-			continue
 		}
-		if (r == '"' || r == '\'') {
-			var quoteRune: rune = r
-			i += size
-			col++
-			var segLine: uint32 = line
-			var segCol: uint32 = startCol
-			for (i < len(src)) {
-				var stringRune: rune
-				var stringSize: int
-				stringRune, stringSize = utf8.DecodeRuneInString(src[i:])
-				if (stringRune == '\\' && i+stringSize < len(src)) {
-					i += stringSize
-					col++
-					var escaped: rune
-					var escapedSize: int
-					escaped, escapedSize = utf8.DecodeRuneInString(src[i:])
-					i += escapedSize
-					if (escaped == '\n') {
-						line++
-						col = 0
-						segLine = line
-						segCol = col
-					} else {
-						col += uint32(utf16Units(escaped))
-					}
-					continue
-				}
-				if (stringRune == quoteRune) {
-					i += stringSize
-					col++
-					break
-				}
-				if (stringRune == '\n' && quoteRune != '`') {
-					break
-				}
-				i += stringSize
-				if (stringRune == '\n') {
-					if (col > segCol) {
-						add(segLine, segCol, int(col-segCol), tokTypeString)
-					}
-					line++
-					col = 0
-					segLine = line
-					segCol = col
-					continue
-				}
-				col += uint32(utf16Units(stringRune))
-			}
-			if (col > segCol) {
-				add(segLine, segCol, int(col-segCol), tokTypeString)
-			}
-			prevKeyword = ""
-			prevText = "string"
-			continue
-		}
-		if (r >= '0' && r <= '9') {
-			for (i < len(src)) {
-				var numberRune: rune
-				var numberSize: int
-				numberRune, numberSize = utf8.DecodeRuneInString(src[i:])
-				if (isIdentRune(numberRune) || numberRune == '.' && i+numberSize < len(src) && src[i+numberSize] >= '0' && src[i+numberSize] <= '9') {
-					i += numberSize
-					col++
-				} else {
-					break
-				}
-			}
-			add(startLine, startCol, int(col-startCol), tokTypeNumber)
+		case "number": {
+			tokens = append(tokens, Token{line: uint32(word.line), col: uint32(word.col), length: uint32(word.endCol - word.col), typ: tokTypeNumber})
 			prevKeyword = ""
 			prevText = "number"
-			continue
 		}
-		if (isIdentStartRune(r)) {
-			var wordStart: int = i
-			for (i < len(src)) {
-				var identRune: rune
-				var identSize: int
-				identRune, identSize = utf8.DecodeRuneInString(src[i:])
-				if (!isIdentRune(identRune)) {
-					break
-				}
-				i += identSize
-				col += uint32(utf16Units(identRune))
-			}
-			var word: string = src[wordStart:i]
-			var typ: uint32 = classifyWord(src, i, word, prevKeyword, prevText)
-			if (keywords[word] && typ == tokTypeKeyword) {
-				prevKeyword = word
+		case "ident": {
+			var typ: uint32 = classifyWord(src, word.endOffset, word.text, prevKeyword, prevText)
+			if (keywords[word.text] && typ == tokTypeKeyword) {
+				prevKeyword = word.text
 			} else {
 				prevKeyword = ""
 			}
-			prevText = word
-			add(startLine, startCol, int(col-startCol), typ)
-			continue
+			prevText = word.text
+			tokens = append(tokens, Token{line: uint32(word.line), col: uint32(word.col), length: uint32(word.endCol - word.col), typ: typ})
 		}
-		if (strings.ContainsRune("+-*/%=<>!&|^~?:", r)) {
-			i += size
-			col++
-			add(startLine, startCol, 1, tokTypeOperator)
+		default {
+			// Punctuation: operators highlight, the rest only
+			// steers classification of the next word.
+			var r: rune
+			r, _ = utf8.DecodeRuneInString(word.text)
+			if (strings.ContainsRune("+-*/%=<>!&|^~?:", r)) {
+				tokens = append(tokens, Token{line: uint32(word.line), col: uint32(word.col), length: 1, typ: tokTypeOperator})
+			}
 			prevKeyword = ""
-			prevText = string(r)
-			continue
+			prevText = word.text
 		}
+		}
+	}
+	return tokens
+}
+
+// appendWordSegments emits one token per non-empty line segment of
+// a possibly multi-line word, in UTF-16 units.
+func appendWordSegments(tokens: []Token, word: Word, typ: uint32): []Token {
+	var line: int = word.line
+	var col: int = word.col
+	var segLine: int = line
+	var segCol: int = col
+	var i: int = 0
+	for (i < len(word.text)) {
+		var r: rune
+		var size: int
+		r, size = utf8.DecodeRuneInString(word.text[i:])
 		i += size
-		col += uint32(utf16Units(r))
-		prevKeyword = ""
-		prevText = string(r)
+		if (r == '\n') {
+			if (col > segCol) {
+				tokens = append(tokens, Token{line: uint32(segLine), col: uint32(segCol), length: uint32(col - segCol), typ: typ})
+			}
+			line++
+			col = 0
+			segLine = line
+			segCol = col
+		} else {
+			col += utf16Units(r)
+		}
+	}
+	if (col > segCol) {
+		tokens = append(tokens, Token{line: uint32(segLine), col: uint32(segCol), length: uint32(col - segCol), typ: typ})
 	}
 	return tokens
 }

@@ -13,8 +13,12 @@
 # an emoji and an accent, unsaved text checked without touching the
 # file on disk, diagnostics clearing on fix and on close), hover,
 # go-to-definition in the same file and a sibling file, semantic
-# tokens (including `boolean` not highlighting as a type), and a
-# clean shutdown/exit. Run via `make lsp-check` after `make build`.
+# tokens (including `boolean` not highlighting as a type, and every
+# native builtin highlighting and hovering), and a clean
+# shutdown/exit. It also fails when the server's keyword, type or
+# builtin lists drift from the frontend's canonical lists, or when
+# a builtin loses its hover text. Run via `make lsp-check` after
+# `make build`; CI runs it too.
 
 set -uo pipefail
 
@@ -23,6 +27,46 @@ lsp="$root/bin/gecko-lsp"
 gecko="$root/bin/gecko"
 [[ -x "$lsp" && -x "$gecko" ]] || { echo "lsp-check: run 'make build' first" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "lsp-check: python3 is required" >&2; exit 1; }
+
+# Drift gate: the LSP is a standalone single-file program, so its
+# keyword/type/builtin lists cannot import the frontend's; instead
+# this compares the two copies and fails naming the difference.
+# Every builtin must also carry hover text.
+python3 - "$root" <<'PYEOF'
+import re
+import sys
+
+root = sys.argv[1]
+frontend = open(root + "/src/cmd/gecko/internal/gkfrontend/frontend.gk").read()
+fn = frontend[frontend.index("func gkGeckoWordColor"):]
+fn = fn[:fn.index("\n}\n")]
+groups = re.findall(r"case ([^:]+):", fn)
+if len(groups) != 3:
+    print("lsp-check: gkGeckoWordColor no longer has 3 case lists", file=sys.stderr)
+    sys.exit(1)
+canonical = [set(re.findall(r'"([^"]+)"', g)) for g in groups]
+lsp = open(root + "/tools/gecko-lsp/main.gk").read()
+failures = []
+for name, want in zip(["keywords", "builtinTypes", "builtinFuncs"], canonical):
+    match = re.search(r"var %s[^=]*= map\[string\]bool\{(.*?)\n\}" % name, lsp, re.S)
+    have = set(re.findall(r'"([^"]+)":', match.group(1))) if match else set()
+    if have != want:
+        failures.append(
+            "%s drift: missing %s, extra %s"
+            % (name, sorted(want - have), sorted(have - want))
+        )
+docs = re.search(r"var builtinDocs[^=]*= map\[string\]string\{(.*?)\n\}", lsp, re.S)
+documented = set(re.findall(r'"([^"]+)":', docs.group(1))) if docs else set()
+undocumented = sorted(canonical[2] - documented)
+if undocumented:
+    failures.append("builtins without hover text: %s" % undocumented)
+if failures:
+    for failure in failures:
+        print("FAIL: " + failure, file=sys.stderr)
+    sys.exit(1)
+print("ok: keyword/type/builtin lists match the frontend, every builtin hovers")
+PYEOF
+[[ $? -eq 0 ]] || exit 1
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-lsp-check-XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
@@ -390,6 +434,56 @@ try:
     diagnostics_for(extra, lambda ds: ds == [])
     check("closing a document clears its diagnostics", True)
     os.remove(extra)
+
+    # Every native builtin highlights as a function even without a
+    # call after it (so the classification comes from the builtin
+    # list, not the parenthesis) and hovers with its own text. The
+    # drift gate above keeps this list complete against the
+    # frontend; these six are the ones that had diverged.
+    builtins = os.path.join(tmp, "common", "builtins.gk")
+    builtin_names = ["clear", "inputInt", "max", "min", "parseInt", "readLine"]
+    builtins_text = (
+        "package main\n\nvar builtinRefs = []any{"
+        + ", ".join(builtin_names)
+        + "}\n"
+    )
+    with open(builtins, "w") as handle:
+        handle.write(builtins_text)
+    send("textDocument/didOpen", {"textDocument": {"uri": uri(builtins), "languageId": "gecko", "version": 1, "text": builtins_text}})
+    for name in builtin_names:
+        hover = request("textDocument/hover", {
+            "textDocument": {"uri": uri(builtins)},
+            "position": position_of(builtins_text, name),
+        })
+        check(
+            "hover covers builtin " + name,
+            hover and ("`" + name) in hover["contents"]["value"],
+            hover,
+        )
+    tokens = request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri(builtins)}})
+    data = tokens["data"]
+    decoded = []
+    line = col = 0
+    for i in range(0, len(data), 5):
+        delta_line, delta_col, length, typ, _mod = data[i:i + 5]
+        if delta_line:
+            line += delta_line
+            col = delta_col
+        else:
+            col += delta_col
+        decoded.append((line, col, length, legend[typ]))
+    refs_line = builtins_text.split("\n")[2]
+    for name in builtin_names:
+        start = refs_line.index(name)
+        token = [t for t in decoded if t[0] == 2 and t[1] == start and t[2] == len(name)]
+        check(
+            "builtin " + name + " highlights as a function",
+            token and token[0][3] == "function",
+            decoded,
+        )
+    send("textDocument/didClose", {"textDocument": {"uri": uri(builtins)}})
+    diagnostics_for(builtins, lambda ds: ds == [])
+    os.remove(builtins)
 
     typed_main = os.path.join(tmp, "typed", "main.gk")
     with open(typed_main) as handle:
