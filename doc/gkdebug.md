@@ -85,6 +85,16 @@ Reference 1.28 stopped sending the TLS `signature_algorithms_cert` extension, wh
 some middleboxes reject when it lists ML-DSA. The `tlssigalgscert=1` setting
 restores it, without ML-DSA.
 
+Reference 1.28 expanded `htmlmetacontenturlescape` (added in
+[reference 1.27](#reference-127)) to filter all
+`<meta http-equiv="refresh">` content URL forms per the HTML
+declarative refresh specification (including omitted `url=`, dynamic delays,
+and full dynamic content values) and to fail escaping when `http-equiv="refresh"`
+(or a dynamic/split `http-equiv`) follows a dynamic `content` attribute, while
+leaving non-refresh `<meta>` elements unescaped as plain attributes. Setting
+`htmlmetacontenturlescape=0` disables both the refresh URL filtering and the
+reversed-attribute-order error.
+
 ### Reference 1.27
 
 Reference 1.27 removed the `gotypesalias` setting, as noted in the [reference 1.22](#reference-122) section.
