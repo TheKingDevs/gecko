@@ -975,6 +975,30 @@ both modes; methods accept `): void` as well. In `"type": "typed"` projects,
 function parameters and the results of value-returning functions must be
 explicit, while `void` functions may state their lack of a result explicitly.
 
+### When a value becomes `any`
+
+`any` is a real type, not a missing one: a value typed `any` accepts
+anything and gives up compile-time checking on what flows through it.
+It appears in three different situations, and only the first is a
+choice the author wrote down:
+
+| Situation | Example | What to do |
+| --- | --- | --- |
+| Declared | `var v: any`, `func first[T: any](...)`, a stdlib or dependency API that takes `any` (`fmt.Println`, `json.Unmarshal` into `&v`) | Nothing: the boundary is explicit. Narrow with a type assertion or a typed struct where the shape is known. |
+| Inference could not resolve it (common mode) | a parameter no call site or body use pins down, `return` expressions that disagree (`return 1` beside `return "um"`), an unannotated arrow parameter (`(v) => { ... }`), an unannotated constructor or method parameter | Annotate the parameter or result (`v: int`, `): string`). The annotation is also what callers get checked against. |
+| Received from outside the type system | a `catch` variable, a ternary result | Annotate the receiving variable, or convert before use. |
+
+The middle row is the one that hides mistakes: in common mode
+`new Person(42)` and `new Person("Ana")` both compile when the
+constructor parameter is unannotated, because that parameter is `any`
+and so is the field it fills. Nothing warns today when inference
+falls back to `any`; the fallback only becomes visible later, when a
+use fails with an error naming `any` — and that error says to
+annotate the parameter or result the value came from. In `"type":
+"typed"` projects this row does not exist: parameters and
+value-returning results must be annotated, so an unresolved type is a
+compile error at the declaration instead of a silent `any`.
+
 ## Exceptions
 
 `throw` raises a value, `catch` receives it, and `finally` always runs. A

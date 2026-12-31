@@ -428,3 +428,15 @@ A statement that ends with a block no longer needs a semicolon (or a
 newline) before the next statement: `} return x` after a `try`, `if`,
 `while` or `switch` block on the same line is valid Gecko. `gecko fmt`
 still puts the next statement on its own line.
+
+### `any` fallbacks name themselves {#any-fallback}
+
+When a value whose type was never declared or resolved — an
+unannotated parameter inference could not pin down, or `return`
+expressions that disagree in common mode — reaches an operation that
+rejects `any`, the diagnostic now says so and teaches the fix:
+annotate the parameter or result it comes from. The language
+reference gained a "When a value becomes `any`" section separating
+declared `any`, interop `any` and inference fallback, including the
+honest limit that nothing warns at the fallback itself today; typed
+mode keeps rejecting the unresolved declaration outright.
