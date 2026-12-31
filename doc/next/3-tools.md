@@ -12,7 +12,9 @@ files are never written), runs the sibling `gecko build -json` and
 republishes its diagnostics with stable codes and UTF-16 positions, in
 both `"common"` and `"typed"` projects. Hover and definition read the
 declarations in the open document and its same-package siblings and
-show them as written, without inventing inferred types. Unknown
+show them as written, without inventing inferred types. Every native
+builtin (`clear`, `inputInt`, `max`, `min`, `parseInt`, `readLine`
+included) highlights as a function and carries hover text. Unknown
 requests answer with the standard JSON-RPC method-not-found error,
 and the `exit` notification terminates the server.
 
