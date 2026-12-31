@@ -21,3 +21,14 @@ CA could previously keep a session resumable without the new CA's
 constraints being evaluated against the leaf (CVE-2026-78666, fixed
 upstream after the pinned go1.28rc1; the fix is carried here ahead of
 the next pin bump).
+
+`html/template` now filters every `<meta http-equiv="refresh">` content
+URL form per the HTML declarative refresh specification, including
+omitted `url=`, dynamic delays and full dynamic content values, and
+fails closed with `ErrAmbigContext` when `http-equiv="refresh"` follows
+a dynamic `content` attribute; non-refresh `<meta>` elements are
+escaped as plain attributes. `time.ParseDuration` now checks overflow
+before summing components, so two components of 2^63 no longer wrap
+the total to zero and return without an error. Both fixes landed
+upstream after the pinned go1.28rc1 and are carried here ahead of the
+next pin bump.
