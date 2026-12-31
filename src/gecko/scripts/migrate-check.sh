@@ -1998,12 +1998,18 @@ func main() {
 	var _, err3 = parser.ParseFile(token.NewFileSet(), "bad.go", "package {", parser.AllErrors)
 	println(err3 != null, err3.Error())
 	println(parser.PackageClauseOnly, parser.AllErrors)
+	var enumFile, err4 = parser.ParseFile(token.NewFileSet(), "paint.gk", "package paint\n\nexport enum Color {\n Red\n Green\n}\n\nvar Current = Color.Green\n", parser.ParseComments)
+	println(err4 == null, len(enumFile.Decls))
+	var _, err5 = parser.ParseFile(token.NewFileSet(), "paint.gk", "package paint\n\nenum Color { Red, Red }\n", parser.AllErrors)
+	println(err5 != null, err5.Error())
 }
 EOF
 	check_project parser 'true demo 1
 true 7
 true bad.go:1:9: expected '\''IDENT'\'', found '\''{'\'' (and 1 more errors)
-1 32'
+1 32
+true 7
+true paint.gk:3:19: duplicate variant Red in enum Color'
 }
 
 check_constant() {
