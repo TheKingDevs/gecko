@@ -32,3 +32,14 @@ before summing components, so two components of 2^63 no longer wrap
 the total to zero and return without an error. Both fixes landed
 upstream after the pinned go1.28rc1 and are carried here ahead of the
 next pin bump.
+
+The bundled `go/parser` package now understands `enum` declarations in
+Gecko mode, including `export enum`: an enum lowers to a struct type
+with a private variant index, a holder variable with one field per
+variant and the `String`/`MarshalText`/`UnmarshalText` methods, and
+`Color.Red` on an enum declared in the file is rewritten to the holder
+field. Tools built on the parser, such as `go/format` and `go/doc`,
+no longer fail on files that declare an enum. Malformed enums (a
+duplicate or lowercase variant, a variant carrying a value, an empty
+variant list) are parse errors teaching the plain spelling, matching
+the compiler.

@@ -1629,7 +1629,12 @@ The result uses ordinary `go/ast` nodes: ES imports become import specs
 (named imports bind a generated package alias and uses become selector
 expressions), interface shapes and classes become struct types (a class
 also yields a `New<Name>` constructor and methods with a `this`
-receiver), template strings become string concatenation with `fmt`
+receiver), an enum becomes a struct type with a private variant index,
+a holder variable with one field per variant and the
+`String`/`MarshalText`/`UnmarshalText` methods (a user method with a
+generated name replaces the generated one, and `Color.Red` on an enum
+declared in the file is rewritten to the holder field), template
+strings become string concatenation with `fmt`
 calls, shorthand literals become composite literals, arrow functions
 become function literals, `throw` becomes `panic`, and `export`
 declarations are consumed without a node. Names keep their source

@@ -85,6 +85,8 @@ interface Parser {
 	gecko: bool
 	namedImports: map[string]string // named import -> generated package alias
 	classes: map[string]bool
+	enums: map[string]*GeckoEnumInfo // enums declared in this file
+	geckoExports: map[string]bool // names named by export declarations
 	pendingDecls: []ast.Decl // extra decls from class/interface lowering
 	expected: ast.Expr // expected type for shorthand literals
 	needFmt: bool // template string used _geckoFmt
@@ -104,6 +106,8 @@ func (p: *Parser) init(file: *token.File, src: []byte, mode: Mode, fset: *token.
 	p.gecko = mode&Gecko != 0 || strings.HasSuffix(file.Name(), ".gk")
 	p.namedImports = make(map[string]string)
 	p.classes = make(map[string]bool)
+	p.enums = make(map[string]*GeckoEnumInfo)
+	p.geckoExports = make(map[string]bool)
 	var eh = func(pos: token.Position, msg: string) { p.errors.Add(pos, msg) }
 	var scanMode = scanner.ScanComments
 	if (p.gecko) {
@@ -3271,6 +3275,9 @@ func (p: *Parser) parseDecl(sync: map[token.Token]bool): ast.Decl {
 		case "class": {
 			return p.geckoClassDecl()
 		}
+		case "enum": {
+			return p.geckoEnumDecl(false)
+		}
 		}
 	}
 	var f: ParseSpecFunction
@@ -3354,6 +3361,9 @@ func (p: *Parser) parseFile(): *ast.File {
 			}
 		}
 	}
+	if (p.gecko && len(p.enums) > 0) {
+		decls = p.geckoFinishEnums(decls)
+	}
 	if (p.gecko && p.needFmt) {
 		decls = p.geckoInjectFmtImport(decls, pos)
 	}
@@ -3424,6 +3434,12 @@ func packIndexExpr(x: ast.Expr, lbrack: token.Pos, exprs: []ast.Expr, rbrack: to
  *     produces a New<Name> constructor and methods with a "this"
  *     receiver; new Name(...) is a call to that constructor and
  *     super(args) assigns the embedded parent field.
+ *   - an enum becomes a struct type with a private variant index,
+ *     a holder variable with one field per variant and the
+ *     String/MarshalText/UnmarshalText methods, matching the
+ *     compiler lowering; Color.Red on an enum declared in the file
+ *     is rewritten to the holder field, and a user method with a
+ *     generated name replaces the generated one.
  *   - export declarations are consumed without producing a node;
  *     names keep their source spelling.
  *   - template strings become string concatenation with
@@ -3702,7 +3718,11 @@ func (p: *Parser) geckoImportDecl(): ast.Decl {
 }
 
 func (p: *Parser) geckoExportDecl(sync: map[token.Token]bool): ast.Decl {
+	// The doc comment belongs to the declaration after export;
+	// consuming the keyword must not drop it.
+	var doc = p.leadComment
 	p.parseIdent() // export
+	p.leadComment = doc
 	switch (p.tok) {
 	case token.FUNC, token.TYPE, token.VAR, token.CONST: {
 		return p.parseDecl(sync)
@@ -3714,7 +3734,11 @@ func (p: *Parser) geckoExportDecl(sync: map[token.Token]bool): ast.Decl {
 		if (p.lit == "class") {
 			return p.parseDecl(sync)
 		}
-		p.parseIdent()
+		if (p.lit == "enum") {
+			return p.geckoEnumDecl(true)
+		}
+		var name = p.parseIdent()
+		p.geckoExports[name.Name] = true
 		if (p.tok == token.PERIOD) {
 			p.next()
 			p.parseIdent()
@@ -3727,7 +3751,8 @@ func (p: *Parser) geckoExportDecl(sync: map[token.Token]bool): ast.Decl {
 				p.next()
 				continue
 			}
-			p.parseIdent()
+			var name = p.parseIdent()
+			p.geckoExports[name.Name] = true
 			if (p.tok == token.PERIOD) {
 				p.next()
 				p.parseIdent()
@@ -4122,6 +4147,385 @@ func (p: *Parser) geckoClassDecl(): ast.Decl {
 	p.pendingDecls = append(p.pendingDecls, ctor)
 	p.pendingDecls = append(p.pendingDecls, methods...)
 	return decl
+}
+
+// ----------------------------------------------------------------------------
+// Enums
+
+interface GeckoEnumInfo {
+	name: string // source spelling: Color
+	variants: []string // variant names in declaration order
+	variantSet: map[string]bool
+	exported: bool // declared with the export prefix
+	holderIdent: *ast.Ident // holder variable name, settled at end of file
+	generated: map[string]*ast.FuncDecl // generated methods by name
+}
+
+func geckoIsPascalCase(name: string): bool {
+	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
+/**
+ * geckoEnumDecl parses one enum declaration and lowers it the way
+ * the compiler does: a struct type with a private variant index, a
+ * holder variable with one field per variant, and the
+ * String/MarshalText/UnmarshalText methods. Names keep their source
+ * spelling, so the type is Color here, not the compiler's private
+ * color. The holder name is settled in geckoFinishEnums, once every
+ * export declaration in the file is known.
+ */
+func (p: *Parser) geckoEnumDecl(exported: bool): ast.Decl {
+	var doc = p.leadComment
+	var pos = p.pos
+	p.parseIdent() // enum
+	if (p.tok != token.IDENT) {
+		p.error(p.pos, "expected enum name: use 'enum Color { Red, Green, Blue }'")
+		p.advance(declStart)
+		return &ast.BadDecl{From: pos, To: p.pos}
+	}
+	var name = p.parseIdent()
+	if (!geckoIsPascalCase(name.Name)) {
+		p.error(name.NamePos, "enum name must be PascalCase: use 'enum Color'")
+	}
+	if (p.tok == token.LBRACK) {
+		p.error(p.pos, "generic enums are not supported: an enum is a closed set of variants, use 'enum "+name.Name+" { ... }'")
+		for (p.tok != token.LBRACE && p.tok != token.SEMICOLON && p.tok != token.EOF) {
+			p.next()
+		}
+	}
+	var info = &GeckoEnumInfo{
+		name:       name.Name,
+		variantSet: make(map[string]bool),
+		exported:   exported,
+		generated:  make(map[string]*ast.FuncDecl),
+	}
+	if (p.enums[name.Name] != null) {
+		p.error(name.NamePos, "duplicate enum "+name.Name+": an enum is declared once per package")
+	} else {
+		p.enums[name.Name] = info
+	}
+	if (p.tok != token.LBRACE) {
+		p.error(p.pos, "expected '{' after enum "+name.Name+": use 'enum "+name.Name+" { Red, Green, Blue }'")
+		p.advance(declStart)
+		return &ast.BadDecl{From: pos, To: p.pos}
+	}
+	var lbrace = p.expect(token.LBRACE)
+	var variantIdents: []*ast.Ident
+	for (p.tok != token.RBRACE && p.tok != token.EOF) {
+		if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+			p.next()
+			continue
+		}
+		if (p.tok != token.IDENT) {
+			p.error(p.pos, "expected a variant name in enum "+name.Name+": use 'enum "+name.Name+" { Red, Green, Blue }'")
+			for (p.tok != token.COMMA && p.tok != token.SEMICOLON && p.tok != token.RBRACE && p.tok != token.EOF) {
+				p.next()
+			}
+			continue
+		}
+		var variant = p.parseIdent()
+		if (!geckoIsPascalCase(variant.Name)) {
+			p.error(variant.NamePos, "enum variant must be PascalCase: use '"+name.Name+"."+geckoTitle(variant.Name)+"'")
+		}
+		if (info.variantSet[variant.Name]) {
+			p.error(variant.NamePos, "duplicate variant "+variant.Name+" in enum "+name.Name)
+		} else {
+			info.variantSet[variant.Name] = true
+			info.variants = append(info.variants, variant.Name)
+			variantIdents = append(variantIdents, variant)
+		}
+		if (p.tok == token.ASSIGN) {
+			p.error(p.pos, "enum variants cannot carry an integral value: "+name.Name+" is a nominal type, not a bag of constants; write the variant alone, as in 'enum "+name.Name+" { "+variant.Name+" }'")
+		} else if (p.tok == token.LPAREN) {
+			p.error(p.pos, "enum variants cannot carry associated values yet: write the variant alone, as in 'enum "+name.Name+" { "+variant.Name+" }'")
+		} else if (p.tok == token.COLON) {
+			p.error(p.pos, "enum variants cannot carry a value: write the variant alone, as in 'enum "+name.Name+" { "+variant.Name+" }'")
+		} else {
+			continue
+		}
+		for (p.tok != token.COMMA && p.tok != token.SEMICOLON && p.tok != token.RBRACE && p.tok != token.EOF) {
+			p.next()
+		}
+	}
+	var rbrace = p.expect(token.RBRACE)
+	p.expectSemi()
+	if (len(info.variants) == 0) {
+		p.error(pos, "enum "+name.Name+" requires at least one variant: use 'enum "+name.Name+" { Red }'")
+		info.variants = append(info.variants, "Value")
+		info.variantSet["Value"] = true
+		variantIdents = append(variantIdents, geckoIdent(pos, "Value"))
+	}
+	var spec = &ast.TypeSpec{
+		Name: name,
+		Type: &ast.StructType{
+			Struct: pos,
+			Fields: &ast.FieldList{
+				Opening: lbrace,
+				List: []*ast.Field{{
+					Names: []*ast.Ident{geckoIdent(pos, "_geckoVariant")},
+					Type:  geckoIdent(pos, "int"),
+				}},
+				Closing: rbrace,
+			},
+		},
+	}
+	var decl = &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.TYPE, Specs: []ast.Spec{spec}}
+	p.pendingDecls = append(p.pendingDecls, p.geckoEnumHolderDecl(pos, info, variantIdents, lbrace, rbrace))
+	var method: *ast.FuncDecl
+	for (method of p.geckoEnumMethods(pos, info)) {
+		info.generated[method.Name.Name] = method
+		p.pendingDecls = append(p.pendingDecls, method)
+	}
+	return decl
+}
+
+// geckoEnumHolderType builds the holder struct type: one field per
+// variant, each of the enum type.
+func geckoEnumHolderType(pos: token.Pos, info: *GeckoEnumInfo, variantIdents: []*ast.Ident, lbrace: token.Pos, rbrace: token.Pos): *ast.StructType {
+	var fields: []*ast.Field
+	var variant: *ast.Ident
+	for (variant of variantIdents) {
+		fields = append(fields, &ast.Field{
+			Names: []*ast.Ident{geckoIdent(variant.NamePos, variant.Name)},
+			Type:  geckoIdent(variant.NamePos, info.name),
+		})
+	}
+	return &ast.StructType{
+		Struct: pos,
+		Fields: &ast.FieldList{Opening: lbrace, List: fields, Closing: rbrace},
+	}
+}
+
+func (p: *Parser) geckoEnumHolderDecl(pos: token.Pos, info: *GeckoEnumInfo, variantIdents: []*ast.Ident, lbrace: token.Pos, rbrace: token.Pos): ast.Decl {
+	var elts: []ast.Expr
+	var i: int
+	for (i = 0; i < len(variantIdents); i++) {
+		var variant = variantIdents[i]
+		elts = append(elts, &ast.KeyValueExpr{
+			Key: geckoIdent(variant.NamePos, variant.Name),
+			Value: &ast.CompositeLit{
+				Type:   geckoIdent(variant.NamePos, info.name),
+				Lbrace: variant.NamePos,
+				Elts: []ast.Expr{&ast.KeyValueExpr{
+					Key:   geckoIdent(variant.NamePos, "_geckoVariant"),
+					Value: &ast.BasicLit{ValuePos: variant.NamePos, Kind: token.INT, Value: strconv.Itoa(i)},
+				}},
+				Rbrace: variant.NamePos,
+			},
+		})
+	}
+	info.holderIdent = geckoIdent(pos, "_geckoEnum"+info.name)
+	var holderType = geckoEnumHolderType(pos, info, variantIdents, lbrace, rbrace)
+	var spec = &ast.ValueSpec{
+		Names: []*ast.Ident{info.holderIdent},
+		Type:  holderType,
+		Values: []ast.Expr{&ast.CompositeLit{
+			Type:   geckoEnumHolderType(pos, info, variantIdents, lbrace, rbrace),
+			Lbrace: lbrace,
+			Elts:   elts,
+			Rbrace: rbrace,
+		}},
+	}
+	return &ast.GenDecl{TokPos: pos, Tok: token.VAR, Specs: []ast.Spec{spec}}
+}
+
+// geckoEnumMethod builds one generated method on the enum type.
+func geckoEnumMethod(pos: token.Pos, info: *GeckoEnumInfo, name: string, pointer: bool, params: []*ast.Field, results: []*ast.Field, body: []ast.Stmt): *ast.FuncDecl {
+	var recvType: ast.Expr = geckoIdent(pos, info.name)
+	if (pointer) {
+		recvType = &ast.StarExpr{Star: pos, X: recvType}
+	}
+	return &ast.FuncDecl{
+		Recv: &ast.FieldList{List: []*ast.Field{{
+			Names: []*ast.Ident{geckoIdent(pos, "this")},
+			Type:  recvType,
+		}}},
+		Name: geckoIdent(pos, name),
+		Type: &ast.FuncType{
+			Func:    pos,
+			Params:  &ast.FieldList{List: params},
+			Results: &ast.FieldList{List: results},
+		},
+		Body: &ast.BlockStmt{Lbrace: pos, List: body, Rbrace: pos},
+	}
+}
+
+func geckoEnumReturn(pos: token.Pos, results: []ast.Expr): ast.Stmt {
+	return &ast.ReturnStmt{Return: pos, Results: results}
+}
+
+func geckoEnumStringLit(pos: token.Pos, value: string): ast.Expr {
+	return &ast.BasicLit{ValuePos: pos, Kind: token.STRING, Value: strconv.Quote(value)}
+}
+
+// geckoEnumMethods builds String, MarshalText and UnmarshalText:
+// the variant name as text, never a number the enum does not have.
+func (p: *Parser) geckoEnumMethods(pos: token.Pos, info: *GeckoEnumInfo): []*ast.FuncDecl {
+	var variantField = func(): ast.Expr {
+		return &ast.SelectorExpr{X: geckoIdent(pos, "this"), Sel: geckoIdent(pos, "_geckoVariant")}
+	}
+	var stringCases: []ast.Stmt
+	var i: int
+	for (i = 0; i < len(info.variants); i++) {
+		stringCases = append(stringCases, &ast.CaseClause{
+			Case: pos,
+			List: []ast.Expr{&ast.BasicLit{ValuePos: pos, Kind: token.INT, Value: strconv.Itoa(i)}},
+			Body: []ast.Stmt{geckoEnumReturn(pos, []ast.Expr{geckoEnumStringLit(pos, info.variants[i])})},
+		})
+	}
+	stringCases = append(stringCases, &ast.CaseClause{
+		Case: pos,
+		Body: []ast.Stmt{geckoEnumReturn(pos, []ast.Expr{geckoEnumStringLit(pos, info.name+"(?)")})},
+	})
+	var stringDecl = geckoEnumMethod(pos, info, "String", false, null,
+		[]*ast.Field{{Type: geckoIdent(pos, "string")}},
+		[]ast.Stmt{&ast.SwitchStmt{
+			Switch: pos,
+			Tag:    variantField(),
+			Body:   &ast.BlockStmt{Lbrace: pos, List: stringCases, Rbrace: pos},
+		}})
+	var marshalDecl = geckoEnumMethod(pos, info, "MarshalText", false, null,
+		[]*ast.Field{
+			{Type: &ast.ArrayType{Lbrack: pos, Elt: geckoIdent(pos, "byte")}},
+			{Type: geckoIdent(pos, "error")},
+		},
+		[]ast.Stmt{geckoEnumReturn(pos, []ast.Expr{
+			&ast.CallExpr{
+				Fun:    &ast.ArrayType{Lbrack: pos, Elt: geckoIdent(pos, "byte")},
+				Lparen: pos,
+				Args: []ast.Expr{&ast.CallExpr{
+					Fun:    &ast.SelectorExpr{X: geckoIdent(pos, "this"), Sel: geckoIdent(pos, "String")},
+					Lparen: pos,
+					Rparen: pos,
+				}},
+				Rparen: pos,
+			},
+			geckoIdent(pos, "nil"),
+		})})
+	var dataString = func(): ast.Expr {
+		return &ast.CallExpr{
+			Fun:    geckoIdent(pos, "string"),
+			Lparen: pos,
+			Args:   []ast.Expr{geckoIdent(pos, "data")},
+			Rparen: pos,
+		}
+	}
+	var unmarshalCases: []ast.Stmt
+	for (i = 0; i < len(info.variants); i++) {
+		unmarshalCases = append(unmarshalCases, &ast.CaseClause{
+			Case: pos,
+			List: []ast.Expr{geckoEnumStringLit(pos, info.variants[i])},
+			Body: []ast.Stmt{
+				&ast.AssignStmt{
+					Lhs:    []ast.Expr{variantField()},
+					TokPos: pos,
+					Tok:    token.ASSIGN,
+					Rhs:    []ast.Expr{&ast.BasicLit{ValuePos: pos, Kind: token.INT, Value: strconv.Itoa(i)}},
+				},
+				geckoEnumReturn(pos, []ast.Expr{geckoIdent(pos, "nil")}),
+			},
+		})
+	}
+	p.needFmt = true
+	var unmarshalDecl = geckoEnumMethod(pos, info, "UnmarshalText", true,
+		[]*ast.Field{{
+			Names: []*ast.Ident{geckoIdent(pos, "data")},
+			Type:  &ast.ArrayType{Lbrack: pos, Elt: geckoIdent(pos, "byte")},
+		}},
+		[]*ast.Field{{Type: geckoIdent(pos, "error")}},
+		[]ast.Stmt{
+			&ast.SwitchStmt{
+				Switch: pos,
+				Tag:    dataString(),
+				Body:   &ast.BlockStmt{Lbrace: pos, List: unmarshalCases, Rbrace: pos},
+			},
+			geckoEnumReturn(pos, []ast.Expr{&ast.CallExpr{
+				Fun:    &ast.SelectorExpr{X: geckoIdent(pos, "_geckoFmt"), Sel: geckoIdent(pos, "Errorf")},
+				Lparen: pos,
+				Args: []ast.Expr{
+					geckoEnumStringLit(pos, "unknown "+info.name+" variant: %s"),
+					dataString(),
+				},
+				Rparen: pos,
+			}}),
+		})
+	return []*ast.FuncDecl{stringDecl, marshalDecl, unmarshalDecl}
+}
+
+/**
+ * geckoFinishEnums settles what only the whole file can decide: an
+ * exported enum (prefix, single name or export list) promotes its
+ * holder to GeckoEnum<Name>, a user method with a generated name
+ * replaces the generated one, and Color.Red on an enum declared in
+ * this file becomes the holder field it names. An enum from another
+ * file or package keeps its qualified spelling; that resolution is
+ * the compiler's package graph, not a single-file parser's.
+ */
+func (p: *Parser) geckoFinishEnums(decls: []ast.Decl): []ast.Decl {
+	var holders = make(map[string]string)
+	var name: string
+	var info: *GeckoEnumInfo
+	for (name, info of p.enums) {
+		var holder = "_geckoEnum" + name
+		if (info.exported || p.geckoExports[name]) {
+			holder = "GeckoEnum" + name
+		}
+		holders[name] = holder
+		if (info.holderIdent != null) {
+			info.holderIdent.Name = holder
+		}
+	}
+	var replaced = make(map[*ast.FuncDecl]bool)
+	var decl: ast.Decl
+	for (decl of decls) {
+		var fn, isFunc = decl.(*ast.FuncDecl)
+		if (!isFunc || fn.Recv == null || len(fn.Recv.List) == 0) {
+			continue
+		}
+		var recv = fn.Recv.List[0].Type
+		var star, isStar = recv.(*ast.StarExpr)
+		if (isStar) {
+			recv = star.X
+		}
+		var recvIdent, isIdent = recv.(*ast.Ident)
+		if (!isIdent) {
+			continue
+		}
+		var enumInfo = p.enums[recvIdent.Name]
+		if (enumInfo == null) {
+			continue
+		}
+		var generated = enumInfo.generated[fn.Name.Name]
+		if (generated != null && generated != fn) {
+			replaced[generated] = true
+		}
+	}
+	var kept: []ast.Decl
+	for (decl of decls) {
+		var fn, isFunc = decl.(*ast.FuncDecl)
+		if (isFunc && replaced[fn]) {
+			continue
+		}
+		kept = append(kept, decl)
+	}
+	for (decl of kept) {
+		ast.Inspect(decl, func(node: ast.Node): bool {
+			var sel, isSel = node.(*ast.SelectorExpr)
+			if (!isSel) {
+				return true
+			}
+			var ident, isIdent = sel.X.(*ast.Ident)
+			if (!isIdent) {
+				return true
+			}
+			var enumInfo = p.enums[ident.Name]
+			if (enumInfo != null && enumInfo.variantSet[sel.Sel.Name]) {
+				sel.X = geckoIdent(ident.NamePos, holders[ident.Name])
+			}
+			return true
+		})
+	}
+	return kept
 }
 
 func geckoCollectThisFields(stmt: ast.Stmt, addField: func(fieldName: *ast.Ident, typ: ast.Expr)) {

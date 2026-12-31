@@ -241,3 +241,120 @@ func TestParseGeckoExportAndLoops(t *testing.T) {
 		}
 	}
 }
+
+/**
+ * An enum lowers like the compiler's: a struct type with a private
+ * variant index, a holder variable with one field per variant and
+ * the String/MarshalText/UnmarshalText methods. Color.Red on an
+ * enum declared in the file becomes the holder field, an exported
+ * enum promotes its holder, and a user String method replaces the
+ * generated one.
+ */
+func TestParseGeckoEnum(t *testing.T) {
+	src := "package paint\n" +
+		"\n" +
+		"// Color is a paint color.\n" +
+		"export enum Color {\n" +
+		"\tRed\n" +
+		"\tGreen, Blue\n" +
+		"}\n" +
+		"\n" +
+		"enum Size { Small\n" +
+		"\tLarge }\n" +
+		"\n" +
+		"export { Size }\n" +
+		"\n" +
+		"var Current = Color.Green\n" +
+		"var S = Size.Large\n" +
+		"var Other = lib.Color.Red\n" +
+		"\n" +
+		"func (c: Color) String(): string { return \"custom\" }\n"
+	// Object resolution stays on: the lowered AST must resolve.
+	f, err := ParseFile(token.NewFileSet(), "paint.gk", src, ParseComments)
+	if err != nil {
+		t.Fatalf("ParseFile(enum): %v", err)
+	}
+	types := make(map[string]bool)
+	vars := make(map[string]bool)
+	methods := make(map[string]int)
+	for _, decl := range f.Decls {
+		switch decl := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range decl.Specs {
+				switch spec := spec.(type) {
+				case *ast.TypeSpec:
+					types[spec.Name.Name] = true
+					st, ok := spec.Type.(*ast.StructType)
+					if !ok || len(st.Fields.List) != 1 ||
+						len(st.Fields.List[0].Names) != 1 ||
+						st.Fields.List[0].Names[0].Name != "_geckoVariant" {
+						t.Errorf("enum type %s: got %T %+v, want struct with _geckoVariant", spec.Name.Name, spec.Type, st)
+					}
+				case *ast.ValueSpec:
+					for _, name := range spec.Names {
+						vars[name.Name] = true
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			if decl.Recv != nil {
+				methods[decl.Name.Name]++
+			}
+		}
+	}
+	for _, name := range []string{"Color", "Size"} {
+		if !types[name] {
+			t.Errorf("missing enum type %s", name)
+		}
+	}
+	for _, name := range []string{"GeckoEnumColor", "GeckoEnumSize", "Current", "S", "Other"} {
+		if !vars[name] {
+			t.Errorf("missing variable %s", name)
+		}
+	}
+	// String is the user's alone; the other generated methods stay,
+	// once per enum.
+	if methods["String"] != 2 || methods["MarshalText"] != 2 || methods["UnmarshalText"] != 2 {
+		t.Errorf("methods: got %v, want String/MarshalText/UnmarshalText x2", methods)
+	}
+	selectors := make(map[string]bool)
+	ast.Inspect(f, func(node ast.Node) bool {
+		if sel, ok := node.(*ast.SelectorExpr); ok {
+			if ident, ok := sel.X.(*ast.Ident); ok {
+				selectors[ident.Name+"."+sel.Sel.Name] = true
+			}
+		}
+		return true
+	})
+	for _, want := range []string{"GeckoEnumColor.Green", "GeckoEnumSize.Large"} {
+		if !selectors[want] {
+			t.Errorf("missing rewritten selector %s in %v", want, selectors)
+		}
+	}
+	if selectors["Color.Green"] || selectors["Size.Large"] {
+		t.Errorf("unrewritten variant selector in %v", selectors)
+	}
+	// Without the .gk suffix or the Gecko mode bit, enum is not
+	// Go syntax and parsing stays unchanged.
+	if _, err := ParseFile(token.NewFileSet(), "paint.go", src, SkipObjectResolution); err == nil {
+		t.Errorf("ParseFile(paint.go) succeeded unexpectedly")
+	}
+	for _, bad := range []string{
+		"package paint\nenum { Red }\n",
+		"package paint\nenum color { Red }\n",
+		"package paint\nenum Color[T] { Red }\n",
+		"package paint\nenum Color Red\n",
+		"package paint\nenum Color {}\n",
+		"package paint\nenum Color { red }\n",
+		"package paint\nenum Color { Red, Red }\n",
+		"package paint\nenum Color { Red = 1 }\n",
+		"package paint\nenum Color { Red(1) }\n",
+		"package paint\nenum Color { Red: 1 }\n",
+		"package paint\nenum Color { 1 }\n",
+		"package paint\nexport enum Color { Red, Red }\n",
+	} {
+		if _, err := ParseFile(token.NewFileSet(), "paint.gk", bad, SkipObjectResolution); err == nil {
+			t.Errorf("ParseFile(%q) succeeded unexpectedly", bad)
+		}
+	}
+}
