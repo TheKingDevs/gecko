@@ -15,7 +15,6 @@ import gkmanifest from "gecko/cmd/internal/gkmanifest"
 import store from "gecko/cmd/gpm/internal/store"
 
 const (
-  colorReset   = "\x1b[0m"
   colorBold    = "\x1b[1m"
   colorDim     = "\x1b[2m"
   colorRed     = "\x1b[31m"
@@ -30,6 +29,35 @@ const (
 )
 
 var spinnerFrames: []string = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/**
+ * progressLine is the live-progress state every report shares:
+ * whether colors and in-place redraws are on, whether a progress
+ * line is currently on screen, and the spinner frame. Reports
+ * embed it and own only their counters and final lines; painting
+ * itself is gkhelp.Paint under the report's color decision.
+ */
+interface progressLine {
+  color:  bool
+  live:   bool
+  active: bool
+  frame:  int
+}
+
+func (p: *progressLine) tick() {
+  p.frame = (p.frame + 1) % len(spinnerFrames)
+}
+
+// clearActive erases the in-place progress line, if one is showing.
+func (p: *progressLine) clearActive() {
+  if (!p.active) {
+    return
+  }
+  if (p.live) {
+    print("\r\x1b[2K")
+  }
+  p.active = false
+}
 
 func auditWidth(): int {
   var width: int
@@ -49,18 +77,15 @@ func auditWidth(): int {
  * output keeps plain lines so logs and tests remain readable.
  */
 interface InstallReport {
-  started:        timeReport.Time
-  expected:       int
-  resolved:       int
-  reused:         int
-  downloaded:     int
-  added:          int
-  entries:        []InstallReportEntry
-  global:         bool
-  color:          bool
-  live:           bool
-  progressActive: bool
-  frame:          int
+  progressLine
+  started:    timeReport.Time
+  expected:   int
+  resolved:   int
+  reused:     int
+  downloaded: int
+  added:      int
+  entries:    []InstallReportEntry
+  global:     bool
 }
 
 interface InstallReportEntry {
@@ -71,11 +96,10 @@ interface InstallReportEntry {
 
 func NewInstallReport(expected: int, global: bool): *InstallReport {
   return &InstallReport{
-    started:  timeReport.Now(),
-    expected: expected,
-    global:   global,
-    color:    useColor(),
-    live:     useLive(),
+    progressLine: progressLine{color: useColor(), live: useLive()},
+    started:      timeReport.Now(),
+    expected:     expected,
+    global:       global,
   }
 }
 
@@ -89,17 +113,6 @@ func useColor(): bool {
 
 func useLive(): bool {
   return gkhelp.LiveEnabled(osReport.Stdout, "GPM_COLOR")
-}
-
-func (r: *InstallReport) tick() {
-  r.frame = (r.frame + 1) % len(spinnerFrames)
-}
-
-func (r: *InstallReport) paint(code: string, text: string): string {
-  if (!r.color || code == "") {
-    return text
-  }
-  return code + text + colorReset
 }
 
 func PackageInstalled(cache: string, name: string, dep: domain.Dependency): bool {
@@ -138,8 +151,8 @@ func (r: *InstallReport) Resolve(cache: string, name: string, dep: domain.Depend
     return
   }
   if (r.resolved == 1) {
-    println(r.paint(colorBold+colorCyan, `Packages: +${r.expected}`))
-    println(r.paint(colorGreen, stringsReport.Repeat("+", r.expected)))
+    println(gkhelp.Paint(r.color, colorBold+colorCyan, `Packages: +${r.expected}`))
+    println(gkhelp.Paint(r.color, colorGreen, stringsReport.Repeat("+", r.expected)))
   }
   r.PrintProgress(false)
 }
@@ -166,9 +179,9 @@ func (r: *InstallReport) spinner(): string {
     return ""
   }
   if (r.expected > 0 && r.resolved >= r.expected && r.added >= r.expected) {
-    return r.paint(colorGreen, "✔")
+    return gkhelp.Paint(r.color, colorGreen, "✔")
   }
-  return r.paint(colorCyan, spinnerFrames[r.frame%len(spinnerFrames)])
+  return gkhelp.Paint(r.color, colorCyan, spinnerFrames[r.frame%len(spinnerFrames)])
 }
 
 func (r: *InstallReport) progressBar(width: int): string {
@@ -192,9 +205,9 @@ func (r: *InstallReport) progressBar(width: int): string {
   }
   var bar: string = stringsReport.Repeat("█", filled) + stringsReport.Repeat("░", width-filled)
   if (r.added >= r.expected && r.expected > 0) {
-    return r.paint(colorGreen, bar)
+    return gkhelp.Paint(r.color, colorGreen, bar)
   }
-  return r.paint(colorCyan, bar)
+  return gkhelp.Paint(r.color, colorCyan, bar)
 }
 
 func (r: *InstallReport) progressText(done: bool): string {
@@ -205,10 +218,10 @@ func (r: *InstallReport) progressText(done: bool): string {
   if (spin != "") {
     prefix = spin + " "
   }
-  var label: string = r.paint(colorBold+colorCyan, "Progress")
+  var label: string = gkhelp.Paint(r.color, colorBold+colorCyan, "Progress")
   var stats: string = `resolved ${r.resolved}  reused ${r.reused}  downloaded ${r.downloaded}  added ${r.added}/${r.expected}`
   if (done) {
-    stats += r.paint(colorGreen, "  done")
+    stats += gkhelp.Paint(r.color, colorGreen, "  done")
   }
   // Compact layout for narrow terminals.
   if (width < 72) {
@@ -257,7 +270,7 @@ func (r: *InstallReport) PrintProgress(done: bool) {
   }
   var line: string = r.progressText(done)
   print("\r\x1b[2K" + line)
-  r.progressActive = true
+  r.active = true
 }
 
 /**
@@ -265,11 +278,11 @@ func (r: *InstallReport) PrintProgress(done: bool) {
  * line. It is safe to call more than once.
  */
 func (r: *InstallReport) Stop() {
-  if (!r.progressActive) {
+  if (!r.active) {
     return
   }
   println()
-  r.progressActive = false
+  r.active = false
 }
 
 func (r: *InstallReport) Finish() {
@@ -284,16 +297,16 @@ func (r: *InstallReport) Finish() {
   }
   r.printReportGroup(depsLabel, r.entries, false)
   r.printReportGroup(devLabel, r.entries, true)
-  var elapsed: string = r.paint(colorBold+colorMagenta, FormatElapsed(timeReport.Since(r.started)))
-  var version: string = r.paint(colorDim, "gpm v"+gkmanifest.DefaultVersion)
-  println("\n" + `${r.paint(colorGreen, "✔")} Done in ${elapsed} using ${version}`)
+  var elapsed: string = gkhelp.Paint(r.color, colorBold+colorMagenta, FormatElapsed(timeReport.Since(r.started)))
+  var version: string = gkhelp.Paint(r.color, colorDim, "gpm v"+gkmanifest.DefaultVersion)
+  println("\n" + `${gkhelp.Paint(r.color, colorGreen, "✔")} Done in ${elapsed} using ${version}`)
 }
 
 func (r: *InstallReport) UpToDate() {
   r.Stop()
-  println(r.paint(colorGreen, "Lockfile is up to date, resolution step is skipped"))
-  println(r.paint(colorGreen, "Already up to date"))
-  var elapsed: string = r.paint(colorBold+colorMagenta, FormatElapsed(timeReport.Since(r.started)))
+  println(gkhelp.Paint(r.color, colorGreen, "Lockfile is up to date, resolution step is skipped"))
+  println(gkhelp.Paint(r.color, colorGreen, "Already up to date"))
+  var elapsed: string = gkhelp.Paint(r.color, colorBold+colorMagenta, FormatElapsed(timeReport.Since(r.started)))
   println("\n" + `Done in ${elapsed}`)
 }
 
@@ -310,7 +323,7 @@ func (r: *InstallReport) printReportGroup(label: string, entries: []InstallRepor
   }
   var width: int
   width, _ = gkhelp.TerminalSize()
-  println("\n" + `${r.paint(colorBold+colorCyan, label)}:`)
+  println("\n" + `${gkhelp.Paint(r.color, colorBold+colorCyan, label)}:`)
   for (entry of entries) {
     if (entry.dev == dev) {
       var name: string = entry.name
@@ -320,7 +333,7 @@ func (r: *InstallReport) printReportGroup(label: string, entries: []InstallRepor
         maxName = 12
       }
       name = truncateRunes(name, maxName)
-      println(`${r.paint(colorGreen, "+")} ${r.paint(colorWhite, name)} ${r.paint(colorDim, version)}`)
+      println(`${gkhelp.Paint(r.color, colorGreen, "+")} ${gkhelp.Paint(r.color, colorWhite, name)} ${gkhelp.Paint(r.color, colorDim, version)}`)
     }
   }
 }
@@ -336,18 +349,18 @@ func PrintAuditReport(vulns: []domain.Vulnerability, checked: int, auditErr: err
     var title = "No auditable registry packages found"
     var titleColor = colorDim
     println()
-    println(auditPaint(colorDim, auditBorder(width, "╭", "─", "╮")))
+    println(AuditPaint(colorDim, auditBorder(width, "╭", "─", "╮")))
     println(auditLine(width, auditCenter(truncateRunes(title, width-4), width-4), colorBold+titleColor))
     println(auditLine(width, "", ""))
     println(auditLine(width, "Only locked registry dependencies can be audited with OSV", colorDim))
-    println(auditPaint(colorDim, auditBorder(width, "╰", "─", "╯")))
+    println(AuditPaint(colorDim, auditBorder(width, "╰", "─", "╯")))
     return
   }
   var title: string
   var titleColor: string
   title, titleColor = auditTitle(vulns, auditErr)
   println()
-  println(auditPaint(colorDim, auditBorder(width, "╭", "─", "╮")))
+  println(AuditPaint(colorDim, auditBorder(width, "╭", "─", "╮")))
   println(auditLine(width, auditCenter(truncateRunes(title, width-4), width-4), colorBold+titleColor))
   println(auditLine(width, "", ""))
   println(auditLine(width, "Checked "+strconvReport.Itoa(checked)+" registry package(s) with OSV", colorDim))
@@ -357,17 +370,17 @@ func PrintAuditReport(vulns: []domain.Vulnerability, checked: int, auditErr: err
     println(auditLine(width, truncateRunes(message, width-4), colorYellow))
   }
   if (len(vulns) > 0) {
-    println(auditPaint(colorDim, auditBorder(width, "├", "─", "┤")))
+    println(AuditPaint(colorDim, auditBorder(width, "├", "─", "┤")))
     var i: int
     var vulnerability: domain.Vulnerability
     for (i, vulnerability of vulns) {
       if (i > 0) {
-        println(auditPaint(colorDim, auditBorder(width, "├", "─", "┤")))
+        println(AuditPaint(colorDim, auditBorder(width, "├", "─", "┤")))
       }
       printAuditVulnerability(width, vulnerability)
     }
   }
-  println(auditPaint(colorDim, auditBorder(width, "╰", "─", "╯")))
+  println(AuditPaint(colorDim, auditBorder(width, "╰", "─", "╯")))
 }
 
 func printAuditVulnerability(width: int, vulnerability: domain.Vulnerability) {
@@ -486,15 +499,9 @@ func auditSeverityColor(severity: string): string {
   }
 }
 
+// AuditPaint paints audit output under gpm's color decision.
 func AuditPaint(code: string, text: string): string {
-  if (!useColor() || code == "") {
-    return text
-  }
-  return code + text + colorReset
-}
-
-func auditPaint(code: string, text: string): string {
-  return AuditPaint(code, text)
+  return gkhelp.Paint(useColor(), code, text)
 }
 
 func auditBorder(width: int, left: string, fill: string, right: string): string {
@@ -508,7 +515,7 @@ func auditLine(width: int, text: string, code: string): string {
   if (width < 4) {
     width = 4
   }
-  return auditPaint(colorDim, "│ ") + auditPaint(code, padRunes(truncateRunes(text, width-4), width-4)) + auditPaint(colorDim, " │")
+  return AuditPaint(colorDim, "│ ") + AuditPaint(code, padRunes(truncateRunes(text, width-4), width-4)) + AuditPaint(colorDim, " │")
 }
 
 func padRunes(text: string, width: int): string {

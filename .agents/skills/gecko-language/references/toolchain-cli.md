@@ -247,9 +247,10 @@ gecko env
 It prints the installation root (`GKROOT`), `GKVERSION`, and the `GK*`
 variables in effect. No backend `GO*` names or proxy endpoints are shown.
 
-35 `GK*` variables are mapped into the driver environment. Each maps
-to the backend variable with the same suffix (`GKOS` → `GOOS`,
-`GK111MODULE` → `GO111MODULE`, and so on):
+35 `GK*` variables form the surface; 33 of them are mapped into the
+driver environment, each to the backend variable with the same suffix
+(`GKOS` → `GOOS`, `GK111MODULE` → `GO111MODULE`, and so on).
+`GKPROXY` and `GKSUMDB` are `gpm`'s alone and never reach the driver:
 
 `GKOS`, `GKARCH`, `GKPATH`, `GKBIN`, `GKPROXY`, `GKSUMDB`, `GKCACHE`,
 `GKMODCACHE`, `GKFLAGS`, `GKWORK`, `GKENV`, `GKTOOLCHAIN`,

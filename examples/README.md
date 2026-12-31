@@ -64,8 +64,9 @@ cruzada, dependências locais e diagnósticos de erro nas duas pastas):
 examples/check.sh
 ```
 
-`examples/check.sh` é um gate próprio: não faz parte de `make test`
-(que é só build + smoke).
+`examples/check.sh` roda como parte do smoke, logo faz parte de
+`make test` (build + smoke); também pode ser executado sozinho, como
+gate próprio.
 
 ## Exemplos
 

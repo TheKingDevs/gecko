@@ -312,7 +312,6 @@ const (
 	gkColorRed           = "\x1b[31m"
 	gkColorGreen         = "\x1b[32m"
 	gkColorYellow        = "\x1b[33m"
-	gkColorMagenta       = "\x1b[35m"
 	gkColorCyan          = "\x1b[36m"
 	gkColorGray          = "\x1b[90m"
 	gkColorBrightRed     = "\x1b[91m"
@@ -2593,6 +2592,14 @@ func gkRawDeclaredNames(header: []GkToken, keyword: int, includeMembers: bool): 
 	return names
 }
 
+/**
+ * gkNextSignificantToken returns the index of the next significant
+ * token at or after from, skipping newlines and comments, or -1.
+ * Raw token slices (conditions, simple statements, headers) are not
+ * parsed statement by statement, so control keywords hidden inside
+ * them need the same mandatory-parentheses check as the rest of
+ * the source.
+ */
 func gkNextSignificantToken(tokens: []GkToken, from: int): int {
 	var i: int
 	for (i = from; i < len(tokens); i++) {
@@ -3793,6 +3800,7 @@ func gkSyntaxErrorAt(src: []byte, file: string, start: int, end: int, msg: strin
 	})
 }
 
+// gkPrevSignificantIndex is gkNextSignificantToken backwards, or -1.
 func gkPrevSignificantIndex(tokens: []GkToken, from: int): int {
 	var i: int
 	for (i = from - 1; i >= 0; i--) {
@@ -3825,7 +3833,7 @@ func gkValidatePrintErrorIdiom(src: []byte, file: string, tokens: []GkToken): er
 		if (prevIndex >= 0 && gkIsPunctToken(tokens[prevIndex], ".")) {
 			continue
 		}
-		var openIndex: int = gkNextTokenIndex(tokens, i+1)
+		var openIndex: int = gkNextSignificantToken(tokens, i+1)
 		if (openIndex < 0 || !gkIsPunctToken(tokens[openIndex], "(")) {
 			continue
 		}
@@ -3838,10 +3846,10 @@ func gkValidatePrintErrorIdiom(src: []byte, file: string, tokens: []GkToken): er
 			return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
 				"throw "+tok.text+"(...) is not supported: "+tok.text+ " does not build an error; use throw `message: ${err}` or throw error(...) instead")
 		}
-		var firstIndex: int = gkNextTokenIndex(tokens, openIndex+1)
+		var firstIndex: int = gkNextSignificantToken(tokens, openIndex+1)
 		if (firstIndex >= 0 && tokens[firstIndex].kind == gkTokenIdent &&
 			tokens[firstIndex].text == "error") {
-			var afterIndex: int = gkNextTokenIndex(tokens, firstIndex+1)
+			var afterIndex: int = gkNextSignificantToken(tokens, firstIndex+1)
 			if (afterIndex >= 0 && gkIsPunctToken(tokens[afterIndex], ",")) {
 				return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
 					tok.text+"(error, ...) is not supported: "+tok.text+ " does not build an error; use error(...) instead")
@@ -9664,23 +9672,6 @@ func (p: *GkParser) skipNewlines() {
 	}
 }
 
-/**
- * gkNextTokenIndex returns the next significant token, skipping newlines and
- * comments. Raw token slices (conditions, simple statements, headers) are not
- * parsed statement by statement, so control keywords hidden inside them need
- * the same mandatory-parentheses check as the rest of the source.
- */
-func gkNextTokenIndex(tokens: []GkToken, from: int): int {
-	var i: int
-	for (i = from; i < len(tokens); i++) {
-		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
-			continue
-		}
-		return i
-	}
-	return -1
-}
-
 func gkPrevSignificant(tokens: []GkToken, from: int): (_gkret0: GkToken, _gkret1: bool) {
 	var i: int
 	for (i = from - 1; i >= 0; i--) {
@@ -9767,7 +9758,7 @@ func (p: *GkParser) checkRaw(tokens: []GkToken): error {
 			return p.fail(tok, `'nil' is not Gecko syntax: use 'null'`)
 		}
 		case "if", "for", "while", "switch": {
-			var next: int = gkNextTokenIndex(tokens, i+1)
+			var next: int = gkNextSignificantToken(tokens, i+1)
 			if (next < 0 || tokens[next].kind != gkTokenPunct || tokens[next].text != "(") {
 				return p.fail(tok, `${tok.text} requires parentheses: use ${tok.text} (...) { ... }`)
 			}
@@ -9777,7 +9768,7 @@ func (p: *GkParser) checkRaw(tokens: []GkToken): error {
 			if (colon < 0 || tokens[colon].kind != gkTokenPunct || tokens[colon].text != ":") {
 				return p.fail(tok, `missing ':' after case`)
 			}
-			var block: int = gkNextTokenIndex(tokens, colon+1)
+			var block: int = gkNextSignificantToken(tokens, colon+1)
 			if (block < 0 || tokens[block].kind != gkTokenPunct || tokens[block].text != "{") {
 				return p.fail(tok, `case clause requires a braced block: use case <expr>: { ... }`)
 			}
@@ -9788,7 +9779,7 @@ func (p: *GkParser) checkRaw(tokens: []GkToken): error {
 			 * 'default { ... }' is the only spelling and the
 			 * colon form is an error, in switch and select.
 			 */
-			var next: int = gkNextTokenIndex(tokens, i+1)
+			var next: int = gkNextSignificantToken(tokens, i+1)
 			if (next >= 0 && tokens[next].kind == gkTokenPunct && tokens[next].text == ":") {
 				return p.fail(tokens[next], `'default:' is not Gecko syntax: use 'default { ... }'`)
 			}
@@ -9822,7 +9813,7 @@ func (p: *GkParser) checkRangeCall(tokens: []GkToken, i: int): error {
 	if (prev >= 0 && gkIsPunctToken(tokens[prev], ".")) {
 		return null
 	}
-	var open: int = gkNextTokenIndex(tokens, i+1)
+	var open: int = gkNextSignificantToken(tokens, i+1)
 	if (open < 0 || !gkIsPunctToken(tokens[open], "(")) {
 		return null
 	}
@@ -9886,7 +9877,7 @@ func gkDeclaresName(tokens: []GkToken, name: string): bool {
 			(tok.text != "func" && tok.text != "var" && tok.text != "const")) {
 			continue
 		}
-		var next: int = gkNextTokenIndex(tokens, i+1)
+		var next: int = gkNextSignificantToken(tokens, i+1)
 		if (next >= 0 && tokens[next].kind == gkTokenIdent && tokens[next].text == name) {
 			return true
 		}
@@ -11595,11 +11586,11 @@ func gkDeclaredTypeName(tokens: []GkToken, name: string): string {
 		if (tok.kind != gkTokenIdent || tok.text != name) {
 			continue
 		}
-		var colon: int = gkNextTokenIndex(tokens, i+1)
+		var colon: int = gkNextSignificantToken(tokens, i+1)
 		if (colon < 0 || !gkIsPunctToken(tokens[colon], ":")) {
 			continue
 		}
-		var typeIdx: int = gkNextTokenIndex(tokens, colon+1)
+		var typeIdx: int = gkNextSignificantToken(tokens, colon+1)
 		if (typeIdx < 0 || tokens[typeIdx].kind != gkTokenIdent) {
 			continue
 		}
@@ -11670,11 +11661,11 @@ func gkIsClauseToken(tok: GkToken): bool {
  * Their types and initializers still go through the ordinary var lowering.
  */
 func (p: *GkParser) sharedVarName(stmt: *GkSimple, failTok: GkToken): (_gkret0: GkToken, _gkret1: error) {
-	var first: int = gkNextTokenIndex(stmt.tokens, 0)
+	var first: int = gkNextSignificantToken(stmt.tokens, 0)
 	if (first < 0 || !gkIsIdentToken(stmt.tokens[first], "var")) {
 		return GkToken{}, p.fail(failTok, `switch declarations must be var statements: use 'var name = value' before the first case`)
 	}
-	var nameIdx: int = gkNextTokenIndex(stmt.tokens, first+1)
+	var nameIdx: int = gkNextSignificantToken(stmt.tokens, first+1)
 	if (nameIdx < 0 || nameIdx >= len(stmt.tokens)) {
 		return GkToken{}, p.fail(stmt.tokens[first], `switch variable requires a name`)
 	}
@@ -11688,7 +11679,7 @@ func (p: *GkParser) sharedVarName(stmt: *GkSimple, failTok: GkToken): (_gkret0: 
 	if (nameTok.text == "_") {
 		return GkToken{}, p.fail(nameTok, `switch variable cannot be '_'`)
 	}
-	var next: int = gkNextTokenIndex(stmt.tokens, nameIdx+1)
+	var next: int = gkNextSignificantToken(stmt.tokens, nameIdx+1)
 	if (next >= 0 && gkIsPunctToken(stmt.tokens[next], ",")) {
 		return GkToken{}, p.fail(stmt.tokens[next], `switch supports one variable per declaration: use separate 'var' statements`)
 	}
@@ -11713,7 +11704,7 @@ func (p: *GkParser) parseSwitchShared(node: *GkSwitch): error {
 			return null
 		}
 		if (p.cur().kind == gkTokenComment) {
-			var next: int = gkNextTokenIndex(p.tokens, p.pos+1)
+			var next: int = gkNextSignificantToken(p.tokens, p.pos+1)
 			if (next < 0 || gkIsClauseToken(p.tokens[next]) || gkIsPunctToken(p.tokens[next], "}")) {
 				return null
 			}
@@ -12029,7 +12020,7 @@ func (p: *GkPrinter) formatRegion(tokens: []GkToken, start: int, end: int): []by
 		if (tok.kind != gkTokenIdent) {
 			continue
 		}
-		var prev: int = gkPrevSignificantToken(tokens, i)
+		var prev: int = gkPrevSignificantIndex(tokens, i)
 		var next: int = gkNextSignificantToken(tokens, i+1)
 		if (tok.text == "boolean" && prev >= 0 && gkFmtTypePosition(tokens[prev]) &&
 			(next < 0 || (tokens[next].text != ":" && tokens[next].text != "." && tokens[next].text != "("))) {
@@ -12165,18 +12156,6 @@ func (p: *GkPrinter) formatRegion(tokens: []GkToken, start: int, end: int): []by
 	}
 	out.Write(p.src[pos:end])
 	return []byte(out.String())
-}
-
-// gkPrevSignificantToken is gkNextSignificantToken backwards, or -1.
-func gkPrevSignificantToken(tokens: []GkToken, from: int): int {
-	var i: int
-	for (i = from - 1; i >= 0; i--) {
-		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
-			continue
-		}
-		return i
-	}
-	return -1
 }
 
 /**

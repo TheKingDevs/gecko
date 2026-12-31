@@ -110,13 +110,46 @@ func lockProject(configPath: string): (cfg: *domain.Config, release: *store.Lock
     return null, null, err
   }
   var foundPath: string
-  foundPath, cfg, err = domain.FindConfig(filepath.Dir(configPath))
+  foundPath, cfg, err = gkmanifest.FindConfig(filepath.Dir(configPath))
   if (err != null) {
     release.Release()
     return null, null, err
   }
   _ = foundPath
   return cfg, release, null
+}
+
+/**
+ * loadProjectLock loads the current project's manifest and lockfile
+ * in the one order every project command needs: find gecko.json,
+ * take the project lock when the command mutates (re-reading the
+ * manifest under it, see lockProject), then read the lockfile. The
+ * first failure is the error returned, exactly as the open-coded
+ * sequence reported it; when the lockfile fails under the project
+ * lock, the lock is released before returning. Mutating callers
+ * defer release.Release(); read-only callers pass false and get a
+ * null release. Lock maps are not initialized here: only the
+ * commands that rewrite the lockfile call EnsureLockMaps.
+ */
+func loadProjectLock(mutating: bool): (configPath: string, cfg: *domain.Config, lock: domain.Lock, release: *store.LockHandle, err: error) {
+  configPath, cfg, err = gkmanifest.FindConfig(".")
+  if (err != null) {
+    return "", null, domain.Lock{}, null, err
+  }
+  if (mutating) {
+    cfg, release, err = lockProject(configPath)
+    if (err != null) {
+      return "", null, domain.Lock{}, null, err
+    }
+  }
+  lock, err = gkmanifest.LoadLock(configPath, cfg)
+  if (err != null) {
+    if (release != null) {
+      release.Release()
+    }
+    return "", null, domain.Lock{}, null, err
+  }
+  return configPath, cfg, lock, release, null
 }
 
 /**
@@ -141,7 +174,7 @@ func acquireGlobalLock(): (handle: *store.LockHandle, err: error) {
 }
 
 // Prints `gpm v<version> (<os>/<arch>)`; works without gecko.json.
-func runVersion(args: []string): error {
+func RunVersion(args: []string): error {
   if (len(args) > 0) {
     return domain.NewUsageError(`unknown version argument ${quote(args[0])}: 'gpm version' takes no arguments`)
   }
@@ -172,8 +205,8 @@ func ExitCode(err: error): (code: int, ok: bool) {
  * script name and the rest is passed to the command (requires gecko.json).
  * @param { []string } args - script name + extra arguments.
  */
-func runScriptArgs(args: []string): error {
-  var configPath, cfg, err = domain.FindConfig(".")
+func RunScriptArgs(args: []string): error {
+  var configPath, cfg, err = gkmanifest.FindConfig(".")
   if (err != null) {
     return err
   }
@@ -202,8 +235,8 @@ func scriptArgs(args: []string): []string {
  * @param { string } name - script name in gecko.json.
  * @param { []string } args - extra arguments passed to the script.
  */
-func runNamedScript(name: string, args: []string): error {
-  var configPath, cfg, err = domain.FindConfig(".")
+func RunNamedScript(name: string, args: []string): error {
+  var configPath, cfg, err = gkmanifest.FindConfig(".")
   if (err != null) {
     return err
   }
@@ -697,7 +730,7 @@ func installTransitiveDependencies(cfg: *domain.Config, lock: *domain.Lock, cach
         // like a replace directive would.
         continue
       }
-      if (found && domain.CompareVersions(existing.Version, requirement.version) >= 0) {
+      if (found && gkmanifest.CompareVersions(existing.Version, requirement.version) >= 0) {
         queue = append(queue, requirement.name)
         continue
       }
@@ -844,7 +877,7 @@ func moveDependency(cfg: *domain.Config, lock: *domain.Lock, name: string, dev: 
  * user repository.
  * @param { []string } args - specs + optional flags.
  */
-func runAdd(args: []string): error {
+func RunAdd(args: []string): error {
   var dev, _, global, specs, err = parseDependencyArgs("add", args)
   if (err != null) {
     return err
@@ -858,21 +891,12 @@ func runAdd(args: []string): error {
   if (global) {
     return addGlobalDependencies(specs)
   }
-  var configPath, cfg, errFindConfig = domain.FindConfig(".")
-  if (errFindConfig != null) {
-    return errFindConfig
-  }
-  var releaseLock: *store.LockHandle
-  cfg, releaseLock, errFindConfig = lockProject(configPath)
-  if (errFindConfig != null) {
-    return errFindConfig
+  var configPath, cfg, lock, releaseLock, errLoad = loadProjectLock(true)
+  if (errLoad != null) {
+    return errLoad
   }
   defer releaseLock.Release()
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
-  }
-  domain.EnsureLockMaps(&lock)
+  gkmanifest.EnsureLockMaps(&lock)
   var projectDir = filepath.Clean(filepath.Dir(configPath))
   var filtered = make([]string, 0, len(specs))
   var spec: string
@@ -895,10 +919,10 @@ func runAdd(args: []string): error {
   }
   report.Finish()
   var errWriteConfig: error
-  if (errWriteConfig = domain.WriteJSON(configPath, cfg); errWriteConfig != null) {
+  if (errWriteConfig = gkmanifest.WriteJSON(configPath, cfg); errWriteConfig != null) {
     return errWriteConfig
   }
-  return domain.SaveLock(domain.LockPathFor(configPath), lock)
+  return gkmanifest.SaveLock(gkmanifest.LockPathFor(configPath), lock)
 }
 
 /**
@@ -907,7 +931,7 @@ func runAdd(args: []string): error {
  * is rewritten only if it already exists.
  * @param { []string } args - module names + optional flags.
  */
-func runRemove(args: []string): error {
+func RunRemove(args: []string): error {
   var dev, devSet, global, names, err = parseDependencyArgs("remove", args)
   if (err != null) {
     return err
@@ -921,7 +945,7 @@ func runRemove(args: []string): error {
   if (global) {
     return removeGlobalDependencies(names)
   }
-  var configPath, cfg, errFindConfig = domain.FindConfig(".")
+  var configPath, cfg, errFindConfig = gkmanifest.FindConfig(".")
   if (errFindConfig != null) {
     return errFindConfig
   }
@@ -931,17 +955,17 @@ func runRemove(args: []string): error {
     return errFindConfig
   }
   defer releaseLock.Release()
-  var lockPath = domain.LockPathFor(configPath)
+  var lockPath = gkmanifest.LockPathFor(configPath)
   var _, lockErr = os.Stat(lockPath)
   if (lockErr != null && !errors.Is(lockErr, os.ErrNotExist)) {
     return lockErr
   }
   var hadLock = lockErr == null
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
+  var lock, errLoadLock = gkmanifest.LoadLock(configPath, cfg)
   if (errLoadLock != null) {
     return errLoadLock
   }
-  domain.EnsureLockMaps(&lock)
+  gkmanifest.EnsureLockMaps(&lock)
   /**
    * Without -D, remove looks in both sections: a devDependency is
    * removed by plain `gpm remove <name>`, not only by remembering
@@ -985,11 +1009,11 @@ func runRemove(args: []string): error {
     cfg.DevDependencies = null
   }
   var errWriteConfig: error
-  if (errWriteConfig = domain.WriteJSON(configPath, cfg); errWriteConfig != null) {
+  if (errWriteConfig = gkmanifest.WriteJSON(configPath, cfg); errWriteConfig != null) {
     return errWriteConfig
   }
   if (hadLock) {
-    return domain.SaveLock(lockPath, lock)
+    return gkmanifest.SaveLock(lockPath, lock)
   }
   return null
 }
@@ -1001,7 +1025,7 @@ func runRemove(args: []string): error {
  * writing `gecko.json`.
  * @param { []string } args - optional specs + dev/global flags.
  */
-func runInstall(args: []string): error {
+func RunInstall(args: []string): error {
   var dev, devSet, global, specs, err = parseDependencyArgs("install", args)
   if (err != null) {
     return err
@@ -1012,21 +1036,12 @@ func runInstall(args: []string): error {
   if (global) {
     return installGlobalDependencies(specs)
   }
-  var configPath, cfg, errFindConfig = domain.FindConfig(".")
-  if (errFindConfig != null) {
-    return errFindConfig
-  }
-  var releaseLock: *store.LockHandle
-  cfg, releaseLock, errFindConfig = lockProject(configPath)
-  if (errFindConfig != null) {
-    return errFindConfig
+  var configPath, cfg, lock, releaseLock, errLoad = loadProjectLock(true)
+  if (errLoad != null) {
+    return errLoad
   }
   defer releaseLock.Release()
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
-  }
-  domain.EnsureLockMaps(&lock)
+  gkmanifest.EnsureLockMaps(&lock)
   var cache = store.CacheRoot(configPath)
   var projectDir = filepath.Clean(filepath.Dir(configPath))
   var filtered = make([]string, 0, len(specs))
@@ -1205,10 +1220,10 @@ func runInstall(args: []string): error {
     return null
   }
   var errWriteConfig: error
-  if (errWriteConfig = domain.WriteJSON(configPath, cfg); errWriteConfig != null) {
+  if (errWriteConfig = gkmanifest.WriteJSON(configPath, cfg); errWriteConfig != null) {
     return errWriteConfig
   }
-  return domain.SaveLock(domain.LockPathFor(configPath), lock)
+  return gkmanifest.SaveLock(gkmanifest.LockPathFor(configPath), lock)
 }
 
 /**
@@ -1216,7 +1231,7 @@ func runInstall(args: []string): error {
  * `gecko.json` and `gecko-lock.json`.
  * @param { []string } args - names of the modules to update.
  */
-func runUpdate(args: []string): error {
+func RunUpdate(args: []string): error {
   var global, names, errArgs = parseGlobalArgs("update", args)
   if (errArgs != null) {
     return errArgs
@@ -1231,21 +1246,12 @@ func runUpdate(args: []string): error {
   if (len(args) == 0) {
     return domain.NewUsageError("gpm update requires at least one module name")
   }
-  var configPath, cfg, err = domain.FindConfig(".")
-  if (err != null) {
-    return err
-  }
-  var releaseLock: *store.LockHandle
-  cfg, releaseLock, err = lockProject(configPath)
-  if (err != null) {
-    return err
+  var configPath, cfg, lock, releaseLock, errLoad = loadProjectLock(true)
+  if (errLoad != null) {
+    return errLoad
   }
   defer releaseLock.Release()
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
-  }
-  domain.EnsureLockMaps(&lock)
+  gkmanifest.EnsureLockMaps(&lock)
   var cache = store.CacheRoot(configPath)
   var updated: []string = []
   var rawName: string
@@ -1286,10 +1292,10 @@ func runUpdate(args: []string): error {
   }
   pruneIndirectDependencies(&lock)
   var errWriteConfig: error
-  if (errWriteConfig = domain.WriteJSON(configPath, cfg); errWriteConfig != null) {
+  if (errWriteConfig = gkmanifest.WriteJSON(configPath, cfg); errWriteConfig != null) {
     return errWriteConfig
   }
-  return domain.SaveLock(domain.LockPathFor(configPath), lock)
+  return gkmanifest.SaveLock(gkmanifest.LockPathFor(configPath), lock)
 }
 
 /**
@@ -1297,7 +1303,7 @@ func runUpdate(args: []string): error {
  * shows name and locked/cached version per package.
  * @param { []string } args - optional `-g/--global` flag.
  */
-func runList(args: []string): error {
+func RunList(args: []string): error {
   var global, names, errArgs = parseGlobalArgs("list", args)
   if (errArgs != null) {
     return errArgs
@@ -1308,13 +1314,9 @@ func runList(args: []string): error {
   if (global) {
     return listGlobalDependencies()
   }
-  var configPath, cfg, err = domain.FindConfig(".")
-  if (err != null) {
-    return err
-  }
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
+  var _, cfg, lock, _, errLoad = loadProjectLock(false)
+  if (errLoad != null) {
+    return errLoad
   }
   var specs = domain.ConfigSpecs(cfg)
   var merged = domain.SortedMergedNames(specs, &lock)
@@ -1414,7 +1416,7 @@ func parseSearchArgs(args: []string): (opts: domain.SearchOptions, terms: []stri
  * needed — declared, locked and cached packages as local fallback.
  * @param { []string } args - terms + `--limit N`, `--json` flags.
  */
-func runSearch(args: []string): error {
+func RunSearch(args: []string): error {
   if (var proxyErr: error = registry.ProxyMode(); proxyErr != null) {
     return proxyErr
   }
@@ -1431,7 +1433,7 @@ func runSearch(args: []string): error {
   var path: string
   var project: *domain.Config
   var errFindConfig: error
-  if (path, project, errFindConfig = domain.FindConfig("."); errFindConfig == null) {
+  if (path, project, errFindConfig = gkmanifest.FindConfig("."); errFindConfig == null) {
     configPath, cfg = path, project
   }
   var response, searchErr = registry.FetchSearch(query, opts.Limit)
@@ -1465,7 +1467,7 @@ func runSearch(args: []string): error {
  * repository.
  * @param { []string } args - `module[@version]`; `-g` flag.
  */
-func runShow(args: []string): error {
+func RunShow(args: []string): error {
   var global, rest, errArgs = parseGlobalArgs("show", args)
   if (errArgs != null) {
     return errArgs
@@ -1479,13 +1481,9 @@ func runShow(args: []string): error {
   if (global) {
     return showGlobalDependency(rest[0])
   }
-  var configPath, cfg, err = domain.FindConfig(".")
-  if (err != null) {
-    return err
-  }
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
+  var configPath, cfg, lock, _, errLoad = loadProjectLock(false)
+  if (errLoad != null) {
+    return errLoad
   }
   var name = strings.TrimSuffix(rest[0], "/")
   var resolved: string
@@ -1524,7 +1522,7 @@ func runShow(args: []string): error {
  * locked/cached metadata as fallback; no gecko.json.
  * @param { []string } args - `module[@version]`.
  */
-func runInfo(args: []string): error {
+func RunInfo(args: []string): error {
   var global, names, errArgs = parseGlobalArgs("info", args)
   if (errArgs != null) {
     return errArgs
@@ -1547,14 +1545,14 @@ func runInfo(args: []string): error {
   var path: string
   var project: *domain.Config
   var err: error
-  if (path, project, err = domain.FindConfig("."); err == null) {
+  if (path, project, err = gkmanifest.FindConfig("."); err == null) {
     configPath, cfg = path, project
   }
   var lock: *domain.Lock
   if (cfg != null) {
     var loaded: domain.Lock
     var lockErr: error
-    if (loaded, lockErr = domain.LoadLock(configPath, cfg); lockErr == null) {
+    if (loaded, lockErr = gkmanifest.LoadLock(configPath, cfg); lockErr == null) {
       lock = &loaded
     }
   }
@@ -1694,7 +1692,7 @@ func searchLocal(configPath: string, cfg: *domain.Config, query: string): []doma
     var author, repo = registry.SearchAuthorRepo(name)
     results = append(results, domain.SearchResult{Name: name, Module: name, Version: spec, Author: author, Repo: repo})
   }
-  var lock, err = domain.LoadLock(configPath, cfg)
+  var lock, err = gkmanifest.LoadLock(configPath, cfg)
   if (err == null) {
     var nameLocked: string
     for (nameLocked of domain.AllLockedNames(&lock)) {
@@ -1794,10 +1792,10 @@ func verifyDependency(cache: string, name: string, dep: domain.Dependency): erro
 
 /**
  * Verifies checksums of the locked packages (or only the named ones) and
- * shows the vulnerability report; use `runAudit` to apply available fixes.
+ * shows the vulnerability report; use `RunAudit` to apply available fixes.
  * @param { []string } args - specific modules; `-g` flag.
  */
-func runVerify(args: []string): error {
+func RunVerify(args: []string): error {
   var global, names, errArgs = parseGlobalArgs("verify", args)
   if (errArgs != null) {
     return errArgs
@@ -1808,13 +1806,9 @@ func runVerify(args: []string): error {
   if (global) {
     return verifyGlobalDependencies(names)
   }
-  var configPath, cfg, err = domain.FindConfig(".")
-  if (err != null) {
-    return err
-  }
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
+  var configPath, cfg, lock, _, errLoad = loadProjectLock(false)
+  if (errLoad != null) {
+    return errLoad
   }
   var namesVerify = domain.AllLockedNames(&lock)
   if (len(names) > 0) {
@@ -1862,7 +1856,7 @@ func runVerify(args: []string): error {
  * `gecko-lock.json`.
  * @param { []string } args - specific modules; `-g` flag.
  */
-func runAudit(args: []string): error {
+func RunAudit(args: []string): error {
   var global, names, errArgs = parseGlobalArgs("audit", args)
   if (errArgs != null) {
     return errArgs
@@ -1873,20 +1867,11 @@ func runAudit(args: []string): error {
   if (global) {
     return auditGlobalDependencies(names)
   }
-  var configPath, cfg, err = domain.FindConfig(".")
-  if (err != null) {
-    return err
-  }
-  var releaseLock: *store.LockHandle
-  cfg, releaseLock, err = lockProject(configPath)
-  if (err != null) {
-    return err
+  var configPath, cfg, lock, releaseLock, errLoad = loadProjectLock(true)
+  if (errLoad != null) {
+    return errLoad
   }
   defer releaseLock.Release()
-  var lock, errLoadLock = domain.LoadLock(configPath, cfg)
-  if (errLoadLock != null) {
-    return errLoadLock
-  }
   var namesAudit = domain.AllLockedNames(&lock)
   if (len(names) > 0) {
     namesAudit = names
@@ -2044,8 +2029,8 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
     if (global) {
       writeErr = store.WriteGlobalLock(*lock)
     } else {
-      if (writeErr = domain.WriteJSON(configPath, cfg); writeErr == null) {
-        writeErr = domain.SaveLock(domain.LockPathFor(configPath), *lock)
+      if (writeErr = gkmanifest.WriteJSON(configPath, cfg); writeErr == null) {
+        writeErr = gkmanifest.SaveLock(gkmanifest.LockPathFor(configPath), *lock)
       }
     }
     if (writeErr != null) {
@@ -2064,7 +2049,7 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
  * with `-g`).
  * @param { []string } args - optional `-g` flag.
  */
-func runClean(args: []string): error {
+func RunClean(args: []string): error {
   var global, names, errArgs = parseGlobalArgs("clean", args)
   if (errArgs != null) {
     return errArgs
@@ -2075,7 +2060,7 @@ func runClean(args: []string): error {
   if (global) {
     return cleanGlobalCache()
   }
-  var configPath, _, err = domain.FindConfig(".")
+  var configPath, _, err = gkmanifest.FindConfig(".")
   if (err != null) {
     return err
   }
@@ -3210,7 +3195,7 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: I
   if (_, errStatModFile = os.Stat(modFile); errors.Is(errStatModFile, os.ErrNotExist)) {
     var moduleName = name
     if (strings.HasPrefix(moduleName, "git+") || strings.Contains(moduleName, "://") || strings.ContainsAny(moduleName, " \t\r\n\"'")) {
-      moduleName = "gecko.local/" + domain.Sanitize(moduleName)
+      moduleName = "gecko.local/" + gkmanifest.Sanitize(moduleName)
     }
     var content = "module " + moduleName + "\n\ngo 1.26\n"
     var errWriteModFile: error
@@ -3261,4 +3246,22 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: I
   return null
 }
 
-export { ExitCode, ExtractGlobal, ValidateCommandArgs }
+export {
+  ExitCode,
+  ExtractGlobal,
+  ValidateCommandArgs,
+  RunAdd,
+  RunAudit,
+  RunClean,
+  RunInfo,
+  RunInstall,
+  RunList,
+  RunNamedScript,
+  RunRemove,
+  RunScriptArgs,
+  RunSearch,
+  RunShow,
+  RunUpdate,
+  RunVerify,
+  RunVersion,
+}
