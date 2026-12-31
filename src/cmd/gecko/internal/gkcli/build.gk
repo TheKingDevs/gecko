@@ -527,11 +527,7 @@ func (s: *Service) buildCommand(args: []string, doRun: bool): error {
 	if (err = checkMainFunction(staged.units); err != null) {
 		return err
 	}
-	var mainDirs: []string
-	mainDirs, err = sourcefs.FindMainDirs(staged.work)
-	if (err != null) {
-		return err
-	}
+	var mainDirs: []string = staged.mainDirs
 	if (len(mainDirs) > 1) {
 		return error(`found ${len(mainDirs)} main packages; ${command} one explicit path at a time`)
 	}
@@ -1092,6 +1088,7 @@ interface StagedProject {
 	testFiles: []string
 	units: []SourceUnit
 	testUnits: []SourceUnit
+	mainDirs: []string
 	diag: frontend.DiagContext
 }
 
@@ -1552,9 +1549,13 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 	 * Sources are copied into the work module unchanged (never lowered to
 	 * .go); Go module dependencies keep their .go sources, which is the
 	 * compatibility boundary. Import validation above already rejected
-	 * unresolvable imports with native diagnostics.
+	 * unresolvable imports with native diagnostics. Main packages are
+	 * recorded from the parsed units and their staged destinations:
+	 * rescanning the staged tree with regexps after staging re-read
+	 * every file the frontend already parsed.
 	 */
 	var seenDestinations: map[string]bool = map[string]bool{}
+	var mainDirSet: map[string]bool = map[string]bool{}
 	var unit__gk2: SourceUnit
 	for (unit__gk2 of units) {
 		if (load.sourceRoot != "") {
@@ -1573,6 +1574,18 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 			return null, error(`sources collide at ${rel}`)
 		}
 		seenDestinations[destination] = true
+		if (frontend.PackageName(unit__gk2.file) == "main") {
+			var decl: frontend.FuncDecl
+			for (decl of frontend.FuncDecls(unit__gk2.file)) {
+				if (decl.Name == "main" && !decl.Receiver) {
+					var mainDir: string = filepath.ToSlash(filepath.Dir(rel))
+					if (mainDir == ".") {
+						mainDir = ""
+					}
+					mainDirSet[mainDir] = true
+				}
+			}
+		}
 		if (err = os.MkdirAll(filepath.Dir(destination), 0o755); err != null) {
 			return null, err
 		}
@@ -1734,6 +1747,12 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 	if (load.sourceRoot != "") {
 		buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_SHORT_LOCAL", "1")
 	}
+	var mainDirs: []string = []string{}
+	var mainDir: string
+	for (mainDir in mainDirSet) {
+		mainDirs = append(mainDirs, mainDir)
+	}
+	sort.Strings(mainDirs)
 	return &StagedProject{
 		load: load,
 		work: work,
@@ -1744,6 +1763,7 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 		testFiles: testFiles,
 		units: units,
 		testUnits: testUnits,
+		mainDirs: mainDirs,
 		diag: frontend.DiagContext{Sources: diagSources, Reverse: diagReverse, Classes: diagClasses, ModulePath: modulePath},
 	}, null
 }
