@@ -1814,6 +1814,9 @@ func (h *geckoInherit) exprType(x Expr) string {
 			return results[0]
 		}
 		if name, ok := x.Fun.(*Name); ok {
+			if geckoStringishBuiltinName(name.Value) {
+				return "string"
+			}
 			switch name.Value {
 			case "len", "cap":
 				return "int"
@@ -1831,8 +1834,6 @@ func (h *geckoInherit) exprType(x Expr) string {
 				}
 			case "error":
 				return "error"
-			case "print", "println", "quote", "input":
-				return "string"
 			case "inputInt":
 				return "int"
 			}
@@ -2951,14 +2952,6 @@ func methodBindName(info *geckoClassInfo, source string, exported bool) string {
  * ancestor qualifier disambiguates two ancestors with one source
  * name in different packages.
  */
-func (h *geckoInherit) upcastNameFor(sub, ancestor *geckoClassInfo) string {
-	name := "_geckoUpcast" + encodeName(sub.sourceName)
-	if ancestor.qualifier != "" {
-		name += encodeName(ancestor.qualifier)
-	}
-	return name + encodeName(ancestor.sourceName)
-}
-
 func upcastName(sub, ancestor *geckoClassInfo) string {
 	name := "_geckoUpcast" + encodeName(sub.sourceName)
 	if ancestor.qualifier != "" {

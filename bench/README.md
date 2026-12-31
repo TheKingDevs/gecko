@@ -25,5 +25,5 @@ python3 bench/perf.py --gecko ./bin/gecko --update-baseline bench/baseline.json
 ```
 
 The GitHub Actions workflow `.github/workflows/perf-regression.yml` runs this
-check on pushes, pull requests and manual dispatch, and uploads the generated
-report as an artifact.
+check on pushes to `master`, pull requests and manual dispatch, and uploads
+the generated report as an artifact.

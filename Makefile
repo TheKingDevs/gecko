@@ -152,7 +152,6 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
-	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Validating the native frontend test project...$(RESET)"
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the self-hosted CLI uses native diagnostics...$(RESET)"
 	@if grep -q 'fmt\.' src/cmd/gecko/gkmain/main.gk || grep -q 'import fmt from' src/cmd/gecko/gkmain/main.gk; then \
 		echo 'src/cmd/gecko/gkmain/main.gk still depends on fmt' >&2; \

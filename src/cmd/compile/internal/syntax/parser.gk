@@ -3542,12 +3542,13 @@ func (p: *Parser) embeddedTerm(): Expr {
 
 // ParameterDecl = [ IdentifierList ] [ "..." ] Type .
 /**
- * geckoBareTypeName reports whether a bare parameter-list name spells
- * a type rather than a parameter: a builtin type or a capitalized
- * class/shape name. Lowercase user types stay parameter names in
- * common mode, where "func(user)" declares an untyped parameter.
+ * geckoBuiltinTypeName reports whether name spells a builtin type,
+ * including the Gecko-only number alias and the any/error types.
+ * Convertible primitives alone are a smaller set (see the conversion
+ * case in geckoStaticType), and the const-expression case adds the
+ * min/max/real/imag/complex builtins, so neither reuses this.
  */
-func geckoBareTypeName(name: string): bool {
+func geckoBuiltinTypeName(name: string): bool {
 	switch (name) {
 	case "string", "number", "int", "int8", "int16", "int32", "int64",
 		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
@@ -3555,6 +3556,19 @@ func geckoBareTypeName(name: string): bool {
 		"complex64", "complex128": {
 		return true
 	}
+	}
+	return false
+}
+
+/**
+ * geckoBareTypeName reports whether a bare parameter-list name spells
+ * a type rather than a parameter: a builtin type or a capitalized
+ * class/shape name. Lowercase user types stay parameter names in
+ * common mode, where "func(user)" declares an untyped parameter.
+ */
+func geckoBareTypeName(name: string): bool {
+	if (geckoBuiltinTypeName(name)) {
+		return true
 	}
 	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
 }
@@ -4611,12 +4625,17 @@ func geckoCallNode(pos: Pos, fun: Expr, args: []Expr): *CallExpr {
 	return call
 }
 
-func geckoClosure(pos: Pos, body: []Stmt): Expr {
+/**
+ * geckoClosure wraps statements in an immediately invoked
+ * func() resultType ("any" for null-safety lowering, "error" for
+ * the error constructor), so the body can return early.
+ */
+func geckoClosure(pos: Pos, resultType: string, body: []Stmt): Expr {
 	var ft = new(FuncType)
 	ft.expr.node.pos = pos
 	var result = new(Field)
 	result.node.pos = pos
-	result.Type = NewName(pos, "any")
+	result.Type = NewName(pos, resultType)
 	ft.ResultList = []*Field{result}
 	var block = new(BlockStmt)
 	block.stmt.node.pos = pos
@@ -4708,13 +4727,6 @@ func geckoDefineV(pos: Pos, x: Expr): *AssignStmt {
 	return s
 }
 
-func geckoReturn(pos: Pos, x: Expr): *ReturnStmt {
-	var s = new(ReturnStmt)
-	s.stmt.node.pos = pos
-	s.Results = x
-	return s
-}
-
 func geckoIfThen(pos: Pos, cond: Expr, then: Stmt): *IfStmt {
 	var s = new(IfStmt)
 	s.stmt.node.pos = pos
@@ -4735,10 +4747,10 @@ func geckoIsNilCall(pos: Pos): Expr {
 func geckoCoalesce(pos: Pos, lhs: Expr, rhs: Expr): Expr {
 	var body = []Stmt{
 		geckoDefineV(pos, lhs),
-		geckoIfThen(pos, geckoIsNilCall(pos), geckoReturn(pos, rhs)),
-		geckoReturn(pos, NewName(pos, "_geckoV")),
+		geckoIfThen(pos, geckoIsNilCall(pos), geckoReturnNode(pos, rhs)),
+		geckoReturnNode(pos, NewName(pos, "_geckoV")),
 	}
-	return geckoClosure(pos, body)
+	return geckoClosure(pos, "any", body)
 }
 
 /**
@@ -4749,10 +4761,10 @@ func geckoCoalesce(pos: Pos, lhs: Expr, rhs: Expr): Expr {
 func geckoOptChain(pos: Pos, lhs: Expr, member: Expr): Expr {
 	var body = []Stmt{
 		geckoDefineV(pos, lhs),
-		geckoIfThen(pos, geckoIsNilCall(pos), geckoReturn(pos, NewName(pos, "nil"))),
-		geckoReturn(pos, member),
+		geckoIfThen(pos, geckoIsNilCall(pos), geckoReturnNode(pos, NewName(pos, "nil"))),
+		geckoReturnNode(pos, member),
 	}
-	return geckoClosure(pos, body)
+	return geckoClosure(pos, "any", body)
 }
 
 func geckoUnwrapPanic(pos: Pos): Stmt {
@@ -4771,9 +4783,9 @@ func geckoUnwrap(pos: Pos, lhs: Expr): Expr {
 	var body = []Stmt{
 		geckoDefineV(pos, lhs),
 		geckoIfThen(pos, geckoIsNilCall(pos), geckoUnwrapPanic(pos)),
-		geckoReturn(pos, geckoCallNode(pos, NewName(pos, "_geckoUnwrap"), []Expr{NewName(pos, "_geckoV")})),
+		geckoReturnNode(pos, geckoCallNode(pos, NewName(pos, "_geckoUnwrap"), []Expr{NewName(pos, "_geckoV")})),
 	}
-	return geckoClosure(pos, body)
+	return geckoClosure(pos, "any", body)
 }
 
 /**
@@ -4788,9 +4800,9 @@ func geckoUnwrapChain(pos: Pos, lhs: Expr, member: Expr): Expr {
 	var body = []Stmt{
 		geckoDefineV(pos, lhs),
 		geckoIfThen(pos, geckoIsNilCall(pos), geckoUnwrapPanic(pos)),
-		geckoReturn(pos, member),
+		geckoReturnNode(pos, member),
 	}
-	return geckoClosure(pos, body)
+	return geckoClosure(pos, "any", body)
 }
 
 // geckoTernary lowers `cond ? then : else` to a helper call.
@@ -5698,6 +5710,37 @@ func (p: *Parser) geckoTemplateLit(lit: *BasicLit): Expr {
 	return result
 }
 
+/**
+ * geckoPrintFamilyName reports whether name is a print/input-family
+ * builtin whose calls the visitor collects and the lowering pass
+ * rewrites. The argument-position case in geckoPrintRoleOf adds
+ * string/error (a superset) and the throw case keeps print/println
+ * alone, so neither reuses this.
+ */
+func geckoPrintFamilyName(name: string): bool {
+	switch (name) {
+	case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt": {
+		return true
+	}
+	}
+	return false
+}
+
+/**
+ * geckoStringishBuiltinName reports whether a builtin call is
+ * treated as a string value: the static-type and expr-type checks
+ * type it string and geckoStringish accepts it. readLine/parseInt
+ * return pairs and inputInt an int, so they stay out.
+ */
+func geckoStringishBuiltinName(name: string): bool {
+	switch (name) {
+	case "print", "println", "quote", "input": {
+		return true
+	}
+	}
+	return false
+}
+
 const geckoPrintOutput = 0
 const geckoPrintString = 1
 const geckoPrintErrorContext = 2
@@ -5816,18 +5859,14 @@ func (v: *GeckoPrintVisitor) Visit(n: Node): Visitor {
 				var pc = new(GeckoPrintCall)
 				pc.call = node
 				pc.parents = append(pc.parents, v.stack...)
-				switch (id.Value) {
-				case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt": {
+				if (geckoPrintFamilyName(id.Value)) {
 					v.calls = append(v.calls, pc)
-				}
-				case "error": {
+				} else if (id.Value == "error") {
 					v.errorCalls = append(v.errorCalls, pc)
-				}
-				case "_geckoThrow": {
+				} else if (id.Value == "_geckoThrow") {
 					// Placeholder produced by geckoThrowStmt for a throw
 					// statement; lowered to panic below.
 					v.throwCalls = append(v.throwCalls, pc)
-				}
 				}
 			}
 		}
@@ -6703,15 +6742,7 @@ func geckoExpectedBrace(expected: Expr): bool {
 		return true
 	}
 	if (var name, ok = typ.(*Name); ok) {
-		switch (name.Value) {
-		case "string", "int", "int8", "int16", "int32", "int64",
-			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
-			"byte", "rune", "float32", "float64", "bool",
-			"number", "any", "error", "complex64", "complex128": {
-			return false
-		}
-		}
-		return true
+		return !geckoBuiltinTypeName(name.Value)
 	}
 	return false
 }
@@ -10086,14 +10117,14 @@ func (v: *GeckoPrintVisitor) geckoStaticType(x: Expr, parents: []Node, pos: Pos)
 						return typ
 					}
 				}
+				if (geckoStringishBuiltinName(id.Value)) {
+					return "string"
+				}
 				switch (id.Value) {
 				case "_geckoPrintArg", "_geckoEvalArg": {
 					if (len(call.ArgList) == 1) {
 						return v.geckoStaticType(call.ArgList[0], parents, pos)
 					}
-				}
-				case "quote", "input", "print", "println": {
-					return "string"
 				}
 				case "inputInt": {
 					return "int"
@@ -10384,12 +10415,8 @@ func (v: *GeckoPrintVisitor) geckoStringish(expr: Expr, parents: []Node, pos: Po
 		var call, ok = expr.(*CallExpr)
 		if (ok) {
 			var id, isName = call.Fun.(*Name)
-			if (isName) {
-				switch (id.Value) {
-				case "print", "println", "quote", "input": {
-					return true
-				}
-				}
+			if (isName && geckoStringishBuiltinName(id.Value)) {
+				return true
 			}
 			var sel, isSelector = call.Fun.(*SelectorExpr)
 			if (isSelector) {
@@ -10889,26 +10916,6 @@ func geckoAnySlice(pos: Pos, elems: []Expr): Expr {
 	return lit
 }
 
-// geckoErrorClosure wraps statements returning an error in an
-// immediately invoked func() error.
-func geckoErrorClosure(pos: Pos, body: []Stmt): Expr {
-	var ft = new(FuncType)
-	ft.expr.node.pos = pos
-	var result = new(Field)
-	result.node.pos = pos
-	result.Type = NewName(pos, "error")
-	ft.ResultList = []*Field{result}
-	var block = new(BlockStmt)
-	block.stmt.node.pos = pos
-	block.List = body
-	block.Rbrace = pos
-	var lit = new(FuncLit)
-	lit.expr.node.pos = pos
-	lit.Type = ft
-	lit.Body = block
-	return geckoCallNode(pos, lit, null)
-}
-
 /**
  * geckoErrorTemplateCall builds the error for a message template whose
  * interpolations were bound by GeckoTemplateRewrite, plus any explicit
@@ -10932,8 +10939,8 @@ func geckoErrorTemplateCall(pos: Pos, rw: *GeckoTemplateRewrite, message: Expr, 
 		}
 	}
 	var result = geckoCallNode(pos, NewName(pos, "_geckoErrorTemplate"), []Expr{message, geckoAnySlice(pos, rw.candidates), geckoAnySlice(pos, restNames)})
-	body = append(body, geckoReturn(pos, result))
-	return geckoErrorClosure(pos, body)
+	body = append(body, geckoReturnNode(pos, result))
+	return geckoClosure(pos, "error", body)
 }
 
 /**
@@ -11170,15 +11177,11 @@ func geckoLowerPrints(p: *Parser, f: *File): (lowered: bool, needsFmt: bool) {
 			if (!ok) {
 				continue
 			}
-			switch (id.Value) {
-			case "print", "println", "quote", "input", "readLine", "inputInt", "parseInt": {
-				lowered = true
-			}
-			default {
+			if (!geckoPrintFamilyName(id.Value)) {
 				// Already consumed by throw lowering.
 				continue
 			}
-			}
+			lowered = true
 			if (id.Value == "input" || id.Value == "readLine" || id.Value == "inputInt" || id.Value == "parseInt") {
 				/**
 				 * The native input family: input(prompt?) is a line or a
@@ -11664,7 +11667,7 @@ func (t: *GeckoTryTransform) escape(pos: Pos, pre: []Stmt, stmt: Stmt): Stmt {
 	}
 	list = append(list,
 		geckoAssignNode(pos, NewName(pos, t.actionName), geckoIntLit(pos, action.code)),
-		geckoReturn(pos, null))
+		geckoReturnNode(pos, null))
 	return geckoBlockNode(pos, list)
 }
 
@@ -11689,13 +11692,13 @@ func (t: *GeckoTryTransform) transformReturn(s: *ReturnStmt): Stmt {
 	}
 	if (t.frame == null) {
 		t.p.errorAt(pos, "return inside try outside a function")
-		return t.escape(pos, null, geckoReturn(pos, null))
+		return t.escape(pos, null, geckoReturnNode(pos, null))
 	}
 	if (t.frame.ctor) {
 		if (len(exprs) > 0) {
 			t.p.errorAt(pos, "constructor cannot return a value")
 		}
-		return t.escape(pos, null, geckoReturn(pos, NewName(pos, "_geckoThis")))
+		return t.escape(pos, null, geckoReturnNode(pos, NewName(pos, "_geckoThis")))
 	}
 	var names = t.frame.geckoEnsureResults(t.p, exprs, pos)
 	var pre: []Stmt
@@ -11714,7 +11717,7 @@ func (t: *GeckoTryTransform) transformReturn(s: *ReturnStmt): Stmt {
 			pre = append(pre, geckoAssignNode(pos, NewName(pos, names[i]), exprs[i]))
 		}
 	}
-	return t.escape(pos, pre, geckoReturn(pos, null))
+	return t.escape(pos, pre, geckoReturnNode(pos, null))
 }
 
 // geckoTryFindLabel reports whether a scope in this clause carries
@@ -16924,6 +16927,9 @@ func (h: *GeckoInherit) exprType(x: Expr): string {
 				return results[0]
 			}
 			if (var name, ok = x.Fun.(*Name); ok) {
+				if (geckoStringishBuiltinName(name.Value)) {
+					return "string"
+				}
 				switch (name.Value) {
 				case "len", "cap": {
 					return "int"
@@ -16944,9 +16950,6 @@ func (h: *GeckoInherit) exprType(x: Expr): string {
 				}
 				case "error": {
 					return "error"
-				}
-				case "print", "println", "quote", "input": {
-					return "string"
 				}
 				case "inputInt": {
 					return "int"
@@ -18158,14 +18161,6 @@ func methodBindName(info: *GeckoClassInfo, source: string, exported: bool): stri
  * ancestor qualifier disambiguates two ancestors with one source
  * name in different packages.
  */
-func (h: *GeckoInherit) upcastNameFor(sub: *GeckoClassInfo, ancestor: *GeckoClassInfo): string {
-	var name = "_geckoUpcast" + encodeName(sub.sourceName)
-	if (ancestor.qualifier != "") {
-		name += encodeName(ancestor.qualifier)
-	}
-	return name + encodeName(ancestor.sourceName)
-}
-
 func upcastName(sub: *GeckoClassInfo, ancestor: *GeckoClassInfo): string {
 	var name = "_geckoUpcast" + encodeName(sub.sourceName)
 	if (ancestor.qualifier != "") {

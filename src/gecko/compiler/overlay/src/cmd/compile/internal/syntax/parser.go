@@ -2689,16 +2689,30 @@ func (p *parser) embeddedTerm() Expr {
 }
 
 // ParameterDecl = [ IdentifierList ] [ "..." ] Type .
-// geckoBareTypeName reports whether a bare parameter-list name spells
-// a type rather than a parameter: a builtin type or a capitalized
-// class/shape name. Lowercase user types stay parameter names in
-// common mode, where "func(user)" declares an untyped parameter.
-func geckoBareTypeName(name string) bool {
+/**
+ * geckoBuiltinTypeName reports whether name spells a builtin type,
+ * including the Gecko-only number alias and the any/error types.
+ * Convertible primitives alone are a smaller set (see the conversion
+ * case in geckoStaticType), and the const-expression case adds the
+ * min/max/real/imag/complex builtins, so neither reuses this.
+ */
+func geckoBuiltinTypeName(name string) bool {
 	switch name {
 	case "string", "number", "int", "int8", "int16", "int32", "int64",
 		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
 		"bool", "byte", "rune", "float32", "float64", "error", "any",
 		"complex64", "complex128":
+		return true
+	}
+	return false
+}
+
+// geckoBareTypeName reports whether a bare parameter-list name spells
+// a type rather than a parameter: a builtin type or a capitalized
+// class/shape name. Lowercase user types stay parameter names in
+// common mode, where "func(user)" declares an untyped parameter.
+func geckoBareTypeName(name string) bool {
+	if geckoBuiltinTypeName(name) {
 		return true
 	}
 	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'

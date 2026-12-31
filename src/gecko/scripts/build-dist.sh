@@ -120,6 +120,10 @@ bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$toolchain" >/dev/null
 # lib/fips140 has no repository counterpart and stays as copied.
 rm -rf "$toolchain/lib/time" "$toolchain/lib/wasm"
 cp -a --no-preserve=ownership "$root/lib/time" "$root/lib/wasm" "$toolchain/lib/"
+# Only zoneinfo.zip is read at runtime ($GKROOT/lib/time/zoneinfo.zip);
+# the archive's maintainer files stay in the repository, not the dist.
+rm -f "$toolchain/lib/time/update.bash" "$toolchain/lib/time/mkzip.gk" \
+	"$toolchain/lib/time/README"
 # Devel reference trees have no VERSION file; stamp the pinned version so
 # `gecko env` reports the real toolchain version.
 if [[ ! -f "$toolchain/VERSION" ]]; then
