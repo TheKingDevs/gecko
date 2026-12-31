@@ -1,4 +1,16 @@
-# Gecko
+<p align="center">
+  <img src="doc/assets/gecko-logo.jpg" alt="Logo do Gecko: lagartixa verde sobre a letra G" width="240">
+</p>
+
+<h1 align="center">Gecko</h1>
+
+<p align="center"><strong>Escreva. Execute. Crie.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/TheKingDevs/gecko/actions/workflows/test.yml"><img src="https://github.com/TheKingDevs/gecko/actions/workflows/test.yml/badge.svg?branch=master" alt="Test"></a>
+  <a href="https://github.com/TheKingDevs/gecko/actions/workflows/perf-regression.yml"><img src="https://github.com/TheKingDevs/gecko/actions/workflows/perf-regression.yml/badge.svg?branch=master" alt="Performance regression"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--style-green" alt="Licença estilo BSD"></a>
+</p>
 
 Gecko é uma linguagem de programação compilada, de propósito geral, com
 classes, imports no estilo ES e inferência de tipos. Um programa `.gk`
@@ -11,7 +23,8 @@ instalar e sem Go na máquina de quem compila ou de quem executa.
   pública e de `internal/*`, mais `gecko/test`
   ([lista](src/gecko/compiler/migrated-std.txt), 333 entradas).
 - **Dependências do ecossistema Go.** `gpm add` instala módulos Go pelo
-  proxy público, com verificação de checksum, e compila o código `.go`
+  proxy público, verificando as assinaturas Ed25519 e ML-DSA-44 do
+  log de checksums e a prova de inclusão, e compila o código `.go`
   junto com o seu `.gk`. `gpm verify` re-hasheia o cache e consulta o OSV.
 - **Dois modos de tipagem.** `common` infere os tipos; `typed` exige
   anotação explícita (`: Tipo`). Os dois produzem a mesma saída.
@@ -57,7 +70,11 @@ func main() {
 }
 ```
 
-## Comece em 1 minuto
+## Instalação
+
+Ainda não há release publicada: hoje o Gecko se instala a partir do
+código-fonte, com os comandos abaixo. Quando a primeira release sair,
+esta seção passa a apontar para ela.
 
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
@@ -175,12 +192,39 @@ referência é o `go1.28rc1`, o release candidate do Go 1.28 em freeze
 (pin em `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o 1.28 final
 sair, o pin sobe.
 
+## Documentação
+
+- [Sintaxe da linguagem](doc/gecko-syntax.md)
+- [Testes](doc/gecko-testing.md) — `*.test.gk`, `describe`/`it`/`expect`
+- [Diagnósticos](doc/gecko-diagnostics.md) — códigos estáveis e saída JSON
+- [Toolchain e distribuição](doc/gecko-toolchain.md) — build, bootstrap,
+  variáveis `GK*`, gates de validação
+- [Exemplos](examples) e [diagramas](diagrams)
+- [Notas da próxima versão](doc/next)
+
 ## Contribuindo
 
 Leia [CONTRIBUTING.md](CONTRIBUTING.md). Bugs e propostas em
 [issues](https://github.com/TheKingDevs/gecko/issues), dúvidas em
 [discussions](https://github.com/TheKingDevs/gecko/discussions).
 
-Gecko é derivado do Go upstream — créditos a The Go Authors e Google LLC.
-Licença estilo BSD em [LICENSE](LICENSE); veja também [PATENTS](PATENTS).
-Organização [TheKingDevs](https://github.com/TheKingDevs), autor alisson farias.
+## Segurança
+
+Vulnerabilidades são reportadas de forma privada, nunca em issue pública:
+veja [SECURITY.md](SECURITY.md). Até a primeira release, só a `master`
+recebe correções.
+
+## Licença
+
+Copyright 2026 The Gecko Authors (alisson farias and TheKingDevs) —
+"The Gecko Authors" é o nome coletivo dos titulares do Gecko,
+alisson farias e a organização
+[TheKingDevs](https://github.com/TheKingDevs).
+
+O código escrito para o Gecko é distribuído sob a licença estilo BSD
+de três cláusulas em [LICENSE](LICENSE). Porções derivadas do projeto
+Go (https://github.com/golang/go), Copyright 2009 The Go Authors e
+Google LLC, permanecem sob a mesma licença, com o aviso de patentes em
+[PATENTS](PATENTS). Componentes vendorizados e de terceiros mantêm os
+titulares e licenças próprios. A atribuição por origem de cada arquivo
+está detalhada em [LICENSE](LICENSE) e [NOTICE](NOTICE).
