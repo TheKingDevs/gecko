@@ -822,6 +822,15 @@ func main() {
 	println(x)
 }
 ' "error[GK1001]: ':=' is not Gecko syntax" '"code":"GK1001","message":"'"'"':='"'"' is not Gecko syntax'
+diag_case any-unresolved 'package main
+
+func pick(flag) {
+	if (flag) { return 1 }
+	return "um"
+}
+
+func main() { println(pick(true) + 1) }
+' 'error[GK1024]: cannot combine any and int in pick(true) + 1: one side is any, so its type was never declared or resolved; annotate the parameter or result it comes from' '"code":"GK1024","message":"cannot combine any and int in pick(true) + 1: one side is any'
 # Multiple driver errors: JSON is one object per line.
 printf 'package main\n\nfunc main() {\n\tprintln(nope)\n\tprintln(alsono)\n}\n' >"$proj/main.gk"
 out="$(run_gecko "$proj" build -json 2>&1)"
