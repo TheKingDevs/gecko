@@ -7,10 +7,19 @@
 <h1 align="center">Gecko</h1>
 
 <p align="center">
-  <strong>Linguagem de backend fácil, rápida e multiplataforma.</strong><br>
-  Um programa <code>.gk</code> compila para um executável nativo — sem
-  interpretador, sem runtime para instalar e sem Go na máquina de quem
-  compila ou de quem executa.
+  <strong>Linguagem de backend fácil, rápida e multiplataforma.</strong>
+</p>
+
+<p align="center">
+  <a href="#comece-agora">Comece agora</a> ·
+  <a href="#exemplos">Exemplos</a> ·
+  <a href="doc/gecko-syntax.md">Sintaxe</a> ·
+  <a href="doc/gecko-testing.md">Testes</a> ·
+  <a href="doc/gecko-toolchain.md">Arquitetura</a>
+</p>
+
+<p align="center">
+  Português · <a href="README-EN.md">English</a>
 </p>
 
 <p align="center">
@@ -19,33 +28,87 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--style-green" alt="Licença estilo BSD"></a>
 </p>
 
-O Gecko nasceu do compilador do Go e está saindo do ecossistema Go rumo
-à independência: sintaxe própria com classes, herança, imports no estilo
-ES, inferência de tipos, null-safety com fluxo, enum nominal com switch
-exaustivo e erro como valor. A compatibilidade com módulos Go é uma
-ponte — dependências `.go` compilam junto com o seu `.gk` —, não o
-destino.
+> [!WARNING]
+> **Ainda não há release publicada.** Hoje o Gecko se instala a partir do
+> código-fonte, a referência interna é um release candidate
+> (`go1.28rc1`) e só a `master` recebe correções. A linguagem já
+> compila e roda programas reais; a compatibilidade ainda pode mudar
+> antes da primeira release.
 
-- **Backend pronto na stdlib.** 332 pacotes escritos em Gecko, incluindo
-  `net/http`, `crypto/tls` e `encoding/json`, mais `gecko/test`
-  ([lista](src/gecko/compiler/migrated-std.txt)). Deploy é um binário só.
-- **Dois modos de tipagem.** `common` infere os tipos; `typed` exige
-  anotação explícita (`: Tipo`). Os dois produzem a mesma saída.
-- **Dependências verificadas.** `gpm add` instala módulos pelo proxy
-  público conferindo as assinaturas Ed25519 e ML-DSA-44 do log de
-  checksums e a prova de inclusão; o build nunca busca rede.
+Um programa `.gk` compila para um executável nativo — sem
+interpretador, sem runtime para instalar e sem Go na máquina de quem
+compila ou de quem executa. O Gecko nasceu do compilador do Go e está
+saindo do ecossistema Go rumo à independência: a compatibilidade com
+módulos Go é uma ponte — dependências `.go` compilam junto com o seu
+`.gk` —, não o destino.
+
+- **Sintaxe própria, tipagem em dois modos.** Classes com herança,
+  imports no estilo ES, null-safety com fluxo, enum nominal com switch
+  exaustivo e erro como valor. No modo `common` os tipos são
+  inferidos; no `typed`, a anotação (`: Tipo`) é explícita. Os dois
+  produzem a mesma saída.
+- **Backend pronto na stdlib.** 332 pacotes escritos em Gecko,
+  incluindo `net/http`, `crypto/tls` e `encoding/json`, mais
+  `gecko/test` ([lista](src/gecko/compiler/migrated-std.txt)). Deploy é
+  um binário só.
+- **Dependências verificadas, build sem rede.** `gpm add` instala
+  módulos pelo proxy público conferindo as assinaturas Ed25519 e
+  ML-DSA-44 do log de checksums e a prova de inclusão; depois disso o
+  build consome só o que já foi instalado e verificado.
+- **Diagnósticos que ensinam.** Códigos estáveis (`GK1001`…), contexto
+  com a linha do erro e saída JSON para ferramentas — o mesmo modelo
+  alimenta o terminal e o editor.
 - **Cross-compile por variável de ambiente.** `GKOS`/`GKARCH` geram
   binários para Windows, macOS, Linux, BSD, plan9, js/wasm e outros
   alvos (dependências com cgo exigem compilador C do alvo).
-- **Ferramentas no mesmo binário.** `gecko build/run/test/fmt/cache`,
-  diagnósticos com códigos estáveis e saída JSON, e `gecko-lsp` com
-  diagnósticos, hover e go-to-definition no editor.
+- **Ferramentas na mesma distribuição.** `gecko build/run/test/fmt/
+  cache`, o gerenciador `gpm` e o `gecko-lsp` com diagnósticos, hover
+  e go-to-definition no editor.
 
-[English version](README-EN.md) ·
-[Exemplos](examples) ·
-[Sintaxe](doc/gecko-syntax.md) ·
-[Testes](doc/gecko-testing.md) ·
-[Arquitetura](doc/gecko-toolchain.md)
+## Comece agora
+
+Rode no terminal:
+
+```sh
+git clone https://github.com/TheKingDevs/gecko.git
+cd gecko
+make bootstrap                 # uma vez: árvore de referência pinada
+export PATH="$PWD/.bootstrap/go-tip/bin:$PATH"
+make dist                      # distribuição autocontida em dist/gecko
+export PATH="$PWD/dist/gecko/bin:$PATH"
+
+mkdir hello && cd hello
+gpm init -y                    # cria gecko.json + main.gk
+# substitua main.gk pelo primeiro exemplo abaixo
+gecko run                      # compila e executa
+gecko build -o hello           # binário nativo, sem Go na máquina
+GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
+```
+
+| Etapa | Precisa de |
+| --- | --- |
+| `make bootstrap` (uma vez) | Go estável 1.26.0+, git e rede |
+| `make dist` | a árvore pinada do passo anterior |
+| Usar a distribuição (`bin/gecko`, `bin/gpm`, `bin/gecko-lsp`, `libexec/gecko`) | nada: sem Go, Python ou bash |
+| Cross-compile | `GKOS`/`GKARCH`; compilador C do alvo só se uma dependência usar cgo |
+
+Go só entra no bootstrap interno: um Go estável sozinho não builda a
+distribuição, e o preflight diz isso antes de tocar em qualquer
+arquivo. Com uma distribuição Gecko anterior,
+`GKBOOTSTRAP=/caminho/da/distribuicao make build` dispensa os dois.
+Quando a primeira release sair, esta seção passa a apontar para ela.
+
+## Exemplos
+
+Cole um exemplo em `main.gk` no projeto criado acima e rode
+`gecko run`. A suíte completa, validada por `check.sh`, fica em
+[`examples`](examples): pares em [`common/`](examples/common)
+(inferido) e [`typed/`](examples/typed) (explícito), variantes com
+anotação obrigatória em [`annotated/`](examples/annotated), projetos
+completos em [`projects/`](examples/projects) e diagnósticos inválidos
+documentados em `invalid/`.
+
+### Um servidor em um binário
 
 ```gk
 package main
@@ -74,37 +137,91 @@ func main() {
 }
 ```
 
-## Instalação
+### Enum que o switch confere inteiro
 
-Ainda não há release publicada: hoje o Gecko se instala a partir do
-código-fonte. Quando a primeira release sair, esta seção passa a
-apontar para ela.
+`enum` é nominal: não é `int` nem `string`, e um `switch` sem uma
+variante não compila — o diagnóstico nomeia a que falta.
 
-```sh
-git clone https://github.com/TheKingDevs/gecko.git
-cd gecko
-make bootstrap                 # once: pinned reference tree (stable Go 1.26.0+ + git + network)
-export PATH="$PWD/.bootstrap/go-tip/bin:$PATH"
-make dist                      # self-contained distribution in dist/gecko
-export PATH="$PWD/dist/gecko/bin:$PATH"
+```gk
+package main
 
-mkdir hello && cd hello
-gpm init -y                    # creates gecko.json + main.gk
-# replace main.gk with the program above
-gecko run                      # compile and run
-gecko build -o hello           # native binary, no Go on the machine
-GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
+enum Status {
+	Active
+	Paused
+	Closed
+}
+
+func label(current) {
+	switch (current) {
+		case Status.Active: {
+			return "ativo"
+		}
+		case Status.Paused: {
+			return "pausado"
+		}
+		case Status.Closed: {
+			return "fechado"
+		}
+	}
+}
+
+func main() {
+	println(Status.Active, label(Status.Paused))
+}
 ```
 
-Go só entra no bootstrap interno: `make bootstrap` usa um Go estável
-1.26.0 ou mais novo para construir a árvore pinada, e um Go estável
-sozinho não builda a distribuição (o preflight diz isso antes de tocar
-em qualquer arquivo). Com uma distribuição Gecko anterior,
-`GKBOOTSTRAP=/caminho/da/distribuicao make build` dispensa os dois.
-Quem recebe a distribuição — `bin/gecko`, `bin/gpm`, `bin/gecko-lsp` e
-`libexec/gecko` — não precisa de Go, Python nem bash para buildar.
+### Ausência sem panic
 
-## Performance
+`User?` é o contrato seguro: `?.` atravessa a ausência e `??` dá o
+valor padrão, sem checagem manual em cada uso.
+
+```gk
+package main
+
+class User {
+	constructor(public name: string) {}
+}
+
+func find(id: int): User? {
+	if (id == 1) {
+		return new User("bia")
+	}
+	return null
+}
+
+func main() {
+	println(find(1)?.name ?? "sem usuário")
+	println(find(2)?.name ?? "sem usuário")
+}
+```
+
+## Stdlib pronta para backend
+
+A biblioteca padrão vive neste repositório, escrita em Gecko, e viaja
+dentro da distribuição — não há pacote para baixar antes do primeiro
+servidor.
+
+| Área | Pacotes |
+| --- | --- |
+| Rede e HTTP | `net/http`, `net`, `net/url`, `net/smtp` |
+| Criptografia e TLS | `crypto/tls`, `crypto/x509`, `crypto/sha256`, `crypto/ed25519` |
+| Dados | `encoding/json`, `encoding/xml`, `database/sql`, `encoding/csv` |
+| Texto e arquivos | `strings`, `regexp`, `os`, `io/fs`, `path/filepath` |
+| Concorrência | goroutines e canais da linguagem, `sync`, `context` |
+| Testes | `gecko/test` — `describe`/`it`/`expect` em `*.test.gk` |
+
+### Ferramentas
+
+| Comando | O que faz |
+| --- | --- |
+| `gecko build` / `run` / `test` | compila, executa e testa; `-fast` é tier de desenvolvimento só em run/test |
+| `gecko fmt` | formata o código no estilo canônico |
+| `gecko cache info` / `clean` | mostra e limpa os caches de build |
+| `gpm init` / `add` / `install` | cria o projeto e instala dependências verificadas |
+| `gpm run <script>` | roda os scripts do manifesto |
+| `gecko-lsp` | diagnósticos, hover e go-to-definition no editor |
+
+### Performance
 
 Só número medido, com metodologia: fixtures do CI
 ([`bench/baseline.json`](bench/baseline.json), 60 runs, mediana, saída
@@ -116,15 +233,20 @@ idêntica por SHA256 nos três modos, reproduzível com
 | http-loopback | 3,81 ms | **3,32 ms** | 3,34 ms | 6,8 MB |
 | map-heavy | 2,70 ms | **2,35 ms** | 2,37 ms | 2,0 MB |
 
-## Exemplos
+## Segurança, sem prometer o que não fecha
 
-[`examples`](examples) traz pares em [`common/`](examples/common)
-(inferido) e [`typed/`](examples/typed) (explícito), variantes com
-anotação obrigatória em [`annotated/`](examples/annotated), projetos
-completos em [`projects/`](examples/projects) e diagnósticos inválidos
-documentados em `invalid/` — a suíte inteira é validada por
-`check.sh`. Diagramas de arquitetura, build e bootstrap ficam em
-[`diagrams/`](diagrams).
+- **Download verificado, build offline.** O `gpm` confere as duas
+  assinaturas do log de checksums e a prova de inclusão a cada
+  download; o build nunca busca rede e falha fechado se uma
+  dependência do lock não estiver instalada.
+- **Sandbox opt-in de filesystem.** `gecko test -sandbox` e
+  `gpm run -sandbox <nome>` confinam o processo ao projeto via
+  Landlock (Linux), falhando fechado onde o kernel não suporta. É
+  confinamento de arquivo, **não de rede**: regra de rede do Landlock
+  é TCP clássico por porta e o MPTCP atravessa, então nenhuma
+  promessa de rede é feita aqui.
+- **Vulnerabilidades** são reportadas de forma privada, nunca em
+  issue pública: veja [SECURITY.md](SECURITY.md).
 
 ## Estado do projeto
 
@@ -142,6 +264,17 @@ a referência é o `go1.28rc1` (pin em
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o Go 1.28 final
 sair, o pin sobe.
 
+## Repositório
+
+| Diretório | Conteúdo |
+| --- | --- |
+| [`examples/`](examples) | programas pequenos e projetos completos, validados por `check.sh` |
+| [`doc/`](doc) | sintaxe, testes, diagnósticos, toolchain e notas da próxima versão |
+| [`src/`](src) | CLI, `gpm`, compilador e stdlib em Gecko |
+| [`tools/gecko-lsp/`](tools/gecko-lsp) | servidor de linguagem para editores |
+| [`bench/`](bench) | fixtures e baseline do gate de performance |
+| [`diagrams/`](diagrams) | arquitetura, build e bootstrap em diagramas |
+
 ## Documentação
 
 - [Sintaxe da linguagem](doc/gecko-syntax.md)
@@ -156,12 +289,6 @@ sair, o pin sobe.
 Leia [CONTRIBUTING.md](CONTRIBUTING.md). Bugs e propostas em
 [issues](https://github.com/TheKingDevs/gecko/issues), dúvidas em
 [discussions](https://github.com/TheKingDevs/gecko/discussions).
-
-## Segurança
-
-Vulnerabilidades são reportadas de forma privada, nunca em issue
-pública: veja [SECURITY.md](SECURITY.md). Até a primeira release, só a
-`master` recebe correções.
 
 ## Licença e marca
 
