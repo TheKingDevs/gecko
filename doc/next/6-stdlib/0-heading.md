@@ -43,3 +43,19 @@ no longer fail on files that declare an enum. Malformed enums (a
 duplicate or lowercase variant, a variant carrying a value, an empty
 variant list) are parse errors teaching the plain spelling, matching
 the compiler.
+
+On Linux, `syscall.SysProcAttr` carries the Landlock fields inherited
+from the pinned tree (`UseLandlock`, `LandlockFD`, `LandlockFlags`,
+plus `NoNewPrivs`): a subprocess can be placed under a Landlock policy
+before exec while the parent keeps its rights. The caller builds the
+ruleset and passes its file descriptor; the standard library ships no
+ruleset builder. Read the network side narrowly: Landlock network
+rules are port-based and cover classic TCP (UDP and on-disk UNIX
+sockets only on newer kernel ABIs), and an MPTCP connection is not
+covered by a TCP rule — verified on Linux 7.0 (ABI 8), where a confined
+child was refused file access outside its ruleset and a classic TCP
+dial, and still connected over MPTCP. Filesystem rules are the strong
+side; do not present a Landlock policy as network confinement. The
+toolchain itself does not sandbox its subprocesses: build, test, `gpm`
+scripts and the confined `git` clone rely on the graph, environment
+and host pinning described in the tools notes, not on Landlock.
