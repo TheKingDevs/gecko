@@ -241,3 +241,17 @@ with the latest head accepted on the machine. A tampered or
 unverifiable answer fails the install closed and is never cached;
 TLS alone no longer authenticates sums. `GKSUMDB=off` stays the
 explicit opt-out.
+
+### Filesystem sandbox for scripts and tests {#sandbox}
+
+`gecko test -sandbox` and `gpm run -sandbox <name>` (plus the
+`start`/`dev`/`build` shorthands) confine the executed code to the
+filesystem with a Landlock policy on Linux: the project, staging and a
+declared temp directory stay writable, the system stays readable and
+executable, and every other path is denied. `-sandbox-allow dir`
+(repeatable) declares an extra writable root such as a cache. The
+opt-in is never the default and preparation is strict — a kernel
+without Landlock, or a non-Linux platform, refuses to run instead of
+running unconfined. The network is not restricted: Landlock network
+rules are per-port classic TCP and MPTCP crosses them, so this is
+filesystem confinement, not network confinement.

@@ -103,6 +103,7 @@ gecko test pricing/pricing.test.gk  # one test file
 gecko test -name "empty cart"       # cases whose name contains the text
 gecko test -timeout 30s             # per Test<Name> function (default 10s)
 gecko test -fast                    # dev-only fast tier (see below)
+gecko test -sandbox                 # confine test binaries to the project filesystem
 gecko run -fast                     # same tier for running the program
 ```
 
@@ -129,6 +130,22 @@ so a fast run that passes means the same program. It exists only on
 `gecko run` and `gecko test`: `gecko build` rejects `-fast` and always
 produces the optimized binary, so the fast tier can never be shipped
 by accident.
+
+`-sandbox` confines each test binary to the filesystem with Landlock
+(Linux only): the project, the staging directory and a declared temp
+directory (`TMPDIR` points at it) stay writable, the system stays
+readable and executable, and every other path — home, caches, sibling
+projects — is denied. `-sandbox-allow dir` (repeatable) names an extra
+writable directory, such as a declared cache. Preparation is strict: a
+kernel without Landlock refuses the run instead of running the tests
+unconfined, and outside Linux the flag is an error naming the platform.
+The compiler that builds the binaries is not confined; only the test
+binaries are. The network is not restricted — Landlock network rules
+are per-port classic TCP and an MPTCP connection crosses them — so
+this is filesystem confinement, never network confinement. The same
+opt-in exists for manifest scripts: `gpm run -sandbox <name>` (and the
+`start`/`dev`/`build` shorthands), with the project and a declared temp
+directory writable.
 
 The test binaries compile in parallel (bounded by `GKMAXPROCS`, else
 the machine width), then cases run sequentially, package by package,

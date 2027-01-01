@@ -108,6 +108,7 @@ mkdir -p "$work_dir/cmd/gecko/internal" "$work_dir/cmd/internal"
 cp -R "$project_root/src/cmd/gecko/gkmain" "$work_dir/cmd/gecko/gkmain"
 cp -R "$project_root/src/cmd/internal/gkhelp" "$work_dir/cmd/internal/gkhelp"
 cp -R "$project_root/src/cmd/internal/gkmanifest" "$work_dir/cmd/internal/gkmanifest"
+cp -R "$project_root/src/cmd/internal/gksandbox" "$work_dir/cmd/internal/gksandbox"
 for pkg in gkcli gkfrontend gktoolchain sourcefs; do
 	cp -R "$project_root/src/cmd/gecko/internal/$pkg" "$work_dir/cmd/gecko/internal/$pkg"
 done

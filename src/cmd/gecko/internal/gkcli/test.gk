@@ -25,6 +25,7 @@ import project from "gecko/cmd/internal/gkmanifest"
 import sourcefs from "gecko/cmd/gecko/internal/sourcefs"
 import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
 import gkhelp from "gecko/cmd/internal/gkhelp"
+import gksandbox from "gecko/cmd/internal/gksandbox"
 
 /**
  * Test runs the project tests. Test files are `*.test.gk` beside the
@@ -52,15 +53,21 @@ func (s: *Service) testCommand(args: []string): error {
 	var timeoutFlag: *string = flags.String("timeout", "10s", "timeout per Test function")
 	var moduleFlag: *string = flags.String("module", "", "module path for the generated build")
 	var fastFlag: *bool = flags.Bool("fast", false, "dev-only fast build: most of std without inlining, user code optimized")
+	var sandboxFlag: *bool = flags.Bool("sandbox", false, "confine test binaries to the project filesystem (Landlock, Linux only; network is not restricted)")
+	var sandboxAllow: *sandboxAllowFlag = &sandboxAllowFlag{}
+	flags.Var(sandboxAllow, "sandbox-allow", "extra directory a sandboxed test binary may write (repeatable, requires -sandbox)")
 	flags.Bool("json", false, "print diagnostics as JSON lines")
 	var err: error
-	if (err = parseFlags(flags, args, map[string]bool{"name": true, "timeout": true, "module": true, "fast": false, "json": false}); err != null) {
+	if (err = parseFlags(flags, args, map[string]bool{"name": true, "timeout": true, "module": true, "fast": false, "sandbox": false, "sandbox-allow": true, "json": false}); err != null) {
 		return err
 	}
 	var timeout: time.Duration
 	timeout, err = time.ParseDuration(*timeoutFlag)
 	if (err != null || timeout <= 0) {
 		return error(`invalid -timeout ${quote(*timeoutFlag)}: use a duration like 500ms, 10s or 2m`)
+	}
+	if (len(sandboxAllow.dirs) > 0 && !*sandboxFlag) {
+		return error("-sandbox-allow requires -sandbox")
 	}
 	var load: *ProjectLoad
 	load, err = loadProject()
@@ -98,6 +105,31 @@ func (s: *Service) testCommand(args: []string): error {
 		return err
 	}
 	defer staged.cleanup()
+	/**
+	 * The sandbox confines only the test binaries, never the
+	 * compiler driver that builds them. It is prepared before
+	 * compiling so a kernel without Landlock refuses the run
+	 * outright instead of after the build, and preparation
+	 * failure runs nothing: there is no unconfined fallback.
+	 * Roots are the project, the staging directory (the binary
+	 * and its summary file live there), a declared temp
+	 * directory inside staging that TMPDIR points at, and any
+	 * extra root the operator named with -sandbox-allow.
+	 */
+	var sandbox: *gksandbox.Sandbox
+	if (*sandboxFlag) {
+		var sandboxTmp: string = filepath.Join(staged.work, "sandbox-tmp")
+		if (err = os.MkdirAll(sandboxTmp, 0o700); err != null) {
+			return err
+		}
+		var roots: []string = []string{filepath.Dir(load.configPath), staged.work}
+		roots = append(roots, sandboxAllow.dirs...)
+		sandbox, err = gksandbox.Prepare(gksandbox.Policy{ReadWrite: roots})
+		if (err != null) {
+			return err
+		}
+		defer sandbox.Close()
+	}
 	var packages: []string
 	var byDir: map[string][]SourceUnit = map[string][]SourceUnit{}
 	var unit: SourceUnit
@@ -114,6 +146,9 @@ func (s: *Service) testCommand(args: []string): error {
 	var runEnv: []string = os.Environ()
 	if (gkhelp.ColorEnabled(os.Stdout, "GECKO_COLOR")) {
 		runEnv = toolchain.SetEnvValue(runEnv, "GECKO_TEST_COLOR", "always")
+	}
+	if (sandbox != null) {
+		runEnv = toolchain.SetEnvValue(runEnv, "TMPDIR", filepath.Join(staged.work, "sandbox-tmp"))
 	}
 	var start: time.Time = time.Now()
 	/**
@@ -156,7 +191,7 @@ func (s: *Service) testCommand(args: []string): error {
 			return pkg.hardErr
 		}
 		var outcome: TestOutcome
-		outcome, err = s.runPreparedTestPackage(staged, pkg, runEnv, *nameFlag, timeout)
+		outcome, err = s.runPreparedTestPackage(staged, pkg, runEnv, *nameFlag, timeout, sandbox)
 		if (err != null) {
 			return err
 		}
@@ -174,6 +209,25 @@ func (s: *Service) testCommand(args: []string): error {
 	if (totalFailed > 0) {
 		return error("test run failed")
 	}
+	return null
+}
+
+/**
+ * sandboxAllowFlag collects the repeatable -sandbox-allow roots.
+ */
+interface sandboxAllowFlag {
+	dirs: []string
+}
+
+func (f: *sandboxAllowFlag) String(): string {
+	return strings.Join(f.dirs, ",")
+}
+
+func (f: *sandboxAllowFlag) Set(value: string): error {
+	if (value == "") {
+		return error("-sandbox-allow requires a directory")
+	}
+	f.dirs = append(f.dirs, value)
 	return null
 }
 
@@ -536,7 +590,7 @@ ${strings.Join(cases, "\n")}
  * run with the package directory as working directory, so testdata
  * paths resolve as written.
  */
-func (s: *Service) runPreparedTestPackage(staged: *StagedProject, pkg: *PreparedTestPackage, runEnv: []string, nameFilter: string, timeout: time.Duration): (_gkret0: TestOutcome, _gkret1: error) {
+func (s: *Service) runPreparedTestPackage(staged: *StagedProject, pkg: *PreparedTestPackage, runEnv: []string, nameFilter: string, timeout: time.Duration, sandbox: *gksandbox.Sandbox): (_gkret0: TestOutcome, _gkret1: error) {
 	if (pkg.hasEarly) {
 		print(pkg.earlyOutput)
 		return pkg.earlyOutcome, null
@@ -585,7 +639,7 @@ func (s: *Service) runPreparedTestPackage(staged: *StagedProject, pkg: *Prepared
 	var code: int
 	var timedOut: bool
 	var err: error
-	output, code, timedOut, err = toolchain.RunCaptureBounded(pkg.binary, env, pkg.dir, deadline, 8388608, runArgs...)
+	output, code, timedOut, err = toolchain.RunCaptureBounded(pkg.binary, env, pkg.dir, deadline, 8388608, sandbox, runArgs...)
 	if (err != null) {
 		return TestOutcome{}, err
 	}
