@@ -33,7 +33,7 @@
 - Custom Gecko project code lives under `src/`, except `tools/gecko-lsp`,
   `examples/`, `bench/` and `diagrams/`:
   - CLI: `src/cmd/gecko/gkmain` + `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,sourcefs}`
-  - Shared by CLI and gpm: `src/cmd/internal/{gkhelp,gkmanifest,gksandbox}` (help rendering; manifest and lockfile; opt-in Landlock filesystem sandbox)
+  - Shared by CLI and gpm: `src/cmd/internal/{gkhelp,gkmanifest,gksandbox,gkembed}` (help rendering; manifest and lockfile; opt-in Landlock filesystem sandbox; embedded-resource pattern scanning and credential names, mirrored in Go under the compiler overlay for the driver)
   - Package manager: `src/cmd/gpm`
   - Build/packaging scripts: `src/gecko/scripts`
   - Compiler source: the production frontend is the migrated syntax

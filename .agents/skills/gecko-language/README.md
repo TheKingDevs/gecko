@@ -149,7 +149,7 @@ It never invokes `go`, `gofmt`, or any Go project command.
 
 ## Evaluate an agent
 
-`evals/evals.json` contains 26 scenarios with traps and assertions. They cover:
+`evals/evals.json` contains 27 scenarios with traps and assertions. They cover:
 
 - creating a project without Go files
 - Gecko type annotations
@@ -177,6 +177,8 @@ It never invokes `go`, `gofmt`, or any Go project command.
   `defer`) instead of "fixing" them
 - `gecko.local/<name>/` imports, `gecko build .`, and flag ordering
 - multi-value if-init and exported `PascalCase` fields
+- embedding an asset with the typed `include` const instead of
+  `//go:embed` / `import _ "embed"`
 
 Run the scenarios against an agent and score the assertions. A passing agent
 should never add Go build files, run Go tooling, or emit Go syntax in `.gk`

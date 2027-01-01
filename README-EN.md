@@ -60,6 +60,10 @@ ecosystem toward independence: Go module compatibility is a bridge —
 - **Cross-compile by environment variable.** `GKOS`/`GKARCH` produce
   binaries for Windows, macOS, Linux, BSD, plan9, js/wasm and other
   targets (cgo dependencies need a C compiler for the target).
+- **Typed embedded files.** `const logo: []byte =
+  include("assets/logo.png")` (or `string`, or `embed.FS` for a tree)
+  embeds templates and assets into the binary, with credential and
+  symlink guards ([guide](doc/gecko-syntax.md#embedded-files)).
 - **Tooling in the same distribution.** `gecko build/run/test/fmt/
   cache`, the `gpm` package manager, and `gecko-lsp` with editor
   diagnostics, hover and go-to-definition.

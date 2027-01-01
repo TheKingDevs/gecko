@@ -111,7 +111,7 @@ migrated_compile="$work/compile-migrated"
 # so a direct compile can resolve them.
 dist_goroot="$dist/libexec/gecko"
 : > "$work/importcfg"
-for pkg in fmt bufio io os reflect strings gecko/input; do
+for pkg in fmt bufio io os reflect strings embed gecko/input; do
 	archive="$work/$(printf '%s' "$pkg" | tr / _).a"
 	env HOME="$work/home" GOROOT="$dist_goroot" GO111MODULE=off GOTOOLCHAIN=local \
 		GOENV=off GOWORK=off CGO_ENABLED=0 \
@@ -1625,6 +1625,47 @@ func main() {
 }
 EOF
 
+mkdir -p "$fixtures/assets"
+printf 'logo-bytes' > "$fixtures/assets/logo.txt"
+printf 'home-page' > "$fixtures/assets/home.html"
+cat > "$fixtures/embed-include.gk" <<'EOF'
+package main
+
+import embed, { include } from "embed"
+
+const logo: []byte = include("assets/logo.txt")
+const home: string = include("assets/home.html")
+const assets: embed.FS = include("assets", "assets/*.html")
+
+func main() {
+	println(string(logo), home, assets.exists("assets/logo.txt"), assets.exists("nope"))
+}
+EOF
+
+cat > "$fixtures/embed-include-invalid.gk" <<'EOF'
+package main
+
+import embed, { include } from "embed"
+
+var logo: []byte = include("assets/logo.txt")
+
+func main() {
+	println(string(logo))
+}
+EOF
+
+cat > "$fixtures/embed-include-type.gk" <<'EOF'
+package main
+
+import embed, { include } from "embed"
+
+const logo: int = include("assets/logo.txt")
+
+func main() {
+	println(logo)
+}
+EOF
+
 cat > "$fixtures/shorthand.gk" <<'EOF'
 package main
 
@@ -2426,8 +2467,9 @@ invalid_count=0
 
 # compile_one <compiler> <fixture> prints diagnostics; status is the
 # compiler exit code.
+printf '{"Patterns":{"assets":["assets/home.html","assets/logo.txt"],"assets/*.html":["assets/home.html"],"assets/home.html":["assets/home.html"],"assets/logo.txt":["assets/logo.txt"]},"Files":{"assets/home.html":"%s","assets/logo.txt":"%s"}}' "$fixtures/assets/home.html" "$fixtures/assets/logo.txt" > "$work/embedcfg"
 compile_one() {
-	"$1" -p main -importcfg "$work/importcfg" -o "$work/out.a" "$2" 2>&1
+	"$1" -p main -importcfg "$work/importcfg" -embedcfg "$work/embedcfg" -o "$work/out.a" "$2" 2>&1
 }
 
 expect_parity() {
@@ -2594,6 +2636,9 @@ expect_parity range-builtin.gk
 expect_invalid range-invalid.gk 'range(...) takes 1 to 3 arguments'
 expect_parity const-runtime.gk
 expect_invalid const-invalid.gk 'cannot assign to const "double"'
+expect_parity embed-include.gk
+expect_invalid embed-include-invalid.gk 'include is only valid as a typed package-level const'
+expect_invalid embed-include-type.gk 'include requires an annotated type'
 expect_parity shorthand.gk
 expect_parity shorthand-expected.gk
 expect_invalid class-unknown-parent.gk 'is not declared in this package'

@@ -36,6 +36,12 @@ new_project() {
 JSON
 }
 
+# The embed example and its invalid siblings embed files by paths relative
+# to the package directory, so their fixture tree travels with the copy.
+copy_embed_assets() {
+	cp -R assets templates "$1/"
+}
+
 check_example() {
 	local src="$1"
 	local name="${src##*/}"
@@ -50,6 +56,9 @@ check_example() {
 
 	new_project "$project" "$mode"
 	cp "$src" "$project/main.gk"
+	if [[ "$stem" == "embed" ]]; then
+		copy_embed_assets "$project"
+	fi
 
 	local actual
 	if [[ "$stem" == "input" ]]; then
@@ -444,9 +453,14 @@ check_invalid() {
 	local project="$tmpdir/invalid-$label"
 	local mode=common
 	[[ "${src##*/}" == typed_* ]] && mode=typed
+	local stem="${src##*/}"
+	stem="${stem%.gk}"
 
 	new_project "$project" "$mode"
 	cp "$src" "$project/main.gk"
+	if [[ "$stem" == embed_* ]]; then
+		copy_embed_assets "$project"
+	fi
 	local output
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
 	grep -Fq "$pattern" <<<"$output" ||
@@ -471,6 +485,26 @@ check_invalid() {
 	if grep -q $'\x1b\[' <<<"$output"; then
 		die "$label was colored without a color override: $output"
 	fi
+}
+
+# A pattern matching no files is rejected by the driver with a single
+# unframed line naming the pattern and the declaring file by absolute
+# path, so it cannot go through check_invalid's frame assertions. Lock
+# that exact shape here; once the diagnostic gains a source frame, fold
+# this back into check_invalid like the other embed_* examples.
+check_invalid_embed_missing() {
+	local src="$1"
+	local project="$tmpdir/invalid-embed-missing"
+
+	new_project "$project" common
+	cp "$src" "$project/main.gk"
+	copy_embed_assets "$project"
+	local output
+	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
+	[[ "$output" != *$'\n'* ]] ||
+		die "embed-missing printed more than one diagnostic line: $output"
+	grep -Eq '^gecko: embed pattern "assets/missing\.txt" in .+/main\.gk matched no files$' <<<"$output" ||
+		die "embed-missing was not rejected with the driver diagnostic: $output"
 }
 
 check_backend_failure() {
@@ -1192,6 +1226,10 @@ check_invalid string-int 'main.gk:5:17 string(code) does not turn an int into te
 check_invalid slice-compare 'main.gk:6:11 cannot compare a == b: slice values can only be compared to null; compare their contents or length instead' 'invalid/slice_compare.gk'
 check_invalid missing-method 'main.gk:11:12 *A has no field or method "nope" (in a.nope): check the spelling, or declare nope on A' 'invalid/missing_method.gk'
 check_invalid enum 'main.gk:6:2 duplicate variant Red in enum Color' 'invalid/enum.gk'
+check_invalid_embed_missing 'invalid/embed_missing.gk'
+check_invalid embed-escape 'main.gk:5:32 invalid include pattern "../secret.txt" in secret: use a canonical relative path like "assets/logo.png" or "assets/*.png", with no leading or trailing slash, no "." or ".." element and no backslash' 'invalid/embed_escape.gk'
+check_invalid embed-nonliteral 'main.gk:6:30 include patterns must be string literals written in the declaration: write include("assets/logo.png"), not a variable, template or expression' 'invalid/embed_nonliteral.gk'
+check_invalid embed-wrong-type 'main.gk:5:19 include requires an annotated type of []byte, string or embed.FS: write const logo: []byte = include("assets/logo.png"), const logo: string = include("templates/home.html") or const logo: embed.FS = include("assets")' 'invalid/embed_wrong_type.gk'
 check_invalid_manifest_type
 check_lsp
 check_panic_scrub

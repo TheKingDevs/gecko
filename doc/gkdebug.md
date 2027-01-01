@@ -187,8 +187,12 @@ after the program starts.
 
 Reference 1.25 added a new `embedfollowsymlinks` setting that controls whether the
 Gecko command will follow symlinks to regular files embedding files.
-The default value `embedfollowsymlinks=0` does not allow following
-symlinks. `embedfollowsymlinks=1` will allow following symlinks.
+Gecko does not honor this setting: a symlink in any matched component
+of an `include` pattern (or of a `//go:embed` pattern in a Go
+dependency) is a compile error and links are never followed, whatever
+value `embedfollowsymlinks` carries. Copy the real file into the
+package instead of linking to it; see
+[Embedded files](gecko-syntax.md#embedded-files).
 
 Reference 1.25 added a new `containermaxprocs` setting that controls whether the Gecko
 runtime will consider cgroup CPU limits when setting the default GKMAXPROCS.

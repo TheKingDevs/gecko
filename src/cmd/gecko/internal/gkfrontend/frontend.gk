@@ -220,7 +220,12 @@ func gkDiagCodeFor(msg: string): string {
 		return gkCodeReturn
 	}
 	// GK1006: a call (or type instantiation) with the wrong number
-	// of arguments.
+	// of arguments, including include cardinality for its type.
+	if (strings.HasPrefix(msg, "include(...) takes") ||
+		(strings.HasPrefix(msg, "include for ") &&
+			strings.Contains(msg, "takes exactly one pattern"))) {
+		return gkCodeArity
+	}
 	if (gkDiagContains(msg, []string{
 		"match the declared parameters",
 		"arguments in call to",
@@ -251,7 +256,11 @@ func gkDiagCodeFor(msg: string): string {
 	if (strings.HasPrefix(msg, "cannot convert ")) {
 		return gkCodeConversion
 	}
-	// GK1024: a value whose type does not fit where it is used.
+	// GK1024: a value whose type does not fit where it is used,
+	// including an include annotation outside the three forms.
+	if (strings.HasPrefix(msg, "include requires an annotated type")) {
+		return gkCodeTypeMismatch
+	}
 	if (gkDiagHasPrefix(msg, []string{
 		"incompatible types in", "cannot use ",
 		"cannot combine ", "cannot index ", "cannot compare ",
@@ -285,6 +294,9 @@ func gkDiagCodeFor(msg: string): string {
 		"must be a name", "for header takes",
 		"while takes a single condition",
 		"is a statement, not an expression",
+		"include is only valid", "include requires",
+		"include patterns must", "invalid include pattern",
+		"embed.include is not",
 	})) {
 		return gkCodeSyntax
 	}
@@ -680,7 +692,7 @@ func gkGeckoWordColor(word: string): string {
 		return gkColorBrightCyan
 	}
 	case "append", "cap", "clear", "close", "copy", "delete", "input",
-		"inputInt", "len", "make", "max", "min", "panic", "parseInt", "print",
+		"include", "inputInt", "len", "make", "max", "min", "panic", "parseInt", "print",
 		"println", "quote", "readLine", "recover": {
 		return gkColorBrightYellow
 	}
@@ -1174,6 +1186,8 @@ interface NameMap {
 	classes: map[string]*GkClass
 	topLevel: map[string]bool
 	topVars: map[string]bool
+	topConsts: map[string]bool
+	topEmbedFS: map[string]bool
 	files: []*File
 	exported: map[string]bool
 	declared: map[string]bool
@@ -1273,6 +1287,32 @@ func (m: *NameMap) TopLevelVars(): map[string]bool {
 		return map[string]bool{}
 	}
 	return m.topVars
+}
+
+/**
+ * TopLevelConsts lists the package-level const names. The driver
+ * passes them to the compiler so assigning to a const declared in
+ * another file is rejected exactly as in its own file, include
+ * declarations included.
+ */
+func (m: *NameMap) TopLevelConsts(): map[string]bool {
+	if (m == null) {
+		return map[string]bool{}
+	}
+	return m.topConsts
+}
+
+/**
+ * TopLevelEmbedFS lists package-level names declared with type
+ * embed.FS. The driver passes them to the compiler so
+ * assets.exists(name) resolves to the exported method spelling
+ * even when the declaration is in another file.
+ */
+func (m: *NameMap) TopLevelEmbedFS(): map[string]bool {
+	if (m == null) {
+		return map[string]bool{}
+	}
+	return m.topEmbedFS
 }
 
 func gkMapTypeTokens(tokens: []GkToken): string {
@@ -2941,6 +2981,8 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 	var declared: map[string]bool = map[string]bool{}
 	var topLevel: map[string]bool = map[string]bool{}
 	var topVars: map[string]bool = map[string]bool{}
+	var topConsts: map[string]bool = map[string]bool{}
+	var topEmbedFS: map[string]bool = map[string]bool{}
 	var exports: map[string]bool = map[string]bool{}
 	var classes: map[string]*GkClass = map[string]*GkClass{}
 	var interfaces: map[string]*GkInterface = map[string]*GkInterface{}
@@ -3025,6 +3067,33 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 			if (decl.kind == gkDeclRaw) {
 				var hi: int
 				for (hi = 0; hi < len(decl.header); hi++) {
+					if (gkIsIdentToken(decl.header[hi], "const")) {
+						var prevConst: int = gkPrevSignificantIndex(decl.header, hi)
+						if (prevConst >= 0 && decl.header[prevConst].kind != gkTokenNewline &&
+							!gkIsPunctToken(decl.header[prevConst], ";") &&
+							!gkIsIdentToken(decl.header[prevConst], "export")) {
+							continue
+						}
+						var constName: string
+						for (constName of gkRawDeclaredNames(decl.header, hi, false)) {
+							topConsts[constName] = true
+						}
+						/**
+						 * An include const lowers to a variable
+						 * initialized by the embed machinery, so a
+						 * const initialized from it in another file
+						 * is an immutable binding, not a constant.
+						 */
+						var includeName: string
+						for (includeName of gkIncludeDeclNames(decl.header, gkIncludeBindings(importSpecs))) {
+							topVars[includeName] = true
+						}
+						var fsName: string
+						for (fsName of gkEmbedFSDeclNames(decl.header, gkEmbedDefaultBindings(importSpecs))) {
+							topEmbedFS[fsName] = true
+						}
+						continue
+					}
 					if (!gkIsIdentToken(decl.header[hi], "var")) {
 						continue
 					}
@@ -3114,7 +3183,7 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 	for (name__gk5 of fieldExports) {
 		exports[name__gk5] = true
 	}
-	var names: *NameMap = &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes, topLevel: topLevel, topVars: topVars, files: files, exported: exports, declared: declared}
+	var names: *NameMap = &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes, topLevel: topLevel, topVars: topVars, topConsts: topConsts, topEmbedFS: topEmbedFS, files: files, exported: exports, declared: declared}
 	var owners: map[string]string = map[string]string{}
 	var register: func(name__gk5 string, goName string, owner string) error = func(name__gk5: string, goName: string, owner: string): error {
 var prev: string
@@ -3722,6 +3791,425 @@ func gkValidateBoolSpelling(src: []byte, file: string, tokens: []GkToken): error
 	return null
 }
 
+
+/**
+ * gkIncludeBindings returns the local names bound to the include
+ * intrinsic: a named binding whose original name is include and
+ * whose path is exactly "embed", under any alias. Origin decides,
+ * never the spelling alone: a user function named include, or an
+ * include imported from another package, is an ordinary function.
+ */
+func gkIncludeBindings(specs: []GkESImport): map[string]bool {
+	var bindings: map[string]bool = map[string]bool{}
+	var spec: GkESImport
+	for (spec of specs) {
+		if (spec.path != "embed") {
+			continue
+		}
+		var name: string
+		for (name of spec.names) {
+			var orig: string = name
+			if (spec.aliases != null && spec.aliases[name] != "") {
+				orig = spec.aliases[name]
+			}
+			if (orig == "include") {
+				bindings[name] = true
+			}
+		}
+	}
+	return bindings
+}
+
+func gkEmbedDefaultBindings(specs: []GkESImport): map[string]bool {
+	var bindings: map[string]bool = map[string]bool{}
+	var spec: GkESImport
+	for (spec of specs) {
+		if (spec.path == "embed" && spec.def != "") {
+			bindings[spec.def] = true
+		}
+	}
+	return bindings
+}
+
+/**
+ * gkIncludeDeclNames lists the name of a typed include const in a
+ * raw declaration header, or nothing. The name map uses it to mark
+ * the declaration as a variable for cross-file const lowering.
+ */
+func gkIncludeDeclNames(header: []GkToken, bindings: map[string]bool): []string {
+	if (len(bindings) == 0) {
+		return null
+	}
+	var sig: []int = []int{}
+	var i: int
+	for (i = 0; i < len(header); i++) {
+		if (header[i].kind == gkTokenNewline || header[i].kind == gkTokenComment || header[i].kind == gkTokenEOF) {
+			continue
+		}
+		sig = append(sig, i)
+	}
+	var at: int = 0
+	if (at < len(sig) && gkIsIdentToken(header[sig[at]], "export")) {
+		at++
+	}
+	if (at+1 >= len(sig) || !gkIsIdentToken(header[sig[at]], "const") ||
+		header[sig[at+1]].kind != gkTokenIdent) {
+		return null
+	}
+	var name: string = header[sig[at+1]].text
+	var j: int
+	for (j = at + 2; j < len(sig); j++) {
+		if (!gkIsPunctToken(header[sig[j]], "=")) {
+			continue
+		}
+		if (j+2 < len(sig) && header[sig[j+1]].kind == gkTokenIdent &&
+			bindings[header[sig[j+1]].text] && gkIsPunctToken(header[sig[j+2]], "(")) {
+			return []string{name}
+		}
+		return null
+	}
+	return null
+}
+
+func gkValidIncludePattern(pattern: string): bool {
+	var glob: string = strings.TrimPrefix(pattern, "all:")
+	if (glob == "" || glob == "." || strings.Contains(glob, "\\")) {
+		return false
+	}
+	var part: string
+	for (part of strings.Split(glob, "/")) {
+		if (part == "" || part == "." || part == "..") {
+			return false
+		}
+	}
+	// Glob syntax, path.Match rules: brackets must close and a
+	// backslash escape must have a character after it. The
+	// compiler and loader re-check with path.Match itself.
+	var i: int = 0
+	while (i < len(glob)) {
+		if (glob[i] == '[') {
+			var j: int = i + 1
+			if (j < len(glob) && glob[j] == '^') {
+				j++
+			}
+			if (j < len(glob) && glob[j] == ']') {
+				j++
+			}
+			while (j < len(glob) && glob[j] != ']') {
+				j++
+			}
+			if (j >= len(glob)) {
+				return false
+			}
+			i = j
+		}
+		i++
+	}
+	return true
+}
+
+
+/**
+ * gkEmbedFSDeclNames lists the name of a package-level const or
+ * var annotated with the embed default binding's FS type in a raw
+ * declaration header, or nothing.
+ */
+func gkEmbedFSDeclNames(header: []GkToken, defaults: map[string]bool): []string {
+	if (len(defaults) == 0) {
+		return null
+	}
+	var sig: []int = []int{}
+	var i: int
+	for (i = 0; i < len(header); i++) {
+		if (header[i].kind == gkTokenNewline || header[i].kind == gkTokenComment || header[i].kind == gkTokenEOF) {
+			continue
+		}
+		sig = append(sig, i)
+	}
+	var at: int = 0
+	if (at < len(sig) && gkIsIdentToken(header[sig[at]], "export")) {
+		at++
+	}
+	if (at+5 >= len(sig) ||
+		!(gkIsIdentToken(header[sig[at]], "const") || gkIsIdentToken(header[sig[at]], "var")) ||
+		header[sig[at+1]].kind != gkTokenIdent ||
+		!gkIsPunctToken(header[sig[at+2]], ":") ||
+		header[sig[at+3]].kind != gkTokenIdent || !defaults[header[sig[at+3]].text] ||
+		!gkIsPunctToken(header[sig[at+4]], ".") ||
+		!gkIsIdentToken(header[sig[at+5]], "FS")) {
+		return null
+	}
+	return []string{header[sig[at+1]].text}
+}
+
+/**
+ * gkValidateInclude enforces the typed include contract in builds:
+ * only a single package-level const with an annotated type of
+ * []byte, string or embed.FS (the default binding under any local
+ * name) whose whole initializer is include(...) with literal
+ * canonical patterns. The annotation decides representation and
+ * cardinality in both modes; there is no inference on this
+ * surface. Every other use of the intrinsic binding, and
+ * embed.include through the default binding, teaches the form.
+ * Formatting does not run this, so source can be formatted before
+ * it is fixed. The compiler enforces the same contract for
+ * sources that bypass the frontend.
+ */
+func gkValidateInclude(src: []byte, file: string, tokens: []GkToken, parsed: *File): error {
+	var specs: []GkESImport = []GkESImport{}
+	var decl: GkDecl
+	for (decl of parsed.decls) {
+		if (decl.kind != gkDeclRaw) {
+			continue
+		}
+		var found, err = gkParseESImports(decl.header, file, src)
+		if (err != null) {
+			return err
+		}
+		specs = append(specs, found...)
+	}
+	var bindings: map[string]bool = gkIncludeBindings(specs)
+	var defaults: map[string]bool = gkEmbedDefaultBindings(specs)
+	if (len(bindings) == 0 && len(defaults) == 0) {
+		return null
+	}
+	var sig: []int = []int{}
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment || tokens[i].kind == gkTokenEOF) {
+			continue
+		}
+		sig = append(sig, i)
+	}
+	var validCall: map[int]bool = map[int]bool{}
+	var importSpan: map[int]bool = map[int]bool{}
+	// Mark import statements so their binding names are not uses.
+	var depth: int = 0
+	var at: int
+	for (at = 0; at < len(sig); at++) {
+		var tok: GkToken = tokens[sig[at]]
+		if (depth == 0 && gkIsIdentToken(tok, "import")) {
+			var j: int = at
+			while (j < len(sig)) {
+				importSpan[sig[j]] = true
+				if (tokens[sig[j]].kind == gkTokenString) {
+					break
+				}
+				j++
+			}
+			at = j
+			continue
+		}
+		if (gkIsPunctToken(tok, "{")) {
+			depth++
+		}
+		if (gkIsPunctToken(tok, "}") && depth > 0) {
+			depth--
+		}
+	}
+	// Find and judge candidate declarations at package level.
+	depth = 0
+	for (at = 0; at < len(sig); at++) {
+		var tok: GkToken = tokens[sig[at]]
+		if (gkIsPunctToken(tok, "{")) {
+			depth++
+			continue
+		}
+		if (gkIsPunctToken(tok, "}")) {
+			if (depth > 0) {
+				depth--
+			}
+			continue
+		}
+		if (depth != 0 || len(bindings) == 0) {
+			continue
+		}
+		var start: int = at
+		if (gkIsIdentToken(tok, "export") && at+1 < len(sig) &&
+			gkIsIdentToken(tokens[sig[at+1]], "const")) {
+			start = at + 1
+		} else if (!gkIsIdentToken(tok, "const")) {
+			continue
+		}
+		var j: int = start + 1
+		if (j >= len(sig)) {
+			continue
+		}
+		if (gkIsPunctToken(tokens[sig[j]], "(")) {
+			// Grouped const: an include inside teaches the single form.
+			var close: int = gkMatchDelimiter(tokens, sig[j])
+			var k: int = j + 1
+			while (k < len(sig) && (close < 0 || sig[k] < close)) {
+				if (tokens[sig[k]].kind == gkTokenIdent && bindings[tokens[sig[k]].text] &&
+					k+1 < len(sig) && gkIsPunctToken(tokens[sig[k+1]], "(")) {
+					return gkSyntaxErrorAt(src, file, tokens[sig[k]].offset, tokens[sig[k]].end,
+						`include requires a single package-level const declaration, not a grouped const: write const name: embed.FS = include("assets") on its own`)
+				}
+				k++
+			}
+			continue
+		}
+		if (tokens[sig[j]].kind != gkTokenIdent) {
+			continue
+		}
+		var declName: string = tokens[sig[j]].text
+		j++
+		if (j < len(sig) && gkIsPunctToken(tokens[sig[j]], ",")) {
+			var k: int = j
+			while (k < len(sig) && !gkIsPunctToken(tokens[sig[k]], ";")) {
+				if (tokens[sig[k]].kind == gkTokenIdent && bindings[tokens[sig[k]].text] &&
+					k+1 < len(sig) && gkIsPunctToken(tokens[sig[k+1]], "(")) {
+					return gkSyntaxErrorAt(src, file, tokens[sig[k]].offset, tokens[sig[k]].end,
+						`include requires exactly one name: write const ${declName}: []byte = include("assets/logo.png")`)
+				}
+				k++
+			}
+			continue
+		}
+		if (j < len(sig) && gkIsPunctToken(tokens[sig[j]], "=")) {
+			if (j+2 < len(sig) && tokens[sig[j+1]].kind == gkTokenIdent &&
+				bindings[tokens[sig[j+1]].text] && gkIsPunctToken(tokens[sig[j+2]], "(")) {
+				return gkSyntaxErrorAt(src, file, tokens[sig[j+1]].offset, tokens[sig[j+1]].end,
+					`include requires an annotated type of []byte, string or embed.FS: write const ${declName}: []byte = include("assets/logo.png"), const ${declName}: string = include("templates/home.html") or const ${declName}: embed.FS = include("assets")`)
+			}
+			continue
+		}
+		if (j >= len(sig) || !gkIsPunctToken(tokens[sig[j]], ":")) {
+			continue
+		}
+		j++
+		var typeText: string = ""
+		var typeDepth: int = 0
+		while (j < len(sig)) {
+			var typeTok: GkToken = tokens[sig[j]]
+			if (typeDepth == 0 && gkIsPunctToken(typeTok, "=")) {
+				break
+			}
+			if (gkIsPunctToken(typeTok, "[") || gkIsPunctToken(typeTok, "(")) {
+				typeDepth++
+			}
+			if (gkIsPunctToken(typeTok, "]") || gkIsPunctToken(typeTok, ")")) {
+				typeDepth--
+			}
+			typeText = typeText + typeTok.text
+			j++
+		}
+		if (j+2 >= len(sig) || !gkIsPunctToken(tokens[sig[j]], "=") ||
+			tokens[sig[j+1]].kind != gkTokenIdent || !bindings[tokens[sig[j+1]].text] ||
+			!gkIsPunctToken(tokens[sig[j+2]], "(")) {
+			continue
+		}
+		var callAt: int = j + 1
+		var kind: string = ""
+		if (typeText == "string") {
+			kind = "string"
+		} else if (typeText == "[]byte") {
+			kind = "bytes"
+		} else if (strings.HasSuffix(typeText, ".FS") && defaults[strings.TrimSuffix(typeText, ".FS")]) {
+			kind = "fs"
+		}
+		if (kind == "") {
+			return gkSyntaxErrorAt(src, file, tokens[sig[callAt]].offset, tokens[sig[callAt]].end,
+				`include requires an annotated type of []byte, string or embed.FS: write const ${declName}: []byte = include("assets/logo.png"), const ${declName}: string = include("templates/home.html") or const ${declName}: embed.FS = include("assets")`)
+		}
+		var open: int = sig[j+2]
+		var closeParen: int = gkMatchDelimiter(tokens, open)
+		if (closeParen < 0) {
+			continue
+		}
+		// Split arguments at top-level commas.
+		var args: [][]int = [][]int{}
+		var current: []int = []int{}
+		var argDepth: int = 0
+		var k: int = j + 3
+		while (k < len(sig) && sig[k] < closeParen) {
+			var argTok: GkToken = tokens[sig[k]]
+			if (gkIsPunctToken(argTok, "(") || gkIsPunctToken(argTok, "[") || gkIsPunctToken(argTok, "{")) {
+				argDepth++
+			}
+			if (gkIsPunctToken(argTok, ")") || gkIsPunctToken(argTok, "]") || gkIsPunctToken(argTok, "}")) {
+				argDepth--
+			}
+			if (argDepth == 0 && gkIsPunctToken(argTok, ",")) {
+				args = append(args, current)
+				current = []int{}
+			} else {
+				current = append(current, sig[k])
+			}
+			k++
+		}
+		if (len(current) > 0 || len(args) > 0) {
+			args = append(args, current)
+		}
+		if (len(args) == 1 && len(args[0]) == 0) {
+			args = [][]int{}
+		}
+		if (len(args) == 0) {
+			return gkSyntaxErrorAt(src, file, tokens[sig[callAt]].offset, tokens[sig[callAt]].end,
+				`include(...) takes one or more literal patterns: write include("assets/logo.png")`)
+		}
+		if (kind != "fs" && len(args) != 1) {
+			return gkSyntaxErrorAt(src, file, tokens[sig[callAt]].offset, tokens[sig[callAt]].end,
+				`include for ${declName} takes exactly one pattern with type ${kind}: use embed.FS to embed several patterns`)
+		}
+		var arg: []int
+		for (arg of args) {
+			if (len(arg) != 1 || tokens[arg[0]].kind != gkTokenString ||
+				!strings.HasPrefix(tokens[arg[0]].text, "\"")) {
+				var atTok: GkToken = tokens[sig[callAt]]
+				if (len(arg) > 0) {
+					atTok = tokens[arg[0]]
+				}
+				return gkSyntaxErrorAt(src, file, atTok.offset, atTok.end,
+					`include patterns must be string literals written in the declaration: write include("assets/logo.png"), not a variable, template or expression`)
+			}
+			var pattern, err = strconv.Unquote(tokens[arg[0]].text)
+			if (err != null || !gkValidIncludePattern(pattern)) {
+				return gkSyntaxErrorAt(src, file, tokens[arg[0]].offset, tokens[arg[0]].end,
+					`invalid include pattern ${tokens[arg[0]].text} in ${declName}: use a canonical relative path like "assets/logo.png" or "assets/*.png", with no leading or trailing slash, no "." or ".." element and no backslash`)
+			}
+		}
+		// The call must be the whole initializer.
+		var after: int = gkSkipTriviaIndex(tokens, closeParen+1)
+		if (after < len(tokens) && tokens[after].kind != gkTokenEOF &&
+			!gkIsPunctToken(tokens[after], ";")) {
+			// A following declaration keyword on a new line is fine:
+			// the newline was trivia, so check the raw next token.
+			var rawAfter: int = closeParen + 1
+			while (rawAfter < len(tokens) && tokens[rawAfter].kind == gkTokenComment) {
+				rawAfter++
+			}
+			if (rawAfter < len(tokens) && tokens[rawAfter].kind != gkTokenNewline) {
+				return gkSyntaxErrorAt(src, file, tokens[sig[callAt]].offset, tokens[sig[callAt]].end,
+					`include is only valid as a typed package-level const: write const name: []byte = include("assets/logo.png"), const name: string = include("templates/home.html") or const name: embed.FS = include("assets")`)
+			}
+		}
+		validCall[sig[callAt]] = true
+	}
+	// Every other use of the binding, and embed.include, teaches.
+	for (at = 0; at < len(sig); at++) {
+		if (importSpan[sig[at]]) {
+			continue
+		}
+		var tok: GkToken = tokens[sig[at]]
+		if (tok.kind == gkTokenIdent && bindings[tok.text] && !validCall[sig[at]]) {
+			var prev: int = at - 1
+			if (prev >= 0 && gkIsPunctToken(tokens[sig[prev]], ".")) {
+				continue
+			}
+			return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+				`include is only valid as a typed package-level const: write const name: []byte = include("assets/logo.png"), const name: string = include("templates/home.html") or const name: embed.FS = include("assets")`)
+		}
+		if (tok.kind == gkTokenIdent && defaults[tok.text] &&
+			at+2 < len(sig) && gkIsPunctToken(tokens[sig[at+1]], ".") &&
+			gkIsIdentToken(tokens[sig[at+2]], "include")) {
+			return gkSyntaxErrorAt(src, file, tok.offset, tokens[sig[at+2]].end,
+				`embed.include is not the intrinsic: import it by name, import embed, { include } from "embed", then write const name: embed.FS = include("assets")`)
+		}
+	}
+	return null
+}
+
 func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool, forBuild: bool): (_gkret0: *File, _gkret1: error) {
 	var lexer: *GkLexer = gkNewLexer(src)
 	var tokens: []GkToken
@@ -3770,6 +4258,9 @@ func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool, for
 	}
 	if (forBuild) {
 		if (err = gkValidateClassAccess(src, file, tokens, parsed); err != null) {
+			return null, err
+		}
+		if (err = gkValidateInclude(src, file, tokens, parsed); err != null) {
 			return null, err
 		}
 	}
@@ -15185,6 +15676,8 @@ export {
 	ExportedNames,
 	TopLevelNames,
 	TopLevelVars,
+	TopLevelConsts,
+	TopLevelEmbedFS,
 	FuncDecl,
 	FuncDecls,
 	PackageName,

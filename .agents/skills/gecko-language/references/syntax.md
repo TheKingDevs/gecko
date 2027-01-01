@@ -688,6 +688,61 @@ rewrites — and they all work in Gecko code today: `close(ch)`,
 normal import. Formatting never does: `print`/`println` cover writing,
 string formatting, and error building.
 
+### `include`: embedding files
+
+`include` is a native intrinsic imported by name from `"embed"` — the one
+builtin that needs an import, and not a value. It is only valid as a typed
+package-level `const`; the mandatory annotation decides the representation
+and how many patterns the declaration takes:
+
+```gecko
+import embed, { include } from "embed"
+
+const logo: []byte = include("assets/logo.png")
+const home: string = include("templates/home.html")
+const assets: embed.FS = include("assets", "templates/*.html")
+```
+
+- `[]byte` and `string` take exactly one pattern matching exactly one
+  file; `embed.FS` takes one or more patterns. A local declaration, a
+  `var`, or a missing annotation is an error teaching this form, and so
+  is `embed.include(...)`: import it by name. The alias is free
+  (`include as inc`, and the default binding may be renamed too, with the
+  annotation following it). Origin decides: an `include` declared in the
+  package or imported from elsewhere is an ordinary function; only
+  `"embed"`'s is the intrinsic. There is no blank-import form and no
+  `//go:embed` directive in Gecko code.
+- Patterns are literal strings, independent of each other and relative to
+  the package directory of the declaring file, in canonical slash form:
+  no absolute path, no `.` or `..` or empty element, no leading or
+  trailing slash and no backslash. Nothing is normalized silently. Every
+  pattern must match at least one file or non-empty directory, or the
+  build fails naming the pattern.
+- A pattern naming a directory embeds its whole subtree except names
+  beginning with `.` or `_`; a glob follows `path.Match`, so `*` does
+  not cross `/`. The `all:` prefix on one pattern admits hidden and `_`
+  names for that pattern. The embedded set is the union of the patterns,
+  deduplicated by name, in a deterministic order that does not depend on
+  argument order or the operating system; names differing only by case
+  are an error.
+- Known credential files (`.env`, private keys and the like) are never
+  embedded: a pattern matching one explicitly, by glob or through `all:`
+  fails the build, and one merely inside a matched directory is excluded
+  from the tree. The name list is a heuristic, not a guarantee: a secret
+  inside an innocently named file is the author's responsibility. A
+  symlink in any matched component is an error.
+- The `const` binding cannot be reassigned; the contents of a `[]byte`
+  remain mutable, as with any slice.
+- `embed.FS` is a read-only file system: `ReadFile`, `ReadDir` and
+  `Open` report absence as an error value, `assets.exists(name)` answers
+  the same question as a `bool` (a file, a directory, or `"."` for the
+  root; an invalid name — empty, absolute, or holding `.`/`..` elements —
+  is simply absent, never cleaned into a different path), and `fs.Glob`
+  matches patterns over the tree. It implements the `io/fs` interfaces,
+  so `net/http`, `text/template` and `html/template` can serve it
+  directly, e.g.
+  `http.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(assets))))`.
+
 ## Concurrency
 
 ```gecko
@@ -853,6 +908,10 @@ import a, { b, c } from "d"        // both forms in one statement
   then `strings.ToUpper(...)`; also `fmt`, `sort`, `time`, ...). This is a
   supported dependency surface, not permission to use Go build tooling or Go
   source syntax.
+- Embedding files is the one intrinsic named import:
+  `import embed, { include } from "embed"`, then a typed package-level
+  `const` (see Native builtins). `embed.include(...)`, a blank import and
+  the `//go:embed` directive are not Gecko forms.
 - Import a local package by the module path recorded with `gpm`:
 
 ```gecko

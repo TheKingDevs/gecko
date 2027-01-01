@@ -22,6 +22,7 @@ import strconv from "strconv"
 import strings from "strings"
 import frontend from "gecko/cmd/gecko/internal/gkfrontend"
 import project from "gecko/cmd/internal/gkmanifest"
+import gkembed from "gecko/cmd/internal/gkembed"
 
 func RelativeSourcePath(source: string, base: string): string {
 	var rel, err = filepath.Rel(base, source)
@@ -590,86 +591,37 @@ func ResolveDependencyPath(projectDir: string, depPath: string): (resolved: stri
 }
 
 /**
- * EmbedPatterns extracts the patterns from //go:embed directives in a
- * source file. Adjacency to the variable declaration is the compiler's
- * concern; the build only needs to know which assets to stage. A
- * quoted pattern ("my file.txt" or `my file.txt`) is one pattern,
- * spaces included, exactly as the compiler reads it.
+ * EmbedPatterns extracts the patterns a source file declares, in
+ * either spelling: the native typed include and the inherited
+ * //go:embed directive. The scan itself lives in gkembed, shared
+ * with the driver, so staging and loading collect exactly the
+ * same pattern set; adjacency and declaration form are the
+ * frontend's and compiler's concern.
  */
 func EmbedPatterns(data: []byte): []string {
 	var patterns: []string = []
-	var line: string
-	for (line of strings.Split(string(data), "\n")) {
-		var trimmed: string = strings.TrimSpace(line)
-		if (!strings.HasPrefix(trimmed, "//go:embed")) {
-			continue
-		}
-		var rest: string = strings.TrimSpace(strings.TrimPrefix(trimmed, "//go:embed"))
-		var i: int = 0
-		for (i < len(rest)) {
-			for (i < len(rest) && (rest[i] == ' ' || rest[i] == '\t')) {
-				i++
-			}
-			if (i >= len(rest)) {
-				break
-			}
-			var field: string = ""
-			if (rest[i] == '"' || rest[i] == '`') {
-				var quoteByte: byte = rest[i]
-				var j: int = i + 1
-				for (j < len(rest) && rest[j] != quoteByte) {
-					if (quoteByte == '"' && rest[j] == '\\' && j+1 < len(rest)) {
-						j++
-					}
-					j++
-				}
-				if (j >= len(rest)) {
-					field = rest[i+1:]
-					i = len(rest)
-				} else {
-					if (quoteByte == '"') {
-						var unquoted: string
-						var err: error
-						unquoted, err = strconv.Unquote(rest[i : j+1])
-						if (err == null) {
-							field = unquoted
-						} else {
-							field = rest[i+1 : j]
-						}
-					} else {
-						field = rest[i+1 : j]
-					}
-					i = j + 1
-				}
-			} else {
-				var j: int = i
-				for (j < len(rest) && rest[j] != ' ' && rest[j] != '\t') {
-					j++
-				}
-				field = rest[i:j]
-				i = j
-			}
-			if (field != "") {
-				patterns = append(patterns, field)
-			}
-		}
+	var found: gkembed.Pattern
+	for (found of gkembed.ScanPatterns(data)) {
+		patterns = append(patterns, found.Pattern)
 	}
 	return patterns
 }
 
 /**
- * CopyEmbedAssets stages the files matched by one //go:embed pattern next
- * to the copied sources, so `gecko run` and `gecko build` embed the same
- * assets the compiler would find in the project tree. Patterns are
- * confined to the project (no absolute paths, no "..", no symlinks out),
- * directories copy recursively, and hidden or credential files inside
- * a matched directory are skipped unless the pattern uses the all:
- * prefix (credential files are skipped even then). A pattern that
- * itself matches a credential or hidden file — explicitly or through
- * a glob — is refused with a clear error instead: silently embedding
- * a .env because the directive named it is the leak this prevents,
- * and silently skipping an explicitly named asset would hide the
- * mistake.
+ * CopyEmbedAssets stages the files matched by one embed pattern
+ * (include or //go:embed) next to the copied sources, so
+ * `gecko run` and `gecko build` embed the same assets the compiler
+ * would find in the project tree. Patterns are confined to the
+ * project in canonical form (no absolute paths, no "..", no empty
+ * or "." elements, no symlink in any matched component),
+ * directories copy recursively, and hidden or credential files
+ * inside a matched directory are excluded unless the pattern uses
+ * the all: prefix (credential files are excluded even then). A
+ * pattern that itself matches a credential or hidden file —
+ * explicitly or through a glob — is refused with a clear error
+ * instead: silently embedding a .env because the declaration
+ * named it is the leak this prevents, and silently skipping an
+ * explicitly named asset would hide the mistake.
  */
 func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, pattern: string): error {
 	var includeHidden: bool = false
@@ -679,13 +631,16 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 		pat = strings.TrimPrefix(pat, "all:")
 	}
 	if (pat == "" || filepath.IsAbs(pat) || strings.HasPrefix(pat, "/") || strings.Contains(pat, "\\")) {
-		return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}: use a relative path inside the project`)
+		return error(`invalid embed pattern ${quote(pattern)} in ${sourcePath}: use a relative path inside the project`)
 	}
 	var segment: string
 	for (segment of strings.Split(pat, "/")) {
 		if (segment == "..") {
-			return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}: patterns must stay inside the project`)
+			return error(`invalid embed pattern ${quote(pattern)} in ${sourcePath}: patterns must stay inside the project`)
 		}
+	}
+	if (!gkembed.ValidPattern(pattern)) {
+		return error(`invalid embed pattern ${quote(pattern)} in ${sourcePath}: use a canonical relative path like "assets/logo.png" or "assets/*.png", with no leading or trailing slash, no "." or empty element and no backslash`)
 	}
 	var base: string = filepath.Dir(sourcePath)
 	var matches: []string
@@ -693,20 +648,20 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 	if (strings.ContainsAny(pat, "*?[")) {
 		matches, err = filepath.Glob(filepath.Join(base, filepath.FromSlash(pat)))
 		if (err != null) {
-			return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}`, err)
+			return error(`invalid embed pattern ${quote(pattern)} in ${sourcePath}`, err)
 		}
 	} else {
 		var single: string = filepath.Join(base, filepath.FromSlash(pat))
 		var info: os.FileInfo
 		info, err = os.Stat(single)
 		if (err != null) {
-			return error(`//go:embed pattern ${quote(pattern)} in ${sourcePath} matched no files`)
+			return error(`embed pattern ${quote(pattern)} in ${sourcePath} matched no files`)
 		}
 		_ = info
 		matches = []string{single}
 	}
 	if (len(matches) == 0) {
-		return error(`//go:embed pattern ${quote(pattern)} in ${sourcePath} matched no files`)
+		return error(`embed pattern ${quote(pattern)} in ${sourcePath} matched no files`)
 	}
 	sort.Strings(matches)
 	var baseResolved: string
@@ -718,15 +673,39 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 	var total: int64 = 0
 	var match: string
 	for (match of matches) {
+		/**
+		 * No symlink in any matched component: the embedded name
+		 * and content must be the ones written in the project,
+		 * never a target hidden behind a link, wherever it
+		 * points. The driver refuses the same shapes, so staging
+		 * and loading agree.
+		 */
+		var relToBase: string
+		relToBase, err = filepath.Rel(base, match)
+		if (err == null && relToBase != ".") {
+			var prefix: string = base
+			var component: string
+			for (component of strings.Split(relToBase, string(os.PathSeparator))) {
+				if (component == "" || component == ".") {
+					continue
+				}
+				prefix = filepath.Join(prefix, component)
+				var linkInfo: os.FileInfo
+				linkInfo, err = os.Lstat(prefix)
+				if (err == null && linkInfo.Mode()&os.ModeSymlink != 0) {
+					return error(`refusing embed pattern ${quote(pattern)} in ${sourcePath}: ${quote(filepath.ToSlash(relToBase))} passes through symlink ${quote(component)}; embed the real file instead`)
+				}
+			}
+		}
 		var resolved: string
 		resolved, err = filepath.EvalSymlinks(match)
 		if (err != null) {
-			return error(`//go:embed pattern ${quote(pattern)} in ${sourcePath}`, err)
+			return error(`embed pattern ${quote(pattern)} in ${sourcePath}`, err)
 		}
 		var rel: string
 		rel, err = filepath.Rel(baseResolved, resolved)
 		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
-			return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it resolves outside the project`)
+			return error(`refusing embed pattern ${quote(pattern)} in ${sourcePath}: it resolves outside the project`)
 		}
 		/**
 		 * The match itself (and where a symlink match resolves,
@@ -752,10 +731,10 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 					continue
 				}
 				if (project.SensitiveName(part)) {
-					return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it matches credential file ${quote(part)}, which is never embedded; remove the pattern`)
+					return error(`refusing embed pattern ${quote(pattern)} in ${sourcePath}: it matches credential file ${quote(part)}, which is never embedded; remove the pattern`)
 				}
 				if (!includeHidden && (strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_"))) {
-					return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it matches hidden file ${quote(part)}; use the all: prefix if embedding it is intended`)
+					return error(`refusing embed pattern ${quote(pattern)} in ${sourcePath}: it matches hidden file ${quote(part)}; use the all: prefix if embedding it is intended`)
 				}
 			}
 		}
@@ -768,13 +747,14 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 			files++
 			total = total + info.Size()
 			if (files > 100000 || info.Size() > 268435456 || total > 1073741824) {
-				return error(`//go:embed assets for ${quote(pattern)} are too large`)
+				return error(`embed assets for ${quote(pattern)} are too large`)
 			}
 			if (err = copyEmbedFile(resolved, filepath.Join(work, rel)); err != null) {
 				return err
 			}
 			continue
 		}
+		var filesBefore: int = files
 		err = (filepath.WalkDir(resolved, func(path: string, entry: fs.DirEntry, walkErr: error): error {
 			if (walkErr != null) {
 				return walkErr
@@ -788,7 +768,7 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 				return null
 			}
 			if (strings.Count(entryRel, string(os.PathSeparator)) > 64) {
-				return error(`//go:embed assets are nested too deeply at ${quote(entryRel)}`)
+				return error(`embed assets are nested too deeply at ${quote(entryRel)}`)
 			}
 			if (!includeHidden && (strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_"))) {
 				if (entry.IsDir()) {
@@ -806,7 +786,7 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 				return os.MkdirAll(filepath.Join(work, entryRel), 0o755)
 			}
 			if (!entry.Type().IsRegular()) {
-				return error(`refusing non-regular //go:embed asset ${quote(path)}`)
+				return error(`refusing non-regular embed asset ${quote(path)}`)
 			}
 			var entryInfo: os.FileInfo
 			entryInfo, walkErr = entry.Info()
@@ -816,12 +796,15 @@ func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, patte
 			files++
 			total = total + entryInfo.Size()
 			if (files > 100000 || entryInfo.Size() > 268435456 || total > 1073741824) {
-				return error(`//go:embed assets for ${quote(pattern)} are too large`)
+				return error(`embed assets for ${quote(pattern)} are too large`)
 			}
 			return copyEmbedFile(path, filepath.Join(work, entryRel))
 		}))
 		if (err != null) {
 			return err
+		}
+		if (files == filesBefore) {
+			return error(`embed pattern ${quote(pattern)} in ${sourcePath} matched a directory with no embeddable files`)
 		}
 	}
 	return null
@@ -852,7 +835,7 @@ func copyEmbedFile(src: string, dst: string): error {
 		var info: os.FileInfo
 		info, err = os.Stat(src)
 		if (err == null && info.Size() > written) {
-			err = error(`//go:embed asset ${quote(src)} is too large`)
+			err = error(`embed asset ${quote(src)} is too large`)
 		}
 	}
 	if (err != null) {

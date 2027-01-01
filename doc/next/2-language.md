@@ -440,3 +440,39 @@ reference gained a "When a value becomes `any`" section separating
 declared `any`, interop `any` and inference fallback, including the
 honest limit that nothing warns at the fallback itself today; typed
 mode keeps rejecting the unresolved declaration outright.
+
+### Embedded files with `include` {#embedded-files}
+
+Files now embed into the binary with a typed native declaration
+instead of a directive comment. `include` is a named import from
+`"embed"`, valid only as the initializer of a package-level `const`
+whose annotation — `[]byte` or `string` for exactly one file,
+`embed.FS` for a tree — is mandatory and decides the form, identically
+in `common` and `typed` projects:
+
+```gecko
+import embed, { include } from "embed"
+
+const logo: []byte = include("assets/logo.png")
+const home: string = include("templates/home.html")
+const assets: embed.FS = include("assets", "templates/*.html")
+```
+
+Patterns are independent double-quoted literals relative to the
+declaring package, in canonical form only (no absolute paths, `.`/`..`
+elements, empty elements or backslashes; nothing is normalized), with
+a per-pattern `all:` prefix admitting hidden and `_` elements that a
+directory scan otherwise skips. Every pattern must match at least one
+file or non-empty directory. `embed.FS` gains a lowercase
+`exists(name)` membership test that never cleans its argument, beside
+`ReadFile`/`ReadDir`/`Open` returning errors as values and globbing
+through `fs.Glob`. Known credential names are refused when matched
+directly, by glob or through `all:` (no opt-out) and excluded inside a
+matched directory; a symlink in any matched component is an error and
+is never followed. Content enters the binary byte for byte, entries
+are deterministically ordered with no embedded modification times, and
+changing an asset recompiles only the affected package. The full
+guide — patterns, HTTP and template serving, the modular
+package-owns-its-assets layout, common errors and anti-patterns — is
+[Embedded files](../gecko-syntax.md#embedded-files) in the language
+reference.

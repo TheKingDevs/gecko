@@ -6,7 +6,7 @@
 # Regression checks for the security fixes: manifest/lockfile confinement,
 # go.mod injection, cache-key traversal, symlink handling, checksum
 # verification, cloned-project sources (local/SSRF/credentials), GKSUMDB,
-# concurrent gpm locking and //go:embed staging. Fast and offline; run via
+# concurrent gpm locking and embed staging (include and //go:embed). Fast and offline; run via
 # `make security-check`.
 set -euo pipefail
 
@@ -504,6 +504,49 @@ check "embed all: hidden admitted" "hidden-ok" "$out"
 printf 'package main\n\nimport embed from "embed"\n\n//go:embed "my file.txt"\nvar s: string\n\nvar _tree: embed.FS\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
 out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
 check "embed quoted pattern with space" "spaced-ok" "$out"
+
+
+# 24b. The native include carries the same guards as the directive:
+#      credential named directly, by glob or through all: is refused
+#      without leaking, a credential inside a matched directory is
+#      excluded, a symlink component is refused, and a valid typed
+#      declaration runs with exists answering over the tree.
+cat > "$tmp/embedsec/main.gk" <<'EOF'
+package main
+
+import embed, { include } from "embed"
+
+const s: string = include(".env")
+
+func main() {
+	print(s)
+}
+EOF
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "include .env refused" "credential file" "$out"
+if [[ "$out" == *"hunter6value"* ]]; then
+	echo "FAIL: include .env leaked its contents" >&2
+	fail=1
+else
+	echo "ok: include .env contents hidden"
+fi
+printf 'package main\n\nimport embed, { include } from "embed"\n\nconst s: string = include("all:.env")\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "include all:.env refused" "credential file" "$out"
+printf 'package main\n\nimport embed, { include } from "embed"\n\nconst tree: embed.FS = include("assets/*")\n\nfunc main() {\n\tprintln("ran")\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "include glob matching credential refused" "credential file" "$out"
+printf 'package main\n\nimport embed, { include } from "embed"\n\nconst tree: embed.FS = include("assets")\n\nfunc main() {\n\tprintln(tree.exists("assets/id_rsa"))\n\tprintln(tree.exists("assets/hello.txt"))\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "include directory excludes credential" "false" "$out"
+check "include exists over tree" "true" "$out"
+ln -s hello.txt "$tmp/embedsec/assets/link.txt"
+printf 'package main\n\nimport embed, { include } from "embed"\n\nconst s: string = include("assets/link.txt")\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "include symlink refused" "symlink" "$out"
+printf 'package main\n\nimport embed, { include } from "embed"\n\nconst s: string = include("../secret.txt")\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embedsec/main.gk"
+out="$(cd "$tmp/embedsec" && "$gecko" run 2>&1 || true)"
+check "include escape rejected" "invalid include pattern" "$out"
 
 # 25. fmt -w validates every file (symlinks included) before writing
 #     any of them: a later symlink leaves earlier files untouched.

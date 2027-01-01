@@ -14,7 +14,9 @@
 # file on disk, diagnostics clearing on fix and on close), hover,
 # go-to-definition in the same file and a sibling file, semantic
 # tokens (including `boolean` not highlighting as a type, and every
-# native builtin highlighting and hovering), and a clean
+# native builtin highlighting and hovering), hover and tokens on a
+# real typed `include` const embedding assets from disk plus
+# `assets.exists(...)`, and a clean
 # shutdown/exit. It also fails when the server's keyword, type or
 # builtin lists drift from the frontend's canonical lists, or when
 # a builtin loses its hover text. Run via `make lsp-check` after
@@ -125,6 +127,29 @@ package main
 func main() {
 	var age: int = 3
 	println(age)
+}
+EOF
+
+# A project embedding real assets through typed include consts; the
+# assets sit beside the source so the mirror build embeds them too.
+embedded="$tmp/embedded"
+mkdir -p "$embedded/assets" "$embedded/templates"
+cat >"$embedded/gecko.json" <<'JSON'
+{"name":"lspembedded","version":"1.0.0","description":"","main":"main.gk","type":"common","scripts":{}}
+JSON
+printf 'PNGDATA' >"$embedded/assets/logo.png"
+printf '<h1>oi</h1>' >"$embedded/templates/home.html"
+cat >"$embedded/main.gk" <<'EOF'
+package main
+
+import embed, { include } from "embed"
+
+const logo: []byte = include("assets/logo.png")
+const home: string = include("templates/home.html")
+const assets: embed.FS = include("assets", "templates/*.html")
+
+func main() {
+	println(len(logo), home, assets.exists("assets/logo.png"))
 }
 EOF
 
@@ -484,6 +509,70 @@ try:
     send("textDocument/didClose", {"textDocument": {"uri": uri(builtins)}})
     diagnostics_for(builtins, lambda ds: ds == [])
     os.remove(builtins)
+
+    # include is not a value, so it stays out of the builtinRefs
+    # fixture above; it is proven where it actually lives, in typed
+    # package-level consts embedding real files. The project must
+    # check clean through the mirror (assets included), include must
+    # hover with its intrinsic fact even though it arrives through a
+    # named import, exists must hover through the builtin fallback,
+    # and both must highlight (function / method).
+    embedded_main = os.path.join(tmp, "embedded", "main.gk")
+    with open(embedded_main) as handle:
+        embedded_text = handle.read()
+    send("textDocument/didOpen", {"textDocument": {"uri": uri(embedded_main), "languageId": "gecko", "version": 1, "text": embedded_text}})
+    diagnostics_for(embedded_main, lambda ds: ds == [])
+    check("embedded include project checks clean", True)
+    hover = request("textDocument/hover", {
+        "textDocument": {"uri": uri(embedded_main)},
+        "position": position_of(embedded_text, 'include("assets/logo.png")'),
+    })
+    check(
+        "hover covers the include intrinsic",
+        hover and "typed package-level const" in hover["contents"]["value"]
+        and "embed.FS" in hover["contents"]["value"],
+        hover,
+    )
+    hover = request("textDocument/hover", {
+        "textDocument": {"uri": uri(embedded_main)},
+        "position": position_of(embedded_text, 'exists("assets/logo.png")'),
+    })
+    check(
+        "hover covers assets.exists",
+        hover and "exists(name): bool" in hover["contents"]["value"],
+        hover,
+    )
+    tokens = request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri(embedded_main)}})
+    data = tokens["data"]
+    decoded = []
+    line = col = 0
+    for i in range(0, len(data), 5):
+        delta_line, delta_col, length, typ, _mod = data[i:i + 5]
+        if delta_line:
+            line += delta_line
+            col = delta_col
+        else:
+            col += delta_col
+        decoded.append((line, col, length, legend[typ]))
+    embedded_lines = embedded_text.split("\n")
+    include_line = embedded_text[:embedded_text.index('include("assets/logo.png")')].count("\n")
+    include_start = embedded_lines[include_line].index("include")
+    token = [t for t in decoded if t[0] == include_line and t[1] == include_start and t[2] == len("include")]
+    check(
+        "include highlights as a function",
+        token and token[0][3] == "function",
+        decoded,
+    )
+    exists_line = embedded_text[:embedded_text.index('exists("assets/logo.png")')].count("\n")
+    exists_start = embedded_lines[exists_line].index("exists")
+    token = [t for t in decoded if t[0] == exists_line and t[1] == exists_start and t[2] == len("exists")]
+    check(
+        "exists highlights as a method",
+        token and token[0][3] == "method",
+        decoded,
+    )
+    send("textDocument/didClose", {"textDocument": {"uri": uri(embedded_main)}})
+    diagnostics_for(embedded_main, lambda ds: ds == [])
 
     typed_main = os.path.join(tmp, "typed", "main.gk")
     with open(typed_main) as handle:

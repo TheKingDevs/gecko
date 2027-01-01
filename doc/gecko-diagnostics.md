@@ -74,7 +74,7 @@ não muda quando a frase do diagnóstico é reescrita. Hoje:
 | `GK1003` | null-safety (uso sem guarda de valor que pode ser `null`; `null` onde só um opcional cabe) | `error[GK1003]: "user" is always null here: use 'user?.name'` |
 | `GK1004` | enum inválido (switch não-exaustivo, variante inexistente, duplicada ou com valor) | `error[GK1004]: switch over Color is not exhaustive: missing Color.Blue` |
 | `GK1005` | export inválido (nome inexistente, duplicado ou forma sem suporte) | `error[GK1005]: cannot export "missing"` |
-| `GK1006` | aridade (número de argumentos diferente do declarado) | `error[GK1006]: take expects 1 argument (int), but got 2` |
+| `GK1006` | aridade (número de argumentos diferente do declarado; cardinalidade do `include`) | `error[GK1006]: take expects 1 argument (int), but got 2` |
 | `GK1007` | membro inexistente ou inacessível (field, método ou membro de pacote) | `error[GK1007]: *Dog has no field or method "speek"` |
 | `GK1008` | grafia `boolean` (o único nome é `bool`) | `error[GK1008]: boolean is not a type in Gecko: use bool` |
 | `GK1009` | forma antiga de loop | `error[GK1009]: for () is not an infinite loop: use 'for (true) { ... }'` |
@@ -85,6 +85,16 @@ não muda quando a frase do diagnóstico é reescrita. Hoje:
 | `GK1014` | retorno faltante ou inválido (número de valores diferente do declarado) | `error[GK1014]: missing return` |
 | `GK1015` | uso de valor `void` como valor | `error[GK1015]: noop() (no value) used as value` |
 | `GK1024` | tipos incompatíveis (literal contra anotação, valor contra tipo esperado) | `error[GK1024]: incompatible types in age` |
+
+O `include` tipado de arquivos embutidos (ver
+[Embedded files](gecko-syntax.md#embedded-files)) reusa essas
+categorias, sem código próprio: forma errada da declaração (`var`,
+`const` local, sem anotação, `embed.include`, padrão que não é literal
+double-quoted) e padrão inválido ou fora da forma canônica são
+`GK1001`; cardinalidade — diretório ou vários arquivos numa anotação
+`[]byte`/`string`, que exige exatamente um arquivo — é `GK1006`; e
+anotação fora das três formas (`[]byte`, `string`, `embed.FS`),
+incluindo tipo derivado ou nomeado, é `GK1024`.
 
 Os números `GK1016`–`GK1023` não estão atribuídos: a lacuna entre
 `GK1015` e `GK1024` não é categoria nem promessa — código novo só nasce

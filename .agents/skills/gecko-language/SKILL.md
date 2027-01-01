@@ -218,6 +218,7 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `type Alias = int`, `type MyInt int` | unchanged | both are valid |
 | `const ( A = iota; B; C )` | unchanged, or use one annotated name per line | one-line grouped declarations with `:` fail in the build |
 | Grouped, plain, or aliased Go-style imports (including quoted module paths) | `import fmt from "fmt"`, `import alias from "path"` | grouped and Go-style imports are rejected; use ES-style `from` imports |
+| `//go:embed assets/logo.png` above `var logo []byte`, with `import _ "embed"` | `import embed, { include } from "embed"` then `const logo: []byte = include("assets/logo.png")` | no directive, no blank import: a typed package-level `const` embeds; `string` and `embed.FS` are the other two annotated forms (see Native builtins) |
 | `fmt.Sprintf("hi %s", name)` | `` `hi ${name}` `` | interpolation is native |
 | `fmt.Errorf("load %s: %w", name, err)` | `` return error(`load ${name}`, err) `` | error constructor; cause chain kept |
 | `s := fmt.Sprintln(x)` | `var s = println(x)` | string context formats, writes nothing |
@@ -735,6 +736,15 @@ from "fmt"` or `import strings from "strings"` followed by
 `strings.ToUpper(...)`. Go standard-library imports are allowed this way; this
 is not permission to use Go build tooling.
 
+One named import is an intrinsic, not an ordinary function: embedding files
+imports `include` by name, `import embed, { include } from "embed"` (the
+alias is free, `include as inc`). `embed.include(...)` is an error that
+teaches the named import, and there is no blank-import form: never write
+`import _ "embed"` or a `//go:embed` directive in `.gk` code. Origin
+decides — an `include` you declare yourself, or import from another package,
+is an ordinary function; only `"embed"`'s is the intrinsic. See Native
+builtins for the declaration forms.
+
 ### 13. Program structure, statements and semicolons
 
 A source file starts with `package <name>`. An executable needs one
@@ -852,6 +862,39 @@ the Go standard library through normal imports when you need it. They are not
 Gecko-specific syntax. The native builtins need no import either:
 `print`, `println`, `input`, `readLine`, `inputInt`, `parseInt`,
 `quote`, `error(...)` and `range(...)`.
+
+`include` is the one native builtin that *is* imported, by name from
+`"embed"`, and it is not a value: it is only valid as a typed package-level
+`const`, where the mandatory annotation decides the representation:
+
+```gecko
+import embed, { include } from "embed"
+
+const logo: []byte = include("assets/logo.png")
+const home: string = include("templates/home.html")
+const assets: embed.FS = include("assets", "templates/*.html")
+```
+
+`[]byte` and `string` take exactly one pattern matching exactly one file;
+`embed.FS` takes one or more. Patterns are literal strings, canonical and
+relative to the declaring file's package directory — no absolute path, no
+`.` or `..` or empty element, no leading or trailing slash, no backslash,
+and nothing is normalized silently; a pattern matching nothing fails the
+build naming the pattern. A directory pattern embeds its whole subtree
+except names beginning with `.` or `_`; a glob follows `path.Match`, so `*`
+does not cross `/`; the `all:` prefix on one pattern admits the hidden and
+`_` names for that pattern. Known credential files (`.env`, private keys
+and the like) are never embedded: matching one directly, by glob or through
+`all:` is a build error, and one merely inside a matched directory is
+excluded from the tree. A symlink in any matched component is an error.
+The `const` binding cannot be reassigned (the contents of a `[]byte` stay
+mutable). An `embed.FS` is a read-only file system: `ReadFile`, `ReadDir`
+and `Open` report absence as an error value, `assets.exists(name)` answers
+the same question as a `bool` (a file, a directory, or `"."` for the root;
+an invalid name is simply absent), and it implements the `io/fs`
+interfaces, so `http.FileServer` and the template packages serve it
+directly. A local `var`, an unannotated `const`, or `embed.include(...)`
+are all errors that teach this form.
 
 ### 17. Generics
 
@@ -1066,6 +1109,9 @@ Stop and correct the approach if you see any of these:
   `Test<Name>` functions and `describe`/`it`/`expect` from `gecko/test`
 - grouped, plain, or aliased Go-style imports instead of an ES-style `from`
   import
+- `//go:embed`, `import _ "embed"`, `embed.include(...)`, or an unannotated /
+  local / `var` embedding declaration instead of a typed package-level
+  `const name: []byte|string|embed.FS = include("pattern")`
 - a lowercase interface/class declaration name, or a lowercase parent in
   `extends`
 - copying toolchain-internal snippets from `src/cmd/**` into user code

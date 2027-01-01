@@ -85,7 +85,11 @@ classes, resolves to the declarations it can see or to nothing), and
 scope is approximated by declaration order. Builtin names (`bool`,
 `println`, `null`, …) hover with the fact the language defines for
 them; `boolean`, `nil` and `struct` hover with the spelling that
-replaces them.
+replaces them. The embed intrinsic hovers the same way: `include`
+imported from `"embed"` shows its typed-const forms and pattern
+rules, and `assets.exists(...)` on an embedded `embed.FS` shows its
+`bool` contract — unless a declaration of your own named `include`
+or `exists` is in scope, which wins.
 
 ## Editor setup
 
@@ -125,7 +129,7 @@ On a new Replit environment the shell command in `onBoot` builds
 | --- | --- |
 | Keyword | `if`, `else`, `for`, `while`, `switch`, `case`, `default`, `func`, `var`, `import`, `from`, `export`, `class`, `interface`, `enum`, `constructor`, `extends`, `override`, `super`, `this`, `new`, `try`, `catch`, `finally`, `throw`, `go`, `select`, `chan`, `in`, `of`, `range`, `return`, `public`, `private`, `protected`, `readonly`, `void` |
 | Type | `string`, `int`, `number`, `bool`, `byte`, `rune`, `error`, `any` and the backing numeric spellings (`float64`, `int64`, …) |
-| Function / method | declarations and calls, plus natives `print`, `println`, `quote`, `input`, `len`, `append`, `make`, `cap`, `copy`, `delete`, `close`, `panic`, `recover` |
+| Function / method | declarations and calls, plus natives `print`, `println`, `quote`, `input`, `include`, `len`, `append`, `make`, `cap`, `copy`, `delete`, `close`, `panic`, `recover` |
 | Class / interface / enum | names following `class`, `new`, `extends`, `interface`, `enum`; capitalized selector members highlight as enum members |
 | Property | identifiers in `name: Type` positions and selector members |
 | Comment / string / number / operator | literal syntax |

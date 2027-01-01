@@ -488,6 +488,414 @@ path separators, and targets must be relative paths that stay inside the
 project. Equivalent keys such as `@x` and ` @x ` are rejected rather than
 silently overwritten.
 
+## Embedded files
+
+`include` embeds files into the binary at compile time: templates,
+images, migrations, static assets. The content is read while building,
+never from disk at run time, so deployment stays one executable with
+nothing beside it to lose. Changing an asset after the build changes
+nothing in the binary; rebuild to ship the new content.
+
+### Declaring an embedded file or tree
+
+`include` is a named import from `"embed"`, and it is only an intrinsic
+in one place: the initializer of a package-level `const` whose type
+annotation is written out. The annotation decides both the
+representation and the cardinality — there is no inference, and
+`common` and `typed` projects write this surface identically:
+
+```gecko
+package main
+
+import embed, { include } from "embed"
+
+const logo: []byte = include("assets/logo.png")          // exactly one file, as bytes
+const home: string = include("templates/home.html")      // exactly one file, as text
+const assets: embed.FS = include("assets", "templates/*.html") // a tree of files
+```
+
+- `[]byte` and `string` must resolve to exactly one file. A directory,
+  or a pattern matching several files, is a cardinality error
+  (`GK1006`); use `embed.FS` for anything that is not one file.
+- `embed.FS` takes one or more patterns and holds every matched file
+  under its package-relative name (below).
+- The annotation is mandatory and must be spelled as one of the three
+  forms. A derived or named type (`type Logo = []byte` then
+  `const logo: Logo = include(...)`), `[]string`, `*embed.FS` and the
+  like are type errors (`GK1024`): the compiler reads the annotation
+  itself, not what it aliases.
+- Only a package-level `const` may declare one; `export const` is fine.
+  A `var`, a local `const` inside a function, or `include(...)` in any
+  other expression position is a shape error (`GK1001`) teaching the
+  typed-`const` form.
+- The default import may use any local name, and the annotation follows
+  it: `import e, { include } from "embed"` pairs with
+  `const assets: e.FS = include("assets")`. For `[]byte` and `string`
+  the named import alone is enough. An import consumed only by the
+  intrinsic counts as used, so no blank import is needed.
+- The named binding may be renamed like any named import:
+  `import { include as inc } from "embed"` makes `inc("...")` the
+  intrinsic. Origin is what matters, not the spelling: a function you
+  declare named `include`, or an `include` imported from another
+  package, is an ordinary function and embeds nothing.
+  `embed.include(...)` through the default import is an error teaching
+  the named import.
+
+`const` protects the binding, not the contents: `logo = other` is a
+compile error, but the `[]byte` itself is mutable (`logo[0] = 0`
+writes through, and every reader shares the same bytes). Copy it when
+callers must not change it. A `string` needs no such care.
+
+### Patterns
+
+Each argument is an independent pattern: a double-quoted string
+literal, relative to the directory of the package that declares the
+`const`. There is no base-directory argument and no pattern is relative
+to another pattern, so reordering patterns changes nothing; the matched
+files are unioned and deduplicated by name. Because there is no base
+directory to strip, names inside an `embed.FS` keep the full
+package-relative path: `include("assets")` holds `assets/logo.png`,
+not `logo.png`.
+
+A pattern must already be in canonical form. Nothing is normalized or
+cleaned up for you; a pattern outside the form is an error (`GK1001`)
+that teaches the correction:
+
+- no absolute paths (`/etc/passwd`, `C:\assets\logo.png`);
+- no `.` or `..` elements (`./assets/logo.png`,
+  `../shared/logo.png` — move the file under the package, or let the
+  package that owns it embed it, as in the modular example below);
+- no empty elements and no leading or trailing slash
+  (`assets//logo.png`, `/assets/logo.png`, `assets/`);
+- `/` is the only separator, on every platform, including Windows and
+  Termux builds; a backslash is an error, never a separator;
+- literals only: a template string (`` include(`assets/${name}`) ``), a
+  concatenation (`include("assets/" + name)`) and a variable are shape
+  errors. What gets embedded is decided by the source text, so a
+  reviewer can see the whole set without running anything.
+
+What a pattern matches:
+
+| Pattern | Matches |
+| --- | --- |
+| `assets/logo.png` | that one file |
+| `assets` | the directory tree, recursively |
+| `templates/*.html` | files directly in `templates/`; `*` follows `path.Match` and never crosses `/`, so `templates/admin/panel.html` is not matched |
+| `all:assets` | the tree, including hidden and `_` elements (below) |
+
+Every pattern must match at least one file or non-empty directory. A
+pattern that matches nothing — a typo, a renamed folder, an empty
+directory — is a compile error naming the pattern and the declaration,
+never a silently empty embed.
+
+Entries are ordered deterministically, by directory and element name,
+and `ReadDir` returns them sorted. Source modification times are not
+embedded, so the same tree builds the same embed regardless of when it
+was checked out. Two names that differ only by case (`Logo.png` beside
+`logo.png`) are an error, so the embed means the same thing on
+case-insensitive filesystems.
+
+### Hidden files and `all:`
+
+A directory scan skips elements whose name begins with `.` or `_`, at
+every level: `include("assets")` leaves out `assets/.keep`,
+`assets/_draft.txt` and everything under `assets/_old/`. The `all:`
+prefix is per pattern and admits those elements in the scan:
+`include("all:assets")` embeds them.
+
+Naming a file directly is explicit, so `include("assets/_draft.txt")`
+embeds that file without `all:`. A hidden file is stricter: a pattern
+that directly matches one, by name or by glob (`assets/.keep`,
+`assets/.*`), is refused unless it carries `all:`
+(`include("all:assets/.keep")`). `all:` never admits a known
+credential name, directly or in a scan (next section).
+
+### Reading an `embed.FS`
+
+Names are the embedded package-relative names, with `/` separators.
+`assets.exists(name)` is the cheap membership test, spelled lowercase:
+
+```gecko
+assets.exists("templates/home.html") // true: an embedded file
+assets.exists("assets")              // true: an embedded directory
+assets.exists(".")                   // true: the root of the tree
+assets.exists("templates/missing.html") // false
+assets.exists("../templates/home.html") // false
+assets.exists("./templates/home.html")  // false
+assets.exists("templates//home.html")   // false
+```
+
+`exists` never cleans the name it is given: an invalid name, a `..`
+escape or a non-canonical spelling is simply `false`, even when
+cleaning it would land on an embedded file. It answers about the set
+already embedded at compile time; it cannot probe the disk, and it
+cannot decide what to embed — that decision is the pattern list.
+
+Reading returns errors as values, like the rest of the language:
+
+```gecko
+import fs from "io/fs"
+
+func showAssets() {
+	var names, err = fs.Glob(assets, "templates/*.html")
+	if (err != null) {
+		println(err)
+		return
+	}
+	for (name of names) {
+		println(`embedded ${name}`)
+	}
+
+	var entries, dirErr = assets.ReadDir("assets")
+	if (dirErr != null) {
+		println(dirErr)
+		return
+	}
+	for (entry of entries) { // sorted by name
+		println(entry.Name(), entry.IsDir())
+	}
+
+	var page, readErr = assets.ReadFile("templates/home.html")
+	if (readErr != null) {
+		println(readErr)
+		return
+	}
+	println(len(page))
+
+	var file, openErr = assets.Open("assets/logo.png")
+	if (openErr != null) {
+		println(openErr)
+		return
+	}
+	defer file.Close()
+	var info, statErr = file.Stat()
+	if (statErr == null) {
+		println(info.Size())
+	}
+}
+```
+
+`ReadFile` on a directory, `ReadDir` on a file and any name that was
+not embedded return an error value; check it, do not assume. Globbing
+the embedded tree is `fs.Glob` from the standard library, with the same
+`*`-does-not-cross-`/` rule as the patterns.
+
+### Serving HTTP and templates
+
+The three forms cover the usual backend shapes in one program. A
+single file is served as bytes or text; a tree feeds
+`http.FileServerFS` for static files (with `fs.Sub` to root the URL at
+the embedded directory) and `template.ParseFS` for pages. Parse
+templates once at startup, not per request:
+
+```gecko
+package main
+
+import embed, { include } from "embed"
+import fs from "io/fs"
+import http from "net/http"
+import template from "html/template"
+
+const logo: []byte = include("assets/logo.png")
+const home: string = include("templates/home.html")
+const assets: embed.FS = include("assets", "templates/*.html")
+
+func main() {
+	var pages, err = template.ParseFS(assets, "templates/*.html")
+	if (err != null) {
+		println(err)
+		return
+	}
+	var staticFiles, subErr = fs.Sub(assets, "assets")
+	if (subErr != null) {
+		println(subErr)
+		return
+	}
+
+	http.Handle("/static/", http.StripPrefix("/static/", http.FileServerFS(staticFiles)))
+	http.HandleFunc("/logo.png", func(w: http.ResponseWriter, r: *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(logo)
+	})
+	http.HandleFunc("/home", func(w: http.ResponseWriter, r: *http.Request) {
+		print(w, home)
+	})
+	http.HandleFunc("/", func(w: http.ResponseWriter, r: *http.Request) {
+		var renderErr = pages.ExecuteTemplate(w, "home.html", {"title": "Home"})
+		if (renderErr != null) {
+			println(renderErr)
+		}
+	})
+	println("listening on :8080")
+	http.ListenAndServe(":8080", null)
+}
+```
+
+`ParseFS` names each template by its base name, so `templates/home.html`
+executes as `"home.html"` and the file itself is ordinary
+`html/template` markup (`<title>{{.title}}</title>`).
+
+### Modular layout: the package that owns the assets embeds them
+
+Patterns are relative to the declaring package, so the scalable shape
+is: the package that owns the files embeds them, and consumers receive
+the resulting `embed.FS` — usually through a constructor — instead of
+reaching across the tree with `../`. The consumer never learns where
+the files live, and tests can hand it a different tree.
+
+```text
+webassets/
+  assets.gk
+  assets/logo.png
+  templates/home.html
+web/
+  site.gk
+main.gk
+```
+
+```gecko
+// webassets/assets.gk — the only place that names the files on disk
+package webassets
+
+import embed, { include } from "embed"
+
+export const files: embed.FS = include("assets", "templates/*.html")
+```
+
+```gecko
+// web/site.gk — receives the tree, knows no disk paths
+package web
+
+import embed from "embed"
+import http from "net/http"
+import template from "html/template"
+
+class Site {
+	private pages: *template.Template
+
+	constructor(private files: embed.FS) {
+		var pages, err = template.ParseFS(files, "templates/*.html")
+		if (err != null) {
+			throw err // embedded templates are known at build time
+		}
+		this.pages = pages
+	}
+
+	Home(w: http.ResponseWriter, r: *http.Request) {
+		if (!this.files.exists("templates/home.html")) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		var err = this.pages.ExecuteTemplate(w, "home.html", {"title": "Home"})
+		if (err != null) {
+			println(err)
+		}
+	}
+
+	Asset(name: string): ([]byte, error) {
+		return this.files.ReadFile(name)
+	}
+}
+```
+
+```gecko
+// main.gk — wires the owner's tree into the consumer
+package main
+
+import http from "net/http"
+import web from "web"
+import webassets from "webassets"
+
+func main() {
+	var site = new web.Site(webassets.files)
+	http.HandleFunc("/", func(w: http.ResponseWriter, r: *http.Request) {
+		site.Home(w, r)
+	})
+	println("listening on :8080")
+	http.ListenAndServe(":8080", null)
+}
+```
+
+The import specifiers above are the short project-relative form; write
+whatever your project layout resolves. The patterns do not change when
+the package moves, because they are anchored at the package directory,
+not at the project root or the working directory.
+
+### Secrets, symlinks and limits
+
+Embedded content is inside the binary, readable by anyone who has the
+binary. `include` is for assets, never for secrets: a credential
+belongs in the environment or a secret store at run time, not in a
+pattern.
+
+Known credential names — `.env`, `.envrc`, `.npmrc`, `.netrc`,
+`id_rsa*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`
+and similar — are guarded:
+
+- A pattern that matches one directly, by glob, or through `all:` is a
+  compile error. There is no opt-out flag; rename the file only if it
+  truly is not a credential.
+- Inside a matched directory, a credential-named file is excluded and
+  never embedded, so `include("assets")` does not fail over a stray
+  `assets/.env` — and does not ship it either.
+- The guard is a heuristic over names, not a guarantee. A secret in a
+  file named `config.txt` embeds like any other asset. Review the
+  pattern list as you would review what ships.
+
+A symlink in any matched component — the file itself, a directory in
+the tree, or a parent element of the path — is a compile error, and
+links are never followed. The inherited `embedfollowsymlinks` debug
+setting is not honored (see `doc/gkdebug.md`); copy the real file into
+the package instead of linking to it.
+
+Staging enforces size ceilings so a runaway pattern fails the build
+instead of producing an unbounded binary: 256 MiB per file, 1 GiB in
+total, 100 thousand files, and a depth of 64 levels per pattern.
+
+### Cost, determinism and rebuilds
+
+Content enters the binary byte for byte, with no compression: embedding
+10 MiB of images makes the executable about 10 MiB larger — declare
+one `embed.FS` and share it instead of including the same tree in
+several declarations.
+In exchange there is no disk read, no missing-file failure and no
+working-directory dependence at run time, and the same sources build
+the same embed on every platform: patterns are package-relative and
+names always use `/`, so cross-compiling (including to Termux) needs no
+path adjustments. Rebuilds are incremental by content hash: changing
+an asset recompiles the package that embeds it, and only that package
+and its dependents.
+
+### Common errors and anti-patterns
+
+| Wrong | Why | Write instead |
+| --- | --- | --- |
+| `var logo: []byte = include("assets/logo.png")` | only a package-level `const` | `const logo: []byte = include("assets/logo.png")` |
+| `const logo = include("assets/logo.png")` | annotation decides the form; no inference | add `: []byte`, `: string` or `: embed.FS` |
+| `const logo: Logo = include(...)` with `type Logo = []byte` | derived types are not one of the three forms (`GK1024`) | spell `: []byte` |
+| local `const` inside a function | embedding is a package declaration | move it to package level |
+| `embed.include("assets/logo.png")` | the intrinsic is the named import | `import { include } from "embed"` |
+| `` include(`assets/${name}`) ``, `include("assets/" + name)`, `include(path)` | patterns are literals, decided by the source | one literal pattern per file or tree |
+| `include("../shared/logo.png")`, `include("./assets/logo.png")`, `include("/srv/logo.png")` | canonical, package-relative form only | let the owning package embed it and pass the `embed.FS` |
+| `include("assets\\logo.png")`, `include("assets/")` | `/` only, no trailing slash | `include("assets/logo.png")`, `include("assets")` |
+| `const page: string = include("templates")` | a directory is not one file (`GK1006`) | `const pages: embed.FS = include("templates")` |
+| `include("assets/.keep")` | direct hidden match needs `all:` | `include("all:assets/.keep")` |
+| `include("all:.env")` | credentials have no opt-out | keep secrets out of the binary entirely |
+| `include("assets/missing.png")` | every pattern must match something | fix the path; the error names the pattern |
+
+Two anti-patterns deserve prose. First, `include` is not a run-time
+file read: a path that only exists on the deployment machine, a file
+the user uploads, or configuration that changes without a rebuild
+belongs to `os.ReadFile` and friends at run time — `include` snapshots
+the build machine's tree into the binary. Second, `exists` is not a
+probe to embed by: it reports on the already-embedded set, so
+`if (assets.exists(name))` can guard a read, but it can never widen
+what the patterns captured.
+
+The `//go:embed` directive remains only as compatibility for Go
+dependencies, outside the Gecko showcase, under the same credential,
+symlink and hidden-file guards; Gecko source writes `include`.
+
 ## Type annotations
 
 Types use a `:` after the declared name, following the TypeScript style. The
@@ -1110,7 +1518,10 @@ type names (`bool`, `string`, `int`, `error`, `number`, `byte`,
 `any`) plus the native builtins (`print`,
 `println`, `input`, `readLine`, `inputInt`, `parseInt`, `quote`,
 `error(...)`, `range(...)`, `len`, `append`, `cap`, `make`, `copy`,
-`delete`, `close`, `min`, `max`, `clear`, `panic`, `recover`).
+`delete`, `close`, `min`, `max`, `clear`, `panic`, `recover`), and
+`include(...)`, which is native only as the named import from
+`"embed"` in a typed package-level `const` (see
+[Embedded files](#embedded-files)).
 `as` means something only in an import rename
 (`import { Animal as Bicho } from "..."`); elsewhere it is an ordinary
 name (`var as = 3` is valid). Declaring one of these shadows it in
