@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"go/scanner"
 	"go/token"
-	"internal/godebug"
 	"internal/platform"
 	"io/fs"
 	"os"
@@ -30,6 +29,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cmd/internal/gkembed"
 	"cmd/internal/objabi"
 
 	"cmd/go/internal/base"
@@ -2330,10 +2330,9 @@ func ResolveEmbed(dir string, patterns []string) ([]string, error) {
 	return files, err
 }
 
-var embedfollowsymlinks = godebug.New("embedfollowsymlinks")
 
 /**
- * resolveEmbed resolves //go:embed patterns to precise file lists.
+ * resolveEmbed resolves embed patterns (include and //go:embed) to precise file lists.
  * It sets files to the list of unique files matched (for go list),
  * and it sets pmap to the more precise mapping from
  * patterns to files.
@@ -2389,6 +2388,25 @@ func resolveEmbed(pkgdir string, patterns []string) (files []string, pmap map[st
 				what = "directory"
 			}
 
+			// A pattern that itself matches a credential file,
+			// explicitly, by glob or through all:, is refused:
+			// embedding a known credential name is never the
+			// author's intent the language will honor, in the
+			// project, in a dependency or under the driver alone.
+			// A credential merely inside a matched directory is
+			// excluded from the tree below instead. Hidden matches
+			// need the all: prefix, exactly as staging requires.
+			if part := gkembed.CredentialComponent(rel); part != "" {
+				return nil, nil, fmt.Errorf("cannot embed %s %s: it matches credential file %s, which is never embedded; remove the pattern", what, rel, part)
+			}
+			if !all {
+				for _, part := range strings.Split(rel, "/") {
+					if strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
+						return nil, nil, fmt.Errorf("cannot embed %s %s: it matches hidden file %s; use the all: prefix if embedding it is intended", what, rel, part)
+					}
+				}
+			}
+
 			// Check that directories along path do not begin a new module
 			// (do not contain a go.mod).
 			for dir := file; len(dir) > len(pkgdir)+1 && !dirOK[dir]; dir = filepath.Dir(dir) {
@@ -2420,26 +2438,10 @@ func resolveEmbed(pkgdir string, patterns []string) (files []string, pmap map[st
 					list = append(list, rel)
 				}
 
-			/**
-			 * If the embedfollowsymlinks GODEBUG is set to 1, allow the leaf file to be a
-			 * symlink (#59924). We don't allow directories to be symlinks and have already
-			 * checked that none of the parent directories of the file are symlinks in the
-			 * loop above. The file pointed to by the symlink must be a regular file.
-			 */
-			case embedfollowsymlinks.Value() == "1" && info.Mode()&fs.ModeType == fs.ModeSymlink:
-				info, err := fsys.Stat(file)
-				if err != nil {
-					return nil, nil, err
-				}
-				if !info.Mode().IsRegular() {
-					return nil, nil, fmt.Errorf("cannot embed irregular file %s", rel)
-				}
-				if have[rel] != pid {
-					embedfollowsymlinks.IncNonDefault()
-					have[rel] = pid
-					list = append(list, rel)
-				}
-
+			// A symlink leaf is an irregular file here, always:
+			// Gecko never follows a link into the binary, whatever
+			// it points at. The embedded name and content are the
+			// ones written in the package.
 			case info.IsDir():
 				// Gather all files in the named directory, stopping at module boundaries
 				// and ignoring files that wouldn't be packaged into a module.
@@ -2450,6 +2452,14 @@ func resolveEmbed(pkgdir string, patterns []string) (files []string, pmap map[st
 					}
 					rel := filepath.ToSlash(str.TrimFilePathPrefix(path, pkgdir))
 					name := d.Name()
+					if path != file && gkembed.SensitiveName(name) {
+						// A credential inside a matched directory
+						// is excluded, never embedded, all: or not.
+						if d.IsDir() {
+							return fs.SkipDir
+						}
+						return nil
+					}
 					if path != file && (isBadEmbedName(name) || ((name[0] == '.' || name[0] == '_') && !all)) {
 						// Avoid hidden files that user may not know about.
 						// See golang.org/issue/42328.

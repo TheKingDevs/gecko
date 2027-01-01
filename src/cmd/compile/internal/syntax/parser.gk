@@ -11,6 +11,7 @@ import constraint from "go/build/constraint"
 import io from "io"
 import geckoalias from "internal/geckoalias"
 import os from "os"
+import pathpkg from "path"
 import filepath from "path/filepath"
 import sort from "sort"
 import strconv from "strconv"
@@ -7885,7 +7886,361 @@ func (p: *Parser) geckoDeclareRangeTargets(targets: []Expr, x: Expr) {
  * to it anywhere in the file is a compile error, so the name never
  * lies about mutability.
  */
+
+/**
+ * Typed include: the native embedded-resource declaration.
+ *
+ *	import embed, { include } from "embed";
+ *	const logo: []byte = include("assets/logo.png");
+ *	const home: string = include("templates/home.html");
+ *	const assets: embed.FS = include("assets", "templates/*.html");
+ *
+ * Origin decides: only a named binding whose original name is
+ * include and whose canonical path is "embed" is the intrinsic,
+ * under any local alias. It is valid only as the whole initializer
+ * of a single package-level const with one of the three annotated
+ * types, which decide representation and cardinality. A valid
+ * declaration lowers to a variable of the annotated type carrying
+ * the embed pragma the noder already knows, so checkEmbed, the
+ * embed configuration and static data are reused unchanged and no
+ * new representation travels through the compiler. The inherited
+ * //go:embed directive stays for compatibility; docs teach
+ * include. An import consumed only by the intrinsic is blanked
+ * after lowering, so it counts as used exactly as written.
+ */
+func (p: *Parser) geckoIncludeAliases(): map[string]bool {
+	var aliases = make(map[string]bool)
+	var local: string
+	var backing: string
+	for (local, backing of p.geckoNamedImports) {
+		if (p.geckoNamedImportPaths[local] != "embed") {
+			continue
+		}
+		var orig: string = local
+		if (var renamed, ok = p.geckoNamedImportOrig[local]; ok) {
+			orig = renamed
+		}
+		if (orig != "include") {
+			continue
+		}
+		var dot: int = strings.Index(backing, ".")
+		if (dot > 0) {
+			aliases[backing[:dot]] = true
+		}
+	}
+	return aliases
+}
+
+func geckoIsIncludeCall(x: Expr, aliases: map[string]bool): bool {
+	var call, ok = x.(*CallExpr)
+	if (!ok) {
+		return false
+	}
+	var sel, isSel = call.Fun.(*SelectorExpr)
+	if (!isSel || sel.Sel == null || sel.Sel.Value != "Include") {
+		return false
+	}
+	var name, isName = sel.X.(*Name)
+	return isName && aliases[name.Value]
+}
+
+func (p: *Parser) geckoIsDefaultIncludeSelector(sel: *SelectorExpr): bool {
+	if (sel == null || sel.Sel == null || sel.Sel.Value != "include") {
+		return false
+	}
+	var name, ok = sel.X.(*Name)
+	return ok && p.geckoImportPaths[name.Value] == "embed"
+}
+
+func geckoValidEmbedPattern(pattern: string): bool {
+	var glob: string = strings.TrimPrefix(pattern, "all:")
+	if (glob == "" || glob == "." || strings.Contains(glob, "\\")) {
+		return false
+	}
+	var part: string
+	for (part of strings.Split(glob, "/")) {
+		if (part == "" || part == "." || part == "..") {
+			return false
+		}
+	}
+	var _, err = pathpkg.Match(glob, "")
+	return err == null
+}
+
+func (p: *Parser) geckoIncludeTypeKind(typ: Expr): string {
+	if (typ == null) {
+		return ""
+	}
+	if (var name, ok = typ.(*Name); ok && name.Value == "string") {
+		return "string"
+	}
+	if (var slice, ok = typ.(*SliceType); ok) {
+		if (var elem, isName = slice.Elem.(*Name); isName && elem.Value == "byte") {
+			return "bytes"
+		}
+		return ""
+	}
+	if (var sel, ok = typ.(*SelectorExpr); ok && sel.Sel != null && sel.Sel.Value == "FS") {
+		if (var name, isName = sel.X.(*Name); isName && p.geckoImportPaths[name.Value] == "embed") {
+			return "fs"
+		}
+	}
+	return ""
+}
+
+interface GeckoIncludeScanner {
+	p: *Parser
+	aliases: map[string]bool
+	candidates: map[*CallExpr]bool
+	callFuns: map[*SelectorExpr]bool
+	selectors: []*SelectorExpr
+}
+
+func (v: *GeckoIncludeScanner) Visit(n: Node): Visitor {
+	if (var _, ok = n.(*ImportDecl); ok) {
+		return null
+	}
+	if (var call, ok = n.(*CallExpr); ok) {
+		if (var funSel, isFunSel = call.Fun.(*SelectorExpr); isFunSel) {
+			v.callFuns[funSel] = true
+		}
+		if (geckoIsIncludeCall(call, v.aliases) && !v.candidates[call]) {
+			v.p.errorAt(call.Pos(), `include is only valid as a typed package-level const: write const name: []byte = include("assets/logo.png"), const name: string = include("templates/home.html") or const name: embed.FS = include("assets")`)
+		}
+		if (var sel, isSel = call.Fun.(*SelectorExpr); isSel && v.p.geckoIsDefaultIncludeSelector(sel)) {
+			v.p.errorAt(call.Pos(), `embed.include is not the intrinsic: import it by name, import embed, { include } from "embed", then write const name: embed.FS = include("assets")`)
+		}
+		return v
+	}
+	if (var sel, ok = n.(*SelectorExpr); ok) {
+		v.selectors = append(v.selectors, sel)
+	}
+	return v
+}
+
+func (p: *Parser) geckoCheckBareIncludeSelectors(scanner: *GeckoIncludeScanner) {
+	var sel: *SelectorExpr
+	for (sel of scanner.selectors) {
+		if (scanner.callFuns[sel]) {
+			continue
+		}
+		if (sel.Sel != null && sel.Sel.Value == "Include") {
+			if (var name, isName = sel.X.(*Name); isName && scanner.aliases[name.Value]) {
+				p.errorAt(sel.Pos(), `include is only valid as a typed package-level const: write const name: []byte = include("assets/logo.png"), const name: string = include("templates/home.html") or const name: embed.FS = include("assets")`)
+				continue
+			}
+		}
+		if (p.geckoIsDefaultIncludeSelector(sel)) {
+			p.errorAt(sel.Pos(), `embed.include is not the intrinsic: import it by name, import embed, { include } from "embed", then write const name: embed.FS = include("assets")`)
+		}
+	}
+}
+
+interface GeckoNameCollector {
+	names: map[string]bool
+}
+
+func (v: *GeckoNameCollector) Visit(n: Node): Visitor {
+	if (var _, ok = n.(*ImportDecl); ok) {
+		return null
+	}
+	if (var name, ok = n.(*Name); ok) {
+		v.names[name.Value] = true
+	}
+	return v
+}
+
+
+interface GeckoEmbedExistsCollector {
+	p: *Parser
+	fsNames: map[string]bool
+}
+
+func (v: *GeckoEmbedExistsCollector) Visit(n: Node): Visitor {
+	if (var field, ok = n.(*Field); ok) {
+		if (field.Name != null && v.p.geckoIncludeTypeKind(field.Type) == "fs") {
+			v.fsNames[field.Name.Value] = true
+		}
+	}
+	if (var varDecl, ok = n.(*VarDecl); ok) {
+		if (v.p.geckoIncludeTypeKind(varDecl.Type) == "fs") {
+			var name: *Name
+			for (name of varDecl.NameList) {
+				v.fsNames[name.Value] = true
+			}
+		}
+		if (var value, isName = varDecl.Values.(*Name); isName && v.fsNames[value.Value] && len(varDecl.NameList) == 1) {
+			v.fsNames[varDecl.NameList[0].Value] = true
+		}
+	}
+	if (var constDecl, ok = n.(*ConstDecl); ok) {
+		if (v.p.geckoIncludeTypeKind(constDecl.Type) == "fs") {
+			var name: *Name
+			for (name of constDecl.NameList) {
+				v.fsNames[name.Value] = true
+			}
+		}
+		if (var value, isName = constDecl.Values.(*Name); isName && v.fsNames[value.Value] && len(constDecl.NameList) == 1) {
+			v.fsNames[constDecl.NameList[0].Value] = true
+		}
+	}
+	if (var assign, ok = n.(*AssignStmt); ok && assign.Op == Def) {
+		if (var value, isName = assign.Rhs.(*Name); isName && v.fsNames[value.Value]) {
+			if (var target, isTarget = assign.Lhs.(*Name); isTarget) {
+				v.fsNames[target.Value] = true
+			}
+		}
+	}
+	return v
+}
+
+interface GeckoEmbedExistsRewriter {
+	fsNames: map[string]bool
+}
+
+func (v: *GeckoEmbedExistsRewriter) Visit(n: Node): Visitor {
+	if (var sel, ok = n.(*SelectorExpr); ok && sel.Sel != null && sel.Sel.Value == "exists") {
+		if (var name, isName = sel.X.(*Name); isName && v.fsNames[name.Value]) {
+			sel.Sel.Value = "Exists"
+		}
+	}
+	return v
+}
+
+/**
+ * geckoRewriteEmbedExists maps the written assets.exists(name) to
+ * the exported method spelling. Only a receiver declared with
+ * type embed.FS in this file, or in another file of the package
+ * through the driver's metadata, is rewritten: a user type with
+ * its own exists method keeps its spelling.
+ */
+func (p: *Parser) geckoRewriteEmbedExists(f: *File) {
+	var fsNames = geckoEnvNamesForFile(geckoBuildMetadata("packageEmbedFS", "GECKO_PACKAGE_EMBED_FS"), p.file.Filename())
+	Walk(f, &GeckoEmbedExistsCollector{p: p, fsNames: fsNames})
+	Walk(f, &GeckoEmbedExistsCollector{p: p, fsNames: fsNames})
+	if (len(fsNames) > 0) {
+		Walk(f, &GeckoEmbedExistsRewriter{fsNames: fsNames})
+	}
+}
+
+func (p: *Parser) geckoLowerIncludes(f: *File) {
+	p.geckoRewriteEmbedExists(f)
+	var aliases: map[string]bool = p.geckoIncludeAliases()
+	var candidates = make(map[*CallExpr]bool)
+	if (len(aliases) == 0) {
+		// Still teach the named-import form for embed.include.
+		var scanner = &GeckoIncludeScanner{p: p, aliases: aliases, candidates: candidates, callFuns: make(map[*SelectorExpr]bool)}
+		Walk(f, scanner)
+		p.geckoCheckBareIncludeSelectors(scanner)
+		return
+	}
+	var i: int
+	var decl: Decl
+	for (i, decl of f.DeclList) {
+		var constDecl, ok = decl.(*ConstDecl)
+		if (!ok || constDecl.Values == null) {
+			continue
+		}
+		var call, isCall = constDecl.Values.(*CallExpr)
+		if (!isCall || !geckoIsIncludeCall(call, aliases)) {
+			continue
+		}
+		candidates[call] = true
+		var declName: string = "name"
+		if (len(constDecl.NameList) == 1 && constDecl.NameList[0] != null) {
+			declName = constDecl.NameList[0].Value
+		}
+		if (constDecl.Group != null) {
+			p.errorAt(call.Pos(), `include requires a single package-level const declaration, not a grouped const: write const ${declName}: embed.FS = include("assets") on its own`)
+			continue
+		}
+		if (len(constDecl.NameList) != 1) {
+			p.errorAt(call.Pos(), `include requires exactly one name: write const ${declName}: []byte = include("assets/logo.png")`)
+			continue
+		}
+		var kind: string = p.geckoIncludeTypeKind(constDecl.Type)
+		if (kind == "") {
+			p.errorAt(call.Pos(), `include requires an annotated type of []byte, string or embed.FS: write const ${declName}: []byte = include("assets/logo.png"), const ${declName}: string = include("templates/home.html") or const ${declName}: embed.FS = include("assets")`)
+			continue
+		}
+		if (call.HasDots || len(call.ArgList) == 0) {
+			p.errorAt(call.Pos(), `include(...) takes one or more literal patterns: write include("assets/logo.png")`)
+			continue
+		}
+		if (kind != "fs" && len(call.ArgList) != 1) {
+			p.errorAt(call.Pos(), `include for ${declName} takes exactly one pattern with type ${kind}: use embed.FS to embed several patterns`)
+			continue
+		}
+		var patterns: []string = []string{}
+		var valid: bool = true
+		var arg: Expr
+		for (arg of call.ArgList) {
+			var lit, isLit = arg.(*BasicLit)
+			if (!isLit || lit.Kind != StringLit || lit.Bad || !strings.HasPrefix(lit.Value, "\"")) {
+				p.errorAt(arg.Pos(), `include patterns must be string literals written in the declaration: write include("assets/logo.png"), not a variable, template or expression`)
+				valid = false
+				break
+			}
+			var pattern, err = strconv.Unquote(lit.Value)
+			if (err != null || !geckoValidEmbedPattern(pattern)) {
+				p.errorAt(arg.Pos(), `invalid include pattern ${lit.Value} in ${declName}: use a canonical relative path like "assets/logo.png" or "assets/*.png", with no leading or trailing slash, no "." or ".." element and no backslash`)
+				valid = false
+				break
+			}
+			patterns = append(patterns, pattern)
+		}
+		if (!valid) {
+			continue
+		}
+		var varDecl = new(VarDecl)
+		varDecl.decl.node.pos = constDecl.Pos()
+		varDecl.NameList = constDecl.NameList
+		varDecl.Type = constDecl.Type
+		if (p.pragh != null) {
+			var quoted: []string = []string{}
+			var pattern: string
+			for (pattern of patterns) {
+				quoted = append(quoted, strconv.Quote(pattern))
+			}
+			varDecl.Pragma = p.pragh(call.Pos(), true, "go:embed "+strings.Join(quoted, " "), constDecl.Pragma)
+		} else {
+			varDecl.Pragma = constDecl.Pragma
+		}
+		f.DeclList[i] = varDecl
+		if (p.geckoConstDecls == null) {
+			p.geckoConstDecls = make(map[Decl]bool)
+		}
+		p.geckoConstDecls[varDecl] = true
+	}
+	var scanner = &GeckoIncludeScanner{p: p, aliases: aliases, candidates: candidates, callFuns: make(map[*SelectorExpr]bool)}
+		Walk(f, scanner)
+		p.geckoCheckBareIncludeSelectors(scanner)
+	/**
+	 * An import consumed only by the intrinsic counts as used:
+	 * blank the alias (and a default binding nothing else names)
+	 * so the type checker keeps the embed import for the pragma
+	 * without reporting it unused.
+	 */
+	var used = make(map[string]bool)
+	Walk(f, &GeckoNameCollector{names: used})
+	var topDecl: Decl
+	for (topDecl of f.DeclList) {
+		var imp, ok = topDecl.(*ImportDecl)
+		if (!ok || imp.LocalPkgName == null || imp.Path == null) {
+			continue
+		}
+		var path, err = strconv.Unquote(imp.Path.Value)
+		if (err != null || path != "embed") {
+			continue
+		}
+		if (!used[imp.LocalPkgName.Value]) {
+			imp.LocalPkgName = NewName(imp.LocalPkgName.Pos(), "_")
+		}
+	}
+}
+
 func (p: *Parser) geckoLowerConstBindings(f: *File) {
+	p.geckoLowerIncludes(f)
 	/**
 	 * Collect the names known to be variables in this file (plus the
 	 * package's other files, supplied by the driver), so a const
@@ -8241,9 +8596,14 @@ func geckoEnvNamesForFile(raw: string, filename: string): map[string]bool {
 func (p: *Parser) geckoResolveLoopScopes(f: *File) {
 	var fileScope = new(GeckoScope)
 	fileScope.names = make(map[string]bool)
+	var packageConsts = geckoEnvNamesForFile(geckoBuildMetadata("packageConsts", "GECKO_PACKAGE_CONSTS"), p.file.Filename())
 	var globalName: string
 	for (globalName = range geckoEnvNamesForFile(geckoBuildMetadata("packageGlobals", "GECKO_PACKAGE_GLOBALS"), p.file.Filename())) {
-		fileScope.declare(globalName)
+		if (packageConsts[globalName]) {
+			fileScope.declareConst(globalName)
+		} else {
+			fileScope.declare(globalName)
+		}
 	}
 	var decl: Decl
 	for (decl of f.DeclList) {

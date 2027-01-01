@@ -61,6 +61,10 @@ módulos Go é uma ponte — dependências `.go` compilam junto com o seu
 - **Cross-compile por variável de ambiente.** `GKOS`/`GKARCH` geram
   binários para Windows, macOS, Linux, BSD, plan9, js/wasm e outros
   alvos (dependências com cgo exigem compilador C do alvo).
+- **Arquivos embutidos tipados.** `const logo: []byte =
+  include("assets/logo.png")` (ou `string`, ou `embed.FS` para uma
+  árvore) embute templates e assets no binário, com guardas contra
+  credenciais e symlinks ([guia](doc/gecko-syntax.md#embedded-files)).
 - **Ferramentas na mesma distribuição.** `gecko build/run/test/fmt/
   cache`, o gerenciador `gpm` e o `gecko-lsp` com diagnósticos, hover
   e go-to-definition no editor.

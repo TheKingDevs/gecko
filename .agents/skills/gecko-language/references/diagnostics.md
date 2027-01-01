@@ -171,6 +171,21 @@ Several `examples/check.sh` assertions are **prefixes** of the full payload
 (for example `expected ':' after field` and the quoted `'struct' is not Gecko
 syntax`); the table above gives the complete form.
 
+### `include` (embed) diagnostics
+
+Embedding is a typed package-level `const` (see `syntax.md`, Native
+builtins); these payloads name the form that replaces the Go habit:
+
+| Payload | Cause / fix |
+| --- | --- |
+| `embed.include is not the intrinsic: import it by name, import embed, { include } from "embed", then write const name: embed.FS = include("assets")` | A selector call instead of the named import; import `include` by name (alias is free) |
+| `include is only valid as a typed package-level const: write const name: []byte = include("assets/logo.png"), const name: string = include("templates/home.html") or const name: embed.FS = include("assets")` | A local declaration or a `var`; move it to package level as an annotated `const` |
+| `include requires an annotated type of []byte, string or embed.FS: write const x: []byte = include("assets/logo.png"), const x: string = include("templates/home.html") or const x: embed.FS = include("assets")` | The `const` has no annotation; the annotation decides the representation, so it is mandatory |
+| `include for x takes exactly one pattern with type bytes: use embed.FS to embed several patterns` | Several patterns under `[]byte` (likewise `string`); one pattern matching one file, or switch the annotation to `embed.FS` |
+| `invalid include pattern "../secret.txt" in x: use a canonical relative path like "assets/logo.png" or "assets/*.png", with no leading or trailing slash, no "." or ".." element and no backslash` | A non-canonical pattern; patterns are literal and package-relative, nothing is normalized silently |
+| `embed pattern "missing.html" in <file> matched no files` | The pattern matches nothing (or only a symlink); fix the path — every pattern must match at least one file or non-empty directory |
+| `refusing embed pattern ".env" in <file>: it matches credential file ".env", which is never embedded; remove the pattern` | A credential file matched directly, by glob or through `all:`; remove the pattern — credential files are never embedded |
+
 Diagnostics apply inside function literals too: an unparenthesized `if` or a
 bare `catch` inside `func() { ... }` is still rejected.
 

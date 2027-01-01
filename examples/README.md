@@ -10,6 +10,7 @@ Layout:
 | `projects/` | projetos completos de casos específicos: `source-root`, `source-imports`, `alias-only`, `alias-collision`, `local-package`, `testing`, `parity` |
 | `invalid/` | exemplos negativos: cada arquivo deve ser rejeitado com diagnóstico |
 | `expected/` | saída esperada compartilhada (`expected/<nome>.txt`) |
+| `assets/`, `templates/` | arquivos embutidos pelo exemplo `embed.gk` (`assets/logo.txt`, `templates/home.html`) |
 
 Eles cobrem a linguagem, o frontend nativo e a biblioteca padrão —
 não apenas a sintaxe de controle. A saída esperada fica em
@@ -23,10 +24,12 @@ não apenas a sintaxe de controle. A saída esperada fica em
 >
 > Alguns recursos não podem ser expressos sem sintaxe de tipo: campos de
 > `interface`, parâmetros genéricos, receivers, tipo de canal em `make`, literais
-> vazios e resultados nomeados. Seus exemplos ficam em `annotated/`
+> vazios, resultados nomeados e o `include` tipado de `embed` (a anotação
+> `[]byte`/`string`/`embed.FS` é obrigatória nos dois modos, sem inferência).
+> Seus exemplos ficam em `annotated/`
 > (`errors.gk`, `generics.gk`, `interfaces.gk`, `native_interface.gk`,
 > `concurrency.gk`, `null_safety.gk`, `pointers.gk`, `print_roles.gk`,
-> `explicit_types.gk`):
+> `explicit_types.gk`, `embed.gk`):
 > mostram que o modo common também aceita anotações, sem quebrar a regra de
 > inferência integral da pasta `common/`.
 
@@ -56,6 +59,15 @@ JSON
 ```
 
 Para um exemplo de `common/` ou `annotated/`, use `"type": "common"`.
+
+O exemplo `embed.gk` embute arquivos por caminhos relativos ao diretório do
+pacote, então copiar só o `.gk` não basta: copie também as pastas de fixture
+para o projeto temporário (é o que `check.sh` faz para esse exemplo e para os
+`invalid/embed_*.gk`):
+
+```sh
+cp -R examples/assets examples/templates "$tmp/"
+```
 
 Para validar a suíte inteira (saída esperada, formatação, build, compilação
 cruzada, dependências locais e diagnósticos de erro nas duas pastas):
@@ -98,6 +110,7 @@ existem em `typed/` e em `common/`.
 | `concurrency.gk` † | tarefas concorrentes (`go func`), canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
+| `embed.gk` † | `include` tipado nativo: `[]byte`, `string` e `embed.FS` com padrões literais relativos ao pacote (`assets`, `templates/*.html`), `exists` (arquivo, ausente, diretório, raiz `.`, inválido) e `ReadDir` ordenado; exige copiar `assets/` e `templates/` junto |
 | `input.gk` | builtin nativo `input`, com e sem prompt; apara só o terminador (`\n`/`\r\n`), EOF lança erro embrulhando `io.EOF` (Enter vazio retorna `""`); `readLine`/`inputInt`/`parseInt` no doc de sintaxe |
 | `visibility.gk` | nome minúsculo privado até o `export { ... }` em bloco, declarações nascendo exportando (`export const`); PascalCase exporta sem marcador |
 | `keywords.gk` | palavras contextuais reutilizáveis como nomes (`map`, `type`, `class`, `string`) |
@@ -116,7 +129,10 @@ Os exemplos de `invalid/` são negativos e compartilhados pelos dois modos:
 `examples/check.sh` confirma que `gecko build` os rejeita com mensagem, arquivo,
 linha e coluna corretos. Todos mostram um fragmento numerado do código, com
 destaque de sintaxe Gecko e carets no trecho ofendido; a mensagem aparece uma
-vez no título e o caminho uma vez no ponteiro. As cores aparecem quando a saída
+vez no título e o caminho uma vez no ponteiro. A exceção é
+`invalid/embed_missing.gk`: padrão de `include` sem match é rejeitado pelo
+driver com uma única linha sem frame, nomeando o padrão e o arquivo
+declarante por caminho absoluto, e `check.sh` trava exatamente esse formato. As cores aparecem quando a saída
 é um terminal ou `GECKO_COLOR=always`. `invalid/switch_shared_scope.gk` é o caso de
 backend: `check.sh` confirma que o compilador rejeita o uso de uma variável
 compartilhada depois do `switch`. Os exemplos de `annotated/` demonstram
@@ -215,6 +231,10 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid/slice_compare.gk` | comparar slices com `==` |
 | `invalid/missing_method.gk` | método/campo inexistente em classe |
 | `invalid/enum.gk` | variante duplicada em `enum` |
+| `invalid/embed_missing.gk` | padrão de `include` sem nenhum arquivo correspondente |
+| `invalid/embed_escape.gk` | padrão de `include` escapando do pacote (`../secret.txt`) |
+| `invalid/embed_nonliteral.gk` | padrão de `include` que não é literal de string |
+| `invalid/embed_wrong_type.gk` | `include` anotado com tipo que não é `[]byte`, `string` nem `embed.FS` |
 
 Blocos GkDoc (`/** ... */`) são preservados pelo formatador; `@param { Tipo }
 nome - descrição` é validado contra a assinatura e pode fornecer um tipo

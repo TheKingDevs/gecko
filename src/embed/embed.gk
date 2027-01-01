@@ -4,131 +4,57 @@
 // license that can be found in the LICENSE file.
 
 /**
- * Package embed provides access to files embedded in the running Gecko program.
+ * Package embed provides access to files embedded in the running
+ * Gecko program, and the include intrinsic that declares them.
  *
- * Gecko source files that import "embed" can use the //go:embed directive
- * to initialize a variable of type string, []byte, or [FS] with the contents of
- * files read from the package directory or subdirectories at compile time.
+ * A typed package-level const embeds files read from the package
+ * directory at compile time. The annotated type decides the
+ * representation and how many patterns the declaration takes:
  *
- * For example, here are three ways to embed a file named hello.txt
- * and then print its contents at run time.
+ * 	import embed, { include } from "embed";
  *
- * Embedding one file into a string:
+ * 	const logo: []byte = include("assets/logo.png");
+ * 	const home: string = include("templates/home.html");
+ * 	const assets: embed.FS = include("assets", "templates/*.html");
  *
- * 	import _ "embed"
+ * []byte and string take exactly one pattern matching exactly one
+ * file; [FS] takes one or more patterns. Patterns are literal,
+ * independent of each other and relative to the package directory
+ * of the declaring file, in canonical slash form: no absolute
+ * path, no "." or ".." or empty element, no leading or trailing
+ * slash and no backslash. Nothing is normalized silently. A
+ * pattern naming a directory embeds its whole subtree except
+ * names beginning with "." or "_"; a glob follows path.Match, so
+ * "*" does not cross "/". The "all:" prefix on one pattern admits
+ * hidden and "_" names for that pattern. Every pattern must match
+ * at least one file or non-empty directory, or the build fails
+ * naming the pattern. The embedded set is the union of the
+ * patterns, deduplicated by name, in a deterministic order that
+ * does not depend on argument order or the operating system;
+ * names differing only by case are an error.
  *
- * 	//go:embed hello.txt
- * 	var s string
- * 	print(s)
+ * Known credential files (.env, private keys and the like) are
+ * never embedded: a pattern matching one explicitly, by glob or
+ * through "all:" fails the build, and one merely inside a matched
+ * directory is excluded from the tree. The name list is a
+ * heuristic, not a guarantee: a secret inside an innocently named
+ * file is the author's responsibility. A symlink in any matched
+ * component is an error. The const binding cannot be reassigned;
+ * the contents of a []byte remain mutable, as with any slice.
  *
- * Embedding one file into a slice of bytes:
+ * [FS] is a read-only file system: ReadFile, ReadDir and Open
+ * report absence as an error value, exists answers the same
+ * question as a bool, and fs.Glob matches patterns over the tree.
+ * It implements the [io/fs] interfaces, so net/http, text/template
+ * and html/template can serve it directly:
  *
- * 	import _ "embed"
+ * 	http.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(assets))))
  *
- * 	//go:embed hello.txt
- * 	var b []byte
- * 	print(string(b))
- *
- * Embedded one or more files into a file system:
- *
- * 	import "embed"
- *
- * 	//go:embed hello.txt
- * 	var f embed.FS
- * 	data, _ := f.ReadFile("hello.txt")
- * 	print(string(data))
- *
- * # Directives
- *
- * A //go:embed directive above a variable declaration specifies which files to embed,
- * using one or more path.Match patterns.
- *
- * The directive must immediately precede a line containing the declaration of a single variable.
- * Only blank lines and ‘//’ line comments are permitted between the directive and the declaration.
- *
- * The type of the variable must be a string type, or a slice of a byte type,
- * or [FS] (or an alias of [FS]).
- *
- * For example:
- *
- * 	package server
- *
- * 	import "embed"
- *
- * 	// content holds our static web server content.
- * 	//go:embed image/* template/*
- * 	//go:embed html/index.html
- * 	var content embed.FS
- *
- * The Gecko build system will recognize the directives and arrange for the declared variable
- * (in the example above, content) to be populated with the matching files from the file system.
- *
- * The //go:embed directive accepts multiple space-separated patterns for
- * brevity, but it can also be repeated, to avoid very long lines when there are
- * many patterns. The patterns are interpreted relative to the package directory
- * containing the source file. The path separator is a forward slash, even on
- * Windows systems. Patterns may not contain ‘.’ or ‘..’ or empty path elements,
- * nor may they begin or end with a slash. To match everything in the current
- * directory, use ‘*’ instead of ‘.’. To allow for naming files with spaces in
- * their names, patterns can be written as Gecko double-quoted or back-quoted
- * string literals.
- *
- * If a pattern names a directory, all files in the subtree rooted at that directory are
- * embedded (recursively), except that files with names beginning with ‘.’ or ‘_’
- * are excluded. So the variable in the above example is almost equivalent to:
- *
- * 	// content is our static web server content.
- * 	//go:embed image template html/index.html
- * 	var content embed.FS
- *
- * The difference is that ‘image/*’ embeds ‘image/.tempfile’ while ‘image’ does not.
- * Neither embeds ‘image/dir/.tempfile’.
- *
- * If a pattern begins with the prefix ‘all:’, then the rule for walking directories is changed
- * to include those files beginning with ‘.’ or ‘_’. For example, ‘all:image’ embeds
- * both ‘image/.tempfile’ and ‘image/dir/.tempfile’.
- *
- * The //go:embed directive can be used with both exported and unexported variables,
- * depending on whether the package wants to make the data available to other packages.
- * It can only be used with variables at package scope, not with local variables.
- *
- * Patterns must not match files outside the package's module, such as ‘.git/*’, symbolic links,
- * 'vendor/', or any directories containing go.mod (these are separate modules).
- * Patterns must not match files whose names include the special punctuation characters  " * < > ? ` ' | / \ and :.
- * Matches for empty directories are ignored. After that, each pattern in a //go:embed line
- * must match at least one file or non-empty directory.
- *
- * If any patterns are invalid or have invalid matches, the build will fail.
- *
- * # Strings and Bytes
- *
- * The //go:embed line for a variable of type string or []byte can have only a single pattern,
- * and that pattern can match only a single file. The string or []byte is initialized with
- * the contents of that file.
- *
- * The //go:embed directive requires importing "embed", even when using a string or []byte.
- * In source files that don't refer to [embed.FS], use a blank import (import _ "embed").
- *
- * # File Systems
- *
- * For embedding a single file, a variable of type string or []byte is often best.
- * The [FS] type enables embedding a tree of files, such as a directory of static
- * web server content, as in the example above.
- *
- * FS implements the [io/fs] package's [FS] interface, so it can be used with any package that
- * understands file systems, including [net/http], [text/template], and [html/template].
- *
- * For example, given the content variable in the example above, we can write:
- *
- * 	http.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(content))))
- *
- * 	template.ParseFS(content, "*.tmpl")
- *
- * # Tools
- *
- * To support tools that analyze Gecko packages, the patterns found in //go:embed lines
- * are available in “gecko list” output. See the EmbedPatterns, TestEmbedPatterns,
- * and XTestEmbedPatterns fields in the “gecko help list” output.
+ * The inherited //go:embed directive above a variable declaration
+ * still works for compatibility with Go dependencies, under the
+ * same pattern, credential and symlink rules. New Gecko code
+ * writes include: the declaration is typed, checked where it
+ * stands, and needs no blank import.
  */
 package embed
 
@@ -140,8 +66,8 @@ import fs from "io/fs"
 import time from "time"
 
 /**
- * An FS is a read-only collection of files, usually initialized with a //go:embed directive.
- * When declared without a //go:embed directive, an FS is an empty file system.
+ * An FS is a read-only collection of files, usually initialized with include.
+ * When declared without include, an FS is an empty file system.
  *
  * An FS is a read-only value, so it is safe to use from multiple goroutines
  * simultaneously and also safe to assign values of type FS to each other.
@@ -377,6 +303,23 @@ func (f: FS) ReadDir(name: string): (entries: []fs.DirEntry, readErr: error) {
 }
 
 export ReadDir
+
+/**
+ * Exists reports whether name is present, written exists(name)
+ * in Gecko source. in the embedded tree: a
+ * file, a directory, or "." for the root. An invalid name (empty,
+ * absolute, or holding "." or ".." elements) is simply absent:
+ * exists never cleans a path into a different one. It answers
+ * about the tree this binary was built with; a file declared with
+ * include that is missing fails the build instead, long before
+ * exists could be asked.
+ */
+
+func (f: FS) Exists(name: string): bool {
+	return f.lookup(name) != null
+}
+
+export Exists
 
 // ReadFile reads and returns the content of the named file.
 

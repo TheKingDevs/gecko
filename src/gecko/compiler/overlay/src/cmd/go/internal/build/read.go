@@ -7,6 +7,7 @@ package build
 
 import (
 	"bufio"
+	"cmd/internal/gkembed"
 	"bytes"
 	"errors"
 	"fmt"
@@ -380,36 +381,21 @@ func readGoInfo(f io.Reader, info *fileInfo) error {
 	}
 
 	/**
-	 * If the file imports "embed",
-	 * we have to look for //go:embed comments
-	 * in the remainder of the file.
-	 * The compiler will enforce the mapping of comments to
-	 * declared variables. We just need to know the patterns.
-	 * If there were //go:embed comments earlier in the file
-	 * (near the package statement or imports), the compiler
-	 * will reject them. They can be (and have already been) ignored.
+	 * If the file imports "embed", collect the patterns it
+	 * declares in either spelling: the native typed include and
+	 * the inherited //go:embed directive. The scan lives in
+	 * cmd/internal/gkembed, shared with the CLI staging step, so
+	 * loading and staging collect exactly the same pattern set.
+	 * The compiler enforces the mapping of patterns to declared
+	 * variables; the loader only needs the patterns. Malformed
+	 * declarations contribute nothing here and are reported by
+	 * the frontend and compiler.
 	 */
 	if hasEmbed {
-		fset := token.NewFileSet()
-		file := fset.AddFile(r.pos.Filename, -1, len(r.buf))
-		var sc scanner.Scanner
-		sc.Init(file, r.buf, nil, scanner.ScanComments)
-		for {
-			pos, tok, lit := sc.Scan()
-			if tok == token.EOF {
-				break
-			}
-			if tok == token.COMMENT && strings.HasPrefix(lit, "//go:embed") {
-				// Ignore badly-formed lines - the compiler will report them when it finds them,
-				// and we can pretend they are not there to help go list succeed with what it knows.
-				embs, err := parseGoEmbed(fset, pos, lit)
-				if err == nil {
-					info.embeds = append(info.embeds, embs...)
-				}
-			}
+		for _, found := range gkembed.ScanPatterns(r.buf) {
+			info.embeds = append(info.embeds, fileEmbed{found.Pattern, token.Position{Filename: r.pos.Filename, Line: found.Line, Column: found.Col}})
 		}
 	}
-
 	if hasCgo {
 		info.cgoBindings = HasCgoBindingPragma(r.buf)
 	}
@@ -469,25 +455,4 @@ func isValidImport(s string) bool {
 		}
 	}
 	return s != ""
-}
-
-/**
- * parseGoEmbed parses a "//go:embed" to extract the glob patterns.
- * It accepts unquoted space-separated patterns as well as double-quoted and back-quoted Go strings.
- * This must match the behavior of cmd/compile/internal/noder/noder.go.
- */
-func parseGoEmbed(fset *token.FileSet, pos token.Pos, comment string) ([]fileEmbed, error) {
-	dir, ok := ast.ParseDirective(pos, comment)
-	if !ok || dir.Tool != "go" || dir.Name != "embed" {
-		return nil, nil
-	}
-	args, err := dir.ParseArgs()
-	if err != nil {
-		return nil, err
-	}
-	var list []fileEmbed
-	for _, arg := range args {
-		list = append(list, fileEmbed{arg.Arg, fset.Position(arg.Pos)})
-	}
-	return list, nil
 }

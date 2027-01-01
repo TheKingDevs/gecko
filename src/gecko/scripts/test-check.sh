@@ -831,6 +831,38 @@ func pick(flag) {
 
 func main() { println(pick(true) + 1) }
 ' 'error[GK1024]: cannot combine any and int in pick(true) + 1: one side is any, so its type was never declared or resolved; annotate the parameter or result it comes from' '"code":"GK1024","message":"cannot combine any and int in pick(true) + 1: one side is any'
+diag_case include-form 'package main
+
+import embed, { include } from "embed"
+
+var logo: []byte = include("assets/logo.txt")
+
+func main() { println(string(logo)) }
+' 'error[GK1001]: include is only valid as a typed package-level const' '"code":"GK1001","message":"include is only valid as a typed package-level const'
+diag_case include-type 'package main
+
+import embed, { include } from "embed"
+
+const logo: int = include("assets/logo.txt")
+
+func main() { println(logo) }
+' 'error[GK1024]: include requires an annotated type of []byte, string or embed.FS' '"code":"GK1024","message":"include requires an annotated type of []byte, string or embed.FS'
+diag_case include-cardinality 'package main
+
+import embed, { include } from "embed"
+
+const logo: string = include("a.txt", "b.txt")
+
+func main() { println(logo) }
+' 'error[GK1006]: include for logo takes exactly one pattern' '"code":"GK1006","message":"include for logo takes exactly one pattern'
+diag_case include-pattern 'package main
+
+import embed, { include } from "embed"
+
+const logo: []byte = include("../secret.txt")
+
+func main() { println(string(logo)) }
+' 'error[GK1001]: invalid include pattern "../secret.txt" in logo' '"code":"GK1001","message":"invalid include pattern \"../secret.txt\" in logo'
 # Multiple driver errors: JSON is one object per line.
 printf 'package main\n\nfunc main() {\n\tprintln(nope)\n\tprintln(alsono)\n}\n' >"$proj/main.gk"
 out="$(run_gecko "$proj" build -json 2>&1)"

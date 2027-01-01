@@ -44,6 +44,9 @@ and unbuildable files.
 | `fmt.Sprintf("hi %s", name)` | `` `hi ${name}` `` (template string) |
 | `panic(x)` + `defer recover()` | `throw x` + `try { ... } catch (e) { ... } finally { ... }` |
 | A bare quoted module path after `import` | An ES-style default import, e.g. `import f from "fmt"` |
+| `import _ "embed"` + `//go:embed assets/logo.png` above `var logo []byte` | `import embed, { include } from "embed"` + `const logo: []byte = include("assets/logo.png")` |
+| `//go:embed templates/home.html` above `var home string` | `const home: string = include("templates/home.html")` (same named import) |
+| `//go:embed assets templates/*.html` above `var assets embed.FS` | `const assets: embed.FS = include("assets", "templates/*.html")` (one pattern per argument) |
 | A parenthesized group of import paths | One ES-style `from` import per module; grouped imports are rejected |
 | `const ( A = iota; B; C )` | unchanged; or use one annotated name per line (one-line grouped `:` breaks the build) |
 | `x[1:3]`, `x.(T)`, labels/`goto`, `a ? b : c` outside `${}` | no Gecko-level support; pass-through tokens, backend-dependent |
@@ -305,6 +308,27 @@ name. Go-style quoted and aliased imports are rejected with `go-style imports
 are not supported: use import name from "module"`; grouped blocks are rejected
 with `grouped imports are not supported: use import name from "module"`.
 
+### Embedded files: `//go:embed` becomes `include`
+
+Go embeds through a comment directive above a `var`, armed by a blank
+import. Gecko has neither: `include` is imported by name from `"embed"`
+and only valid as a typed package-level `const`, where the mandatory
+annotation (`[]byte`, `string` or `embed.FS`) decides the representation.
+Translate each directive into that declaration, one literal pattern per
+argument, keeping the patterns relative to the package directory exactly
+as Go had them — canonical slash form, no `.`/`..` elements, nothing
+normalized silently. The semantics carry over (directory subtrees skip
+`.`/`_` names unless the pattern carries the `all:` prefix, `*` does not
+cross `/`), with two hardenings to check while translating: known
+credential files (`.env`, private keys and the like) are never embedded —
+matching one directly, by glob or through `all:` fails the build, and one
+inside a matched directory is excluded — and a symlink in any matched
+component is an error. `embed.include(...)` is an error teaching the
+named import; the alias is free (`include as inc`), and an `include` of
+any other origin is an ordinary function. On the resulting `embed.FS`,
+`assets.exists(name)` answers presence as a `bool` where Go code would
+probe with `Open`/`Stat` and an error check.
+
 ### Cross-package exports are explicit
 
 Go capitalization controls visibility. Gecko declarations are private by
@@ -390,7 +414,13 @@ rg -n '\bboolean\b' --glob '*.gk' .
 rg -n 'for \(;;\)' --glob '*.gk' .
 rg -n ',\s*[A-Za-z_]+\s*=\s*range\b' --glob '*.gk' .
 rg -n 'func[^\n]*\([^)]*[A-Za-z_]\s+[A-Za-z_]' --glob '*.gk' .
+rg -n 'go:embed' --glob '*.gk' .
 ```
+
+Every `go:embed` hit is a directive that survived transcription: migrate
+it to a typed package-level `const name: []byte|string|embed.FS =
+include("pattern")` with `import embed, { include } from "embed"`, and
+delete the blank import that armed it.
 
 `scripts/validate-gecko-project.sh` performs the same checks with `grep` and
 then runs `gecko fmt` plus `gecko build`.
@@ -407,10 +437,13 @@ Do not over-correct the migration. These Go-looking pieces are valid Gecko
   `copy`, `delete`, `close`, `panic`, `recover`, and Go's standard library.
 
 Only `print`, `println`, `quote`, and `input` are rewritten by the Gecko
-frontend. `print`/`println` accept an optional leading writer (for example
-`println(os.Stderr, err)`), and `quote(x)` is the native replacement for
-`fmt.Sprintf("%q", x)`. The rest are Go universe names passed through to the
-backing compiler, which is why they keep their Go spelling. `min`, `max`, and
+frontend without an import; `include`, imported by name from `"embed"`,
+is the frontend's embed intrinsic and only valid as a typed
+package-level `const`. `print`/`println` accept an optional leading
+writer (for example `println(os.Stderr, err)`), and `quote(x)` is the
+native replacement for `fmt.Sprintf("%q", x)`. The rest are Go
+universe names passed through to the backing compiler, which is why
+they keep their Go spelling. `min`, `max`, and
 `clear` are not documented or verified Gecko builtins. Slicing, type
 assertions, labels/`goto`, and a ternary
 outside `${...}` are also pass-through, but have no Gecko AST, diagnostic, or
