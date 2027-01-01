@@ -868,6 +868,77 @@ else
 fi
 
 
+# 35. Opt-in filesystem sandbox (Landlock): a sandboxed script/test
+# binary reads and writes the project and its declared temp
+# directory, is denied outside them, and a kernel without Landlock
+# refuses instead of running unconfined. Without the opt-in the
+# same script behaves exactly as before. The network is not
+# restricted and is not asserted here.
+mkdir -p "$tmp/sandbox/proj" "$tmp/sandbox/outside"
+printf 'secret\n' > "$tmp/sandbox/outside/secret.txt"
+cat > "$tmp/sandbox/proj/main.gk" <<'GK'
+package main
+
+func main() {
+	println("ok")
+}
+GK
+cat > "$tmp/sandbox/proj/main.test.gk" <<'GK'
+package main
+
+import os from "os"
+import { describe, it, expect } from "gecko/test"
+
+func TestSandbox() {
+	describe("sandbox", () => {
+		it("reads the project and writes temp", () => {
+			var data, err = os.ReadFile("gecko.json")
+			expect(err).toBeNull()
+			expect(len(data) > 0).toBe(true)
+			var f, ferr = os.CreateTemp("", "probe-")
+			expect(ferr).toBeNull()
+			f.Close()
+		})
+		it("cannot read outside the project", () => {
+			var _, err = os.ReadFile("../outside/secret.txt")
+			expect(err != null).toBe(true)
+		})
+	})
+}
+GK
+python3 - "$tmp/sandbox/proj/gecko.json" <<'PYEOF'
+import json, sys
+json.dump({"name": "x", "version": "1.0.0", "description": "", "main": "main.gk",
+           "scripts": {"probe": "cat ../outside/secret.txt; echo pwned > ../outside/pwned.txt; echo inside > inside.txt; echo tmp > \"$TMPDIR/probe.txt\"; echo done"}},
+          open(sys.argv[1], "w"))
+PYEOF
+out="$(cd "$tmp/sandbox/proj" && "$gpm" run probe 2>&1 || true)"
+check "unsandboxed script unchanged" "secret" "$out"
+rm -f "$tmp/sandbox/outside/pwned.txt" "$tmp/sandbox/proj/inside.txt"
+if [[ "$(uname -s)" == "Linux" ]]; then
+	out="$(cd "$tmp/sandbox/proj" && "$gpm" run -sandbox probe 2>&1 || true)"
+	if grep -qx "secret" <<<"$out"; then
+		echo "FAIL: sandboxed script read outside the project" >&2; fail=1
+	else
+		echo "ok: sandboxed script denied outside read"
+	fi
+	check "sandboxed script still runs" "done" "$out"
+	[[ ! -e "$tmp/sandbox/outside/pwned.txt" ]] || { echo "FAIL: sandboxed script wrote outside the project" >&2; fail=1; }
+	echo "ok: sandboxed script denied outside write"
+	[[ -e "$tmp/sandbox/proj/inside.txt" ]] || { echo "FAIL: sandboxed script could not write the project" >&2; fail=1; }
+	echo "ok: sandboxed script writes the project"
+	out="$(cd "$tmp/sandbox/proj" && GK_SANDBOX_FORCE_ABI=0 "$gpm" run -sandbox probe 2>&1 || true)"
+	check "missing Landlock refuses" "refusing to run unconfined" "$out"
+	out="$(cd "$tmp/sandbox/proj" && "$gecko" test -sandbox 2>&1 || true)"
+	check "sandboxed test binary confined" "2 passed, 0 failed" "$out"
+else
+	out="$(cd "$tmp/sandbox/proj" && "$gpm" run -sandbox probe 2>&1 || true)"
+	check "sandbox refuses off Linux" "requires Linux with Landlock" "$out"
+fi
+out="$(cd "$tmp/sandbox/proj" && "$gpm" run -sandbox-allow "$tmp/sandbox/outside" probe 2>&1 || true)"
+check "sandbox-allow requires sandbox" "-sandbox-allow requires -sandbox" "$out"
+
+
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
 	exit 1

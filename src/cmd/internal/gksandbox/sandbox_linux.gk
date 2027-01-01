@@ -1,0 +1,229 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+//go:build linux
+package gksandbox
+
+import os from "os"
+import exec from "os/exec"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import strconv from "strconv"
+import syscall from "syscall"
+import unsafe from "unsafe"
+
+// Landlock filesystem access rights, by the ABI that introduced
+// them. The ruleset handles every right the running kernel knows:
+// a right left unhandled is a right left allowed, so handling only
+// the ABI 1 set on a newer kernel would silently permit rename
+// across directories (REFER), truncation (TRUNCATE) and device
+// ioctls (IOCTL_DEV) outside the declared roots.
+const (
+  accessExecute   = 1 << 0
+  accessWriteFile = 1 << 1
+  accessReadFile  = 1 << 2
+  accessReadDir   = 1 << 3
+  accessRemoveDir = 1 << 4
+  accessRemove    = 1 << 5
+  accessMakeChar  = 1 << 6
+  accessMakeDir   = 1 << 7
+  accessMakeReg   = 1 << 8
+  accessMakeSock  = 1 << 9
+  accessMakeFIFO  = 1 << 10
+  accessMakeBlock = 1 << 11
+  accessMakeSym   = 1 << 12
+  accessRefer     = 1 << 13 // ABI 2
+  accessTruncate  = 1 << 14 // ABI 3
+  accessIOCTLDev  = 1 << 15 // ABI 5
+)
+
+const (
+  rulePathBeneath      = 1
+  createRulesetVersion = 1
+  // O_PATH is not exported by the syscall package; the value is
+  // the same on every Linux architecture.
+  openPath = 0o10000000
+)
+
+// handledRights is every filesystem right the given Landlock ABI
+// defines. An ABI newer than this package knows still handles the
+// rights listed here; rights a future ABI adds are not handled and
+// therefore not restricted, which the release notes must revisit
+// when such an ABI ships.
+func handledRights(abi: int): uint64 {
+  var rights: uint64 = accessExecute | accessWriteFile | accessReadFile |
+  accessReadDir | accessRemoveDir | accessRemove | accessMakeChar |
+  accessMakeDir | accessMakeReg | accessMakeSock | accessMakeFIFO |
+  accessMakeBlock | accessMakeSym
+  if (abi >= 2) {
+    rights = rights | accessRefer
+  }
+  if (abi >= 3) {
+    rights = rights | accessTruncate
+  }
+  if (abi >= 5) {
+    rights = rights | accessIOCTLDev
+  }
+  return rights
+}
+
+func landlockSyscall(offset: uintptr): uintptr {
+  // The generic syscall numbers, with the MIPS offsets the
+  // inherited Landlock test also applies.
+  switch (runtime.GOARCH) {
+    case "mips", "mipsle": {
+      return offset + 4000
+    }
+    case "mips64", "mips64le": {
+      return offset + 5000
+    }
+  }
+  return offset
+}
+
+// kernelABI reports the Landlock ABI of the running kernel, or an
+// error when Landlock is unavailable. The test hook
+// GK_SANDBOX_FORCE_ABI only ever simulates that unavailability: a
+// value below 1 takes the same refusal path as a kernel without
+// Landlock, and no value can weaken a real policy.
+func kernelABI(): (_gkret0: int, _gkret1: error) {
+  var forced: string = os.Getenv("GK_SANDBOX_FORCE_ABI")
+  if (forced != "") {
+    var abi: int
+    var err: error
+    abi, err = strconv.Atoi(forced)
+    if (err != null || abi < 1) {
+      return 0, error("sandbox: Landlock is not available on this kernel; refusing to run unconfined")
+    }
+  }
+  var abi: uintptr
+  var errno: syscall.Errno
+  abi, _, errno = syscall.Syscall(landlockSyscall(444), 0, 0, createRulesetVersion)
+  if (errno != 0) {
+    return 0, error(`sandbox: Landlock is not available on this kernel (${errno}); refusing to run unconfined`)
+  }
+  return int(abi), null
+}
+
+interface RulesetAttr {
+  handledAccessFS: uint64
+}
+
+interface PathBeneathAttr {
+  allowedAccess: uint64
+  parentFD: int32
+}
+
+// addRule grants access beneath root in the ruleset. A declared
+// root that cannot be opened is an error: guessing a wider or
+// narrower root than the caller declared would break the policy
+// in one direction or the other.
+func addRule(rulesetFD: int, root: string, access: uint64): error {
+  var resolved: string = root
+  var target: string
+  var err: error
+  target, err = filepath.EvalSymlinks(root)
+  if (err == null) {
+    resolved = target
+  }
+  var fd: int
+  fd, err = syscall.Open(resolved, openPath|syscall.O_CLOEXEC, 0)
+  if (err != null) {
+    return error(`sandbox: cannot open declared root ${root}: ${err}`)
+  }
+  defer syscall.Close(fd)
+  var attr: PathBeneathAttr = PathBeneathAttr{allowedAccess: access, parentFD: int32(fd)}
+  var errno: syscall.Errno
+  _, _, errno = syscall.Syscall6(landlockSyscall(445), uintptr(rulesetFD), rulePathBeneath,
+    uintptr(unsafe.Pointer(&attr)), 0, 0, 0)
+  if (errno != 0) {
+    return error(`sandbox: cannot grant access beneath ${root}: ${errno}`)
+  }
+  return null
+}
+
+// systemRoots are readable and executable so the child, its
+// interpreter and its libraries can start. They are not writable,
+// and home, caches and other projects stay outside. Missing roots
+// (a distribution without /lib64, say) are skipped; declared roots
+// are never skipped.
+var systemRoots: []string = []string{"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"}
+
+/**
+ * Prepare builds the Landlock ruleset for policy. It fails closed:
+ * no Landlock, an unusable ABI or an unopenable declared root all
+ * return an error and no sandbox, and the caller must not run the
+ * child. The network is not restricted; see the package comment.
+ */
+func Prepare(policy: Policy): (_gkret0: *Sandbox, _gkret1: error) {
+  var abi: int
+  var err: error
+  abi, err = kernelABI()
+  if (err != null) {
+    return null, err
+  }
+  var handled: uint64 = handledRights(abi)
+  var attr: RulesetAttr = RulesetAttr{handledAccessFS: handled}
+  var fd: uintptr
+  var errno: syscall.Errno
+  fd, _, errno = syscall.Syscall(landlockSyscall(444),
+    uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
+  if (errno != 0) {
+    return null, error(`sandbox: cannot create Landlock ruleset (ABI ${abi}): ${errno}; refusing to run unconfined`)
+  }
+  var sandbox: *Sandbox = &Sandbox{fd: int(fd)}
+  var readOnly: uint64 = accessExecute | accessReadFile | accessReadDir
+  var root: string
+  for (root of systemRoots) {
+    var info: os.FileInfo
+    info, err = os.Stat(root)
+    if (err == null && info.IsDir()) {
+      if (err = addRule(sandbox.fd, root, readOnly); err != null) {
+        sandbox.Close()
+        return null, err
+      }
+    }
+  }
+  // /proc stays readable (process state many tools inspect) and
+  // /dev keeps the character devices a child legitimately opens
+  // (null, zero, urandom, the terminal); neither is writable as
+  // a tree, and no device node can be created there.
+  if (err = addRule(sandbox.fd, "/proc", accessReadFile|accessReadDir); err != null) {
+    sandbox.Close()
+    return null, err
+  }
+  if (err = addRule(sandbox.fd, "/dev", accessReadFile|accessWriteFile); err != null) {
+    sandbox.Close()
+    return null, err
+  }
+  for (root of policy.ReadOnly) {
+    if (err = addRule(sandbox.fd, root, readOnly); err != null) {
+      sandbox.Close()
+      return null, err
+    }
+  }
+  for (root of policy.ReadWrite) {
+    if (err = addRule(sandbox.fd, root, handled); err != null) {
+      sandbox.Close()
+      return null, err
+    }
+  }
+  return sandbox, null
+}
+
+func applySandbox(s: *Sandbox, cmd: *exec.Cmd) {
+  cmd.SysProcAttr = &syscall.SysProcAttr{
+    NoNewPrivs:  true,
+    UseLandlock: true,
+    LandlockFD:  s.fd,
+  }
+}
+
+// Close releases the ruleset descriptor.
+func (s: *Sandbox) Close() {
+  if (s.fd >= 0) {
+    syscall.Close(s.fd)
+    s.fd = -1
+  }
+}

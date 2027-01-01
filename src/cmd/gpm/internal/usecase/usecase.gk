@@ -20,6 +20,7 @@ import registry from "gecko/cmd/gpm/internal/registry"
 import store from "gecko/cmd/gpm/internal/store"
 import report from "gecko/cmd/gpm/internal/report"
 import gkmanifest from "gecko/cmd/internal/gkmanifest"
+import gksandbox from "gecko/cmd/internal/gksandbox"
 
 interface InstallSpec {
   raw: string
@@ -210,6 +211,12 @@ func RunScriptArgs(args: []string): error {
   if (err != null) {
     return err
   }
+  var sandbox: bool
+  var allow: []string
+  sandbox, allow, args, err = parseSandboxFlags(args)
+  if (err != null) {
+    return err
+  }
   // A leading -- is a separator, not a script name: `gpm run -- hi`.
   if (len(args) > 0 && args[0] == "--") {
     args = args[1:]
@@ -217,7 +224,51 @@ func RunScriptArgs(args: []string): error {
   if (len(args) == 0) {
     return domain.NewUsageError("gpm run requires a script name")
   }
-  return executeConfiguredScript(cfg, configPath, args[0], scriptArgs(args[1:]))
+  return executeConfiguredScript(cfg, configPath, args[0], scriptArgs(args[1:]), sandbox, allow)
+}
+
+/**
+ * parseSandboxFlags consumes the leading -sandbox and repeatable
+ * -sandbox-allow <dir> options of a script command. They are the
+ * operator's opt-in to the filesystem sandbox and must come before
+ * the script name (or, for start/dev/build, before the script
+ * arguments); everything after is the script's own, untouched, and
+ * a leading -- still separates. -sandbox-allow without -sandbox is
+ * a usage error instead of a silently ignored root.
+ */
+func parseSandboxFlags(args: []string): (_gkret0: bool, _gkret1: []string, _gkret2: []string, _gkret3: error) {
+  var sandbox: bool = false
+  var allow: []string
+  while (len(args) > 0) {
+    if (args[0] == "-sandbox" || args[0] == "--sandbox") {
+      sandbox = true
+      args = args[1:]
+      continue
+    }
+    if (args[0] == "-sandbox-allow" || args[0] == "--sandbox-allow") {
+      if (len(args) < 2) {
+        return false, null, null, domain.NewUsageError("-sandbox-allow requires a directory")
+      }
+      allow = append(allow, args[1])
+      args = args[2:]
+      continue
+    }
+    if (strings.HasPrefix(args[0], "-sandbox-allow=")) {
+      allow = append(allow, strings.TrimPrefix(args[0], "-sandbox-allow="))
+      args = args[1:]
+      continue
+    }
+    if (strings.HasPrefix(args[0], "--sandbox-allow=")) {
+      allow = append(allow, strings.TrimPrefix(args[0], "--sandbox-allow="))
+      args = args[1:]
+      continue
+    }
+    break
+  }
+  if (len(allow) > 0 && !sandbox) {
+    return false, null, null, domain.NewUsageError("-sandbox-allow requires -sandbox")
+  }
+  return sandbox, allow, args, null
 }
 
 // scriptArgs consumes one leading -- separator: `gpm run hi -- a b`
@@ -240,15 +291,21 @@ func RunNamedScript(name: string, args: []string): error {
   if (err != null) {
     return err
   }
-  return executeConfiguredScript(cfg, configPath, name, scriptArgs(args))
+  var sandbox: bool
+  var allow: []string
+  sandbox, allow, args, err = parseSandboxFlags(args)
+  if (err != null) {
+    return err
+  }
+  return executeConfiguredScript(cfg, configPath, name, scriptArgs(args), sandbox, allow)
 }
 
-func executeConfiguredScript(cfg: *domain.Config, configPath: string, name: string, args: []string): error {
+func executeConfiguredScript(cfg: *domain.Config, configPath: string, name: string, args: []string, sandbox: bool, allow: []string): error {
   var script, ok = cfg.Scripts[name]
   if (!ok) {
     return error(`script ${quote(name)} is not defined in gecko.json`)
   }
-  return executeScript(script, name, args, filepath.Dir(configPath))
+  return executeScript(script, name, args, filepath.Dir(configPath), sandbox, allow)
 }
 
 /**
@@ -260,7 +317,7 @@ func executeConfiguredScript(cfg: *domain.Config, configPath: string, name: stri
  * syntax. The arguments are not also positional parameters; the
  * appended form is the one the help promises.
  */
-func executeScript(script: string, name: string, args: []string, dir: string): error {
+func executeScript(script: string, name: string, args: []string, dir: string, sandbox: bool, allow: []string): error {
   var cmd: *exec.Cmd
   var line = script
   var arg: string
@@ -280,7 +337,48 @@ func executeScript(script: string, name: string, args: []string, dir: string): e
   cmd.Stdout = os.Stdout
   cmd.Stderr = os.Stderr
   cmd.Env = scriptEnv()
+  if (sandbox) {
+    /**
+     * Opt-in filesystem confinement for a script the operator did
+     * not write: the project and a declared temp directory (which
+     * TMPDIR points at) stay writable, the system stays readable
+     * and executable, and everything else is denied. The network
+     * is not restricted. Preparation is strict: without Landlock
+     * the script does not run at all.
+     */
+    var tmpDir: string
+    var err: error
+    tmpDir, err = os.MkdirTemp("", "gpm-sandbox-")
+    if (err != null) {
+      return err
+    }
+    defer os.RemoveAll(tmpDir)
+    var roots: []string = []string{dir, tmpDir}
+    roots = append(roots, allow...)
+    var box: *gksandbox.Sandbox
+    box, err = gksandbox.Prepare(gksandbox.Policy{ReadWrite: roots})
+    if (err != null) {
+      return err
+    }
+    defer box.Close()
+    box.Apply(cmd)
+    cmd.Env = setScriptEnv(cmd.Env, "TMPDIR", tmpDir)
+  }
   return cmd.Run()
+}
+
+// setScriptEnv replaces or adds one variable in a script environment.
+func setScriptEnv(env: []string, key: string, value: string): []string {
+  var prefix: string = key + "="
+  var i: int
+  var item: string
+  for (i, item of env) {
+    if (strings.HasPrefix(item, prefix)) {
+      env[i] = prefix + value
+      return env
+    }
+  }
+  return append(env, prefix+value)
 }
 
 // quoteShellArg renders one argument as a single-quoted shell word.
