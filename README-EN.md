@@ -248,7 +248,10 @@ identical SHA256 output across all three modes, reproducible with
   Landlock (Linux), failing closed where the kernel does not support
   it. It confines files, **not the network**: Landlock network rules
   are classic TCP by port and MPTCP walks through them, so no network
-  promise is made here.
+  promise is made here. A script that calls `gecko` itself inside the
+  sandbox needs `-sandbox-allow` for the distribution and the build
+  cache; for tests, prefer `gecko test -sandbox`, which confines only
+  the test binaries.
 - **Vulnerabilities** are reported privately, never in a public issue:
   see [SECURITY.md](SECURITY.md).
 

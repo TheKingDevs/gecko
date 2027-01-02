@@ -248,7 +248,10 @@ idêntica por SHA256 nos três modos, reproduzível com
   Landlock (Linux), falhando fechado onde o kernel não suporta. É
   confinamento de arquivo, **não de rede**: regra de rede do Landlock
   é TCP clássico por porta e o MPTCP atravessa, então nenhuma
-  promessa de rede é feita aqui.
+  promessa de rede é feita aqui. Script que chama o próprio `gecko`
+  dentro do sandbox precisa de `-sandbox-allow` para a distribuição e
+  para o cache de build; para testes, prefira `gecko test -sandbox`,
+  que confina só os binários de teste.
 - **Vulnerabilidades** são reportadas de forma privada, nunca em
   issue pública: veja [SECURITY.md](SECURITY.md).
 

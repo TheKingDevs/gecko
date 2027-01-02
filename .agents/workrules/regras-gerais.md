@@ -17,8 +17,9 @@
     renomeados; migrar de forma incremental e testada, **não "corrigir"
     renomes** em massa.
   - Copyright por origem (ver `NOTICE`): criado em Gecko leva só a linha
-    2026 do Gecko; derivado do Go mantém a linha original; exemplos não
-    levam header por arquivo. Comentários sempre em inglês.
+    2026 do Gecko; migrado/derivado do Go leva a linha 2026 do Gecko
+    **e** a linha original do Go; exemplos não levam header por arquivo.
+    Comentários sempre em inglês.
 - Ler `AGENTS.md` da raiz e instruções locais relevantes (ex.:
   `src/simd/AGENTS.md`) antes de editar.
 - Investigar arquivos desconhecidos ou mudanças existentes antes de sobrescrever
@@ -37,7 +38,8 @@
 - `bin/`, `dist/`, `pkg/`, `.gecko/` e `.bootstrap/` são artefatos ignorados pelo git;
   reconstruir em vez de depurar binários obsoletos.
 - Variáveis de ambiente do Gecko usam prefixo `GK*` (`GKOS`, `GKARCH`,
-  `GKPROXY`, `GKSUMDB`, `GKCACHE`, `GKFLAGS`, ...; 35 mapeadas).
+  `GKPROXY`, `GKSUMDB`, `GKCACHE`, `GKFLAGS`, ...; 35 na superfície,
+  33 mapeadas para o driver).
   `GKROOT`/`GECKO_HOME` só sobrescrevem a descoberta da toolchain —
   nenhum é necessário numa instalação padrão (descoberta relativa ao
   binário, `$PREFIX` do Termux, `~/.local`, `~/.gecko`, `/usr/local`,
@@ -121,7 +123,8 @@ gecko
 ├─ refactor  refatoração de códigos/recursos
 ├─ test      apenas testar protótipos de recursos antes de implementar
 ├─ build     (ou release — nome ainda a definir) gerar os executáveis
-│            finais de gecko, gpm, fmt e lsp para distribuição
+│            finais de gecko (inclui o subcomando fmt), gpm e gecko-lsp
+│            para distribuição
 └─ outras    apenas quando e se necessário, também sem sufixo
 
 master       branch final, onde tudo das outras branches é mesclado
@@ -138,8 +141,9 @@ master       branch final, onde tudo das outras branches é mesclado
   implementados, para não misturar com o trabalho real. Ao commitar de
   verdade, o trabalho vai para a sua branch final (`feat`, `fix` etc.).
 - `build` ou `release`: um desses nomes será usado para a branch onde serão
-  gerados os executáveis finais do gecko, gpm, fmt e lsp para serem
-  distribuídos ao usuário final. O nome ainda será definido; até lá, não
+  gerados os executáveis finais do gecko (o `fmt` é subcomando dele, não
+  binário separado), do gpm e do gecko-lsp para serem distribuídos ao
+  usuário final. O nome ainda será definido; até lá, não
   escolher por conta própria.
 - Outras branches semânticas apenas quando e se necessário, sempre sem
   sufixo.

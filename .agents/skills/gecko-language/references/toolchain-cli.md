@@ -1,6 +1,6 @@
 # Gecko Toolchain and CLI Reference
 
-Verified against `gecko v1.0.0` and `gpm 1.0.0` built from this repository.
+Verified against `gecko v1.0.0` and `gpm v1.0.0` built from this repository.
 Run project commands from the directory that contains `gecko.json` unless a
 section says otherwise.
 
@@ -28,9 +28,11 @@ gecko version       # gecko v1.0.0 (linux/amd64)
 gpm version         # gpm v1.0.0 (linux/amd64)
 ```
 
-`gecko version`, `gpm version`, and `gpm help` work without a manifest. Ordinary
-project commands require a reachable `gecko.json`. Global (`-g`) commands
-operate on the user-wide package store instead of the current project.
+`gecko version`, `gpm version`, `gpm help`, `gpm search` and
+`gpm info` work without a manifest, as do global (`-g`/`--global`)
+commands, which operate on the user-wide package store instead of
+the current project. Ordinary project commands require a reachable
+`gecko.json`.
 
 ## Create a project
 
@@ -75,6 +77,7 @@ Fields:
 | `type` | `"common"` (default when missing) allows inference; `"typed"` requires explicit types in build/run paths |
 | `outDir` | Optional output directory for `gecko build`; relative paths resolve from the manifest directory |
 | `source` | Optional object with a relative `root`; when present, it becomes the generated module root and local imports use the sanitized project name (`pgk/models` → `src/models`) |
+| `alias` | Optional map of import-prefix keys to fallback directory lists; `$root` expands to `source.root` (or the manifest directory), the first existing target wins, and aliases take precedence over standard-library and dependency names |
 | `scripts` | Named shell commands executed by `gpm run` |
 | `dependencies` | Written by `gpm` when a regular package is added |
 | `devDependencies` | Written by `gpm -D` when a dev package is added |
@@ -137,14 +140,16 @@ Behavior:
 - With no paths, uses the `main` entry from `gecko.json` (default `main.gk`),
   unless `source.root` is set, in which case the whole source root is discovered.
 - The default build is the whole main package: every `.gk` file beside
-  the manifest `main` is included, so a package split across files
-  builds with a plain `gecko build`. An explicit file argument builds
-  that one file only; `gecko build .` builds the whole tree.
+  the manifest `main` is included and the whole package graph
+  resolves, multi-package projects included, so a package split across
+  files builds with a plain `gecko build`. An explicit file argument
+  builds that one file only; `gecko build .` builds the whole tree.
 - Discovers `.gk` files from the given paths, always reads `gecko.json`, and
   applies `gecko-lock.json` dependencies when present (including dev
   dependencies).
-- Default output is `bin/<project-name>` (relative to the working directory);
-  `outDir` redirects it; `-o` takes precedence over both.
+- Default output is `bin/<project-name>` beside the manifest
+  (`gecko.json`), not relative to the working directory; `outDir`
+  redirects it; `-o` takes precedence over both.
 - More than one `main` package is an error:
   `found N main packages; build one explicit path at a time`.
 - No sources is an error: `no .gk files found`.
@@ -170,7 +175,8 @@ gecko run requires exactly one main package, found N
 
 With no path it uses the manifest `main` entry, or the whole `source.root`
 when one is declared. The default run builds the whole main package —
-every `.gk` file beside `main` — so a package split across files runs
+every `.gk` file beside `main` — and resolves the whole package
+graph, multi-package included, so a package split across files runs
 with a plain `gecko run`. An explicit file argument runs that one file
 only (`gecko run main.gk` does not pull in siblings); `gecko run .`
 builds the whole tree.
@@ -190,10 +196,19 @@ gecko test [options] [paths...]
 | `-timeout dur` | Timeout per `Test<Name>` function (default `10s`) |
 | `-module path` | Module path for the generated build |
 | `-fast` | Dev-only fast tier, same as `gecko run -fast` |
+| `-sandbox` | Confine each test binary to the filesystem (Landlock, Linux only) |
+| `-sandbox-allow dir` | Extra writable directory for a sandboxed test binary (repeatable; requires `-sandbox`) |
 | `-json` | Compile diagnostics as JSON lines instead of text; test results stay text |
 
 There is no `-strip` on `gecko test` (it is a `gecko build` flag);
 passing it is a flag error.
+
+`-sandbox` is opt-in confinement: the project, its staging and temp
+directories stay writable, the system stays readable, every other
+path is denied, and a kernel without Landlock refuses the run instead
+of running unconfined. The network is **not** restricted — filesystem
+confinement, not network confinement. The build/driver itself is not
+confined by default.
 
 Tests are `*.test.gk` files beside the code, same package, declaring
 `Test<Name>` functions; `describe`/`it`/`expect`/`beforeEach`/`afterEach`
@@ -245,10 +260,10 @@ gecko env
 ```
 
 It prints the installation root (`GKROOT`), `GKVERSION`, and the `GK*`
-variables in effect. No backend `GO*` names or proxy endpoints are shown.
+variables in effect. No inherited `GO*` names or proxy endpoints are shown.
 
 35 `GK*` variables form the surface; 33 of them are mapped into the
-driver environment, each to the backend variable with the same suffix
+driver environment, each to the driver variable with the same suffix
 (`GKOS` → `GOOS`, `GK111MODULE` → `GO111MODULE`, and so on).
 `GKPROXY` and `GKSUMDB` are `gpm`'s alone and never reach the driver:
 
@@ -265,13 +280,13 @@ Deliberately not mapped (ignored if set, for security):
 disable module checksum verification; there is no telemetry or cover
 tool to configure. `GKENV`, `GKTOOLCHAIN` and `GKWORK` are mapped for
 visibility but forced by the driver (`GOENV=off`, `GOTOOLCHAIN=local`,
-`GOWORK=off`). Backend `GO*` variables are stripped from Gecko project
+`GOWORK=off`). Inherited `GO*` variables are stripped from Gecko project
 builds. Use the `GK*` names, or the `-os`/`-arch` flags.
 
-`GKROOT` is not part of the forwarding table: it names the bundled
-toolchain root itself (the directory holding the driver and stdlib,
-e.g. `dist/gecko/libexec/gecko`), not a source checkout, and only
-overrides toolchain discovery — as does `GECKO_HOME`, with `GKROOT`
+`GKROOT` is not part of the forwarding table: it names the
+distribution root itself (e.g. `dist/gecko`, the directory holding
+`bin/` and `libexec/`), not a source checkout, and only overrides
+toolchain discovery — as does `GECKO_HOME`, with `GKROOT`
 taking precedence. Neither is needed for a standard install
 (discovery covers the layout relative to the binary, Termux `$PREFIX`,
 `~/.local`, `~/.gecko`, `/usr/local`, `/opt/gecko` and a checkout's
@@ -279,7 +294,7 @@ taking precedence. Neither is needed for a standard install
 
 ### `GKDEBUG`
 
-`GKDEBUG` is one of the 35 mapped variables: at build time it carries
+`GKDEBUG` is one of the 33 mapped variables (35 on the surface): at build time it carries
 a comma-separated list of `key=value` debug/compatibility knobs to the
 bundled driver (for example `GKDEBUG=gocacheverify=1 gecko build`);
 unknown keys are ignored and the full inherited list lives in
@@ -322,7 +337,7 @@ and locks packages without invoking the compiler. The compiler only reads
 | `gpm verify [module...]` | Verify checksums and show known-vulnerability report card (OSV); `-g` |
 | `gpm audit [module...]` | Audit and auto-fix known vulnerabilities in locked registry deps via OSV; `-g` |
 | `gpm clean` | Clear the internal package cache; `-g` |
-| `gpm run <name> [args...]` | Execute a script from `gecko.json` |
+| `gpm run [-sandbox] [-sandbox-allow dir]... <name> [args...]` | Execute a script from `gecko.json`, optionally confined |
 | `gpm start` | Shorthand for the `start` script |
 | `gpm dev` | Shorthand for the `dev` script |
 | `gpm build` | Shorthand for the `build` script |
@@ -336,13 +351,24 @@ is no `gpm test`; run the `test` script with `gpm run test`. Scripts run in a sh
 directory as the working directory. `gpm run hello world` appends `world` as an
 argument to the `hello` script.
 
+`gpm run -sandbox <name>` confines the script to the filesystem the
+same way `gecko test -sandbox` confines a test binary: project and a
+declared temp directory (`TMPDIR` points at it) writable, system
+readable and executable, every other path denied, network not
+restricted, and a kernel without Landlock refuses instead of running
+unconfined. `-sandbox-allow dir` (repeatable) adds a writable
+directory. A sandboxed script that itself calls `gecko` needs
+`-sandbox-allow` for the distribution and the build cache; prefer
+`gecko test -sandbox`, which needs neither. `gpm start`/`dev`/`build`
+take the same flags before the script arguments.
+
 More flag details that the built binary accepts beyond the help text:
 `gpm init` accepts the flags above and an optional target directory; dependency
 commands accept `-dev` as a dev flag and `--` to end flag parsing; search
 accepts `--limit=N` and `--searchlimit[=]N` in addition to the spaced forms.
 `-g`/`--global` and dev flags cannot be combined. Project commands require a
 reachable `gecko.json`. Global commands use a separate user-wide lockfile.
-`version` and `help` work anywhere.
+`version`, `help`, `search` and `info` work without a manifest.
 
 ### Dependency specs
 
@@ -454,7 +480,7 @@ When vulnerabilities are found, the report shows package, version, severity, adv
 | `gpm: script "start" is not defined in gecko.json` | Add the script to the manifest, or use a defined name |
 | `invalid type "strict" in <manifest>: use "typed" or "common"` | Fix the manifest `type` field in `gecko.json` |
 | `typed mode requires explicit types: use 'name: Type'` | Add a type annotation, or switch the manifest to `"type": "common"` |
-| `undefined: helper` when building one explicit file of a multi-file package | An explicit file argument builds that file only; use plain `gecko build` / `gecko run` (whole main package) or `gecko build .` |
+| `undefined: helper` when building one explicit file of a multi-file package | An explicit file argument builds that file only; use plain `gecko build` / `gecko run` (whole main package and package graph, multi-package included) |
 | `no main package found ... writes nothing for library packages` (exit 1) | `gecko build` on a library; import it from a `package main` program |
 | Local dependency changes are not visible | Refresh with `gpm install <module>` |
 

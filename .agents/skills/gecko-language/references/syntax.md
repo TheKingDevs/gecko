@@ -70,10 +70,10 @@ Rules:
 - Multiple names can share a type: `var q, r: int = split(7)`.
 - The zero value is available without an initializer:
   `var label: string`, `var n: int`, `var err: error`.
-- **Grouped `var`/`const` with annotations must be one name per line.**
-  `var ( x: int; y = 2 )` passes `gecko fmt` but fails the build with
-  `syntax error: unexpected :, expected type`. The multiline form works;
-  an unannotated group (`var ( x = 1; y = 2 )`) also works.
+- **Grouped `var`/`const` accepts annotations in both spellings**: one
+  annotated name per line, and the one-line form
+  `var ( x: int; y = 2 )`. An unannotated group
+  (`var ( x = 1; y = 2 )`) also works.
 - Short declarations are forbidden in `if` and `for` headers. Declare the
   variable first, then assign it in the header:
 
@@ -98,8 +98,8 @@ if (n, err = strconv.Atoi("42"); err == null) {
 The same pattern rewrites the real `rtx` line
 `if info, ok := debug.ReadBuildInfo(); ok {` as `var info: *debug.BuildInfo`,
 `var ok = false`, `if (info, ok = debug.ReadBuildInfo(); ok) { ... }`; whether
-that particular standard-library package is available depends on the backing
-Go toolchain.
+that particular standard-library package is available depends on the
+shipped standard library.
 
 ### Type declarations
 
@@ -121,7 +121,7 @@ with `*/`, and may precede a function, method, constructor, or other top-level
 declaration:
 
 ```gecko
-/** Auth is a function for authtentication users
+/** Auth is a function for authentication users
  * @param { String } name - username for login*/
 func Auth(name) {
 	println(`welcome ${name}`)
@@ -135,7 +135,7 @@ other diagnostics. Gecko type spellings apply: `String`/`string` lower to
 `string`, `number` lowers to `float64`, and named types must be declared in the
 file or be qualified.
 
-In common mode, a GkDoc type supplies the backing type for an otherwise untyped
+In common mode, a GkDoc type supplies the type for an otherwise untyped
 parameter, including method and constructor parameters. In typed mode it must
 agree with the explicit annotation. Prose and other tags are preserved
 verbatim, including the exact one-line closing `*/` form shown above.
@@ -256,8 +256,10 @@ default {
   Shared variables are initialized once on switch entry, visible in every
   clause of that switch, and not visible after it. Each clause is an isolated
   scope, so the same local name may appear in different clauses.
-- Do not use `fallthrough`; the backing compiler reports `fallthrough statement
-  out of place`.
+- Do not use `fallthrough`; it is rejected with
+  `error[GK1001]: fallthrough is not supported: a case does not fall into
+  the next one; combine the values ('case 1, 2: { ... }') or extract the
+  shared code into a function`.
 
 ### `select`
 
@@ -328,14 +330,14 @@ Rules:
 - In common mode, top-level functions may omit parameter and result
   annotations: `func auth(name, pass) { ... }`. Untyped parameters are inferred
   from body uses and call sites, including callbacks passed as values;
-  unresolved parameters use the backing `interface{}` type. Pointer expressions
+  unresolved parameters fall back to `any`. Pointer expressions
   participate: `new User(...)` and `&value` infer pointer results, `*p` infers
   the pointee type, and `&local` infers a pointer parameter. A literal `null`
   return stays compatible with an inferred pointer result, so a function with
   `new User(...)` and `null` returns infers an optional result without `?`, and
   `var user = find(1)` keeps that type. Omitted results are inferred from all
   `return` expressions when they agree (including multiple results and calls to
-  other functions), otherwise falling back to `interface{}`. Typed mode
+  other functions), otherwise falling back to `any`. Typed mode
   requires explicit parameters and results on value-returning functions.
 - A function with no result omits the result type: `func trace(name: string)`.
   An explicit no-value result is also accepted and equivalent:
@@ -364,12 +366,12 @@ func (p: *Point) move(dx: int, dy: int) {
 ```
 
 The receiver uses `name: Type`; use `*Type` for a pointer receiver. The receiver
-type is required even in common mode, where only the method's parameters and
+  type is required even in common mode, where only the method's parameters and
 results may be inferred. Interface and class declaration names are
 `PascalCase`; `String()` above is a method identifier, not a type name. Methods
-are declarations like any other and are private unless exported. Export the
-whole interface with `export { Point }`; capitalized fields such as `X`/`Y` are
-exported with it and must not be exported by name.
+follow the name rule: PascalCase is exported as written, lowercase is
+private until exported. An interface's capitalized fields such as `X`/`Y`
+are visible with it and must not be exported by name.
 
 ### Arrow functions
 
@@ -387,8 +389,7 @@ println(((v: int): int => { return v + 1 })(9))
 ```
 
 - Syntax: `(params): Type => { ... }`; the result annotation is optional.
-- Typed parameters keep `name: Type`; untyped arrow parameters use the backing
-  `any` type.
+- Typed parameters keep `name: Type`; untyped arrow parameters use `any`.
 - **A braced block is required.** `(v: int) => v * 2` is rejected with
   `arrow requires a braced block: use => { ... }`.
 - Missing parameter lists and missing result colons have their own diagnostics
@@ -412,8 +413,8 @@ println(u.name, u.age)
 Declared interface names must be `PascalCase`; a lowercase name is rejected
 with `interface name must be PascalCase: use 'interface User'`. Fields use
 `name: Type`, separated by commas or newlines; a trailing comma is allowed.
-Export the interface as a whole (never its fields by name) — and see the
-visibility note about capitalized field names. Generic
+Never export an interface field by name — and see the visibility note
+about capitalized field names. Generic
 shapes keep their parameters:
 
 ```gecko
@@ -463,12 +464,11 @@ e.label = "free"
   initializes `this.name` automatically. Unmarked parameters stay local.
 - Fields may still be declared before the constructor or introduced by
   `this.field = value` inside it. A parameter with no type is inferred from a
-  declared field with the same name, otherwise it uses the backing
-  `interface{}` type.
+  declared field with the same name, otherwise it falls back to `any`.
 - In common mode, constructor/method parameters and method results may be
   omitted entirely. An omitted result is inferred from all `return`
-  expressions when they agree, and falls back to `interface{}` when they do
-  not. A GkDoc `@param` type can supply a backing type for an untyped parameter.
+  expressions when they agree, and falls back to `any` when they do
+  not. A GkDoc `@param` type can supply a type for an untyped parameter.
   Typed mode requires the corresponding annotations: untyped class parameters
   and results on value-returning methods are rejected.
 - A parameter assigned to a differently named field (`this.fullName = name`)
@@ -506,7 +506,8 @@ cat.kind = "cat"
   or a named-import parent (`extends Animal`) dispatches virtually and
   converts to the parent type exactly as a same-package parent, across
   as many packages as the chain spans. The parent class and every
-  member overridden or used must be exported by their package; a
+  member overridden or used must be visible from their package
+  (PascalCase as written, or exported lowercase); a
   private member of another package cannot be overridden or reached
   through `super`, and a shape or standard-library type cannot be
   extended — compose those as a field.
@@ -557,6 +558,7 @@ delete(ages, "Bia")
 ages["Cid"] = 40
 
 var name = ""
+var age = 0
 for (name, age of ages) {
 	println(name, age)
 }
@@ -569,7 +571,7 @@ infinite; `break`, `continue`, bare blocks, and comments are statements too.
 
 Composite forms verified end to end include slices (`[]T{...}`), arrays
 (`[N]T{...}`), maps (`map[K]V{...}`), interface-shaped structs (`Shape{...}`),
-pointer literals (`&Shape{...}`), and generic instantiations (`box[int]{...}`).
+pointer literals (`&Shape{...}`), and generic instantiations (`Box[int]{...}`).
 Struct literals must be Gecko shapes: there is no inline `struct{...}` type.
 
 Shorthand literals are valid alongside those verbose forms:
@@ -602,9 +604,9 @@ Verified Gecko spellings include:
 - `this`, `super(...)` in a constructor, `new Class(...)`, and `x.(T)`-style
   type assertions.
 
-Slicing (`xs[1:3]`) and type assertions (`x.(T)`) work. Labels/`goto`
-have no Gecko-level support, and a ternary outside `${...}` is rejected;
-do not teach those as Gecko features.
+Slicing (`xs[1:3]`), type assertions (`x.(T)`), labels/`goto`, and the
+ternary as a general expression (`var label = ok ? "yes" : "no"`, inside
+`${...}` or anywhere else) are all supported Gecko.
 
 ## Strings, runes, and template strings
 
@@ -643,8 +645,9 @@ println(`${a > b ? "big" : "small"}`)      // small
 println(`nested ${`hi ${name}`}`)          // nested hi Gecko
 ```
 
-The ternary form is available only inside a template expression. An empty
-`${}` is a syntax error (`empty template expression`). `sort.Ints` and
+The ternary is a general expression, available inside a template
+expression and anywhere else. An empty `${}` is a syntax error
+(`empty template expression`). `sort.Ints` and
 `sort.Strings` are available through `import sort from "sort"`.
 
 ## Native builtins
@@ -674,10 +677,7 @@ parses a whole decimal integer (throwing on EOF or invalid text), and
 keeping a cause argument (or an error interpolated into the message
 template) for `errors.Is`/`As`; `error(err)` is that error unchanged
 and `error(null)` is `null`. `range(stop)`, `range(start, stop)` and
-`range(start, stop, step)` build the `[]int` they return. Template
-strings lower to `_geckoFmt.Sprint(...)` and the template ternary
-lowers to `map[bool]any{true: (...), false: (...)}[(...)]`; that is
-why a ternary outside `${...}` is not Gecko-level syntax.
+`range(start, stop, step)` build the `[]int` they return.
 
 `len`, `cap`, `append`, `make`, `copy`, `delete`, `close`, `min`,
 `max`, `clear`, `panic`, `recover`, and `new(T)` for non-class types
@@ -685,8 +685,8 @@ are universe identifiers resolved by the compiler, not frontend
 rewrites — and they all work in Gecko code today: `close(ch)`,
 `min(3, 1)`, `max(3, 1)` and `clear(m)` (empties a map) included.
 `strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
-normal import. Formatting never does: `print`/`println` cover writing,
-string formatting, and error building.
+normal import. Formatting never does: `print`/`println` cover writing
+and string formatting, and `error(...)` builds errors.
 
 ### `include`: embedding files
 
@@ -811,8 +811,6 @@ func (e: *ValidationError) Error(): string {
 	return `invalid ${e.field}`
 }
 
-export { Error }
-
 func validate(age: int): error {
 	if (age < 0) {
 		return &ValidationError{field: "age"}
@@ -824,10 +822,8 @@ func validate(age: int): error {
 `error(message, causes...)` builds an error with its cause chain, and
 `throw` with a string/template raises one; `errors.New` remains for
 sentinel values. `throw print(...)` and `print(error, ...)` are rejected:
-print does not build an error. To implement Go's
-`error` interface, the `Error` method must be exported: Gecko lowers private
-method names, so without `export { Error }` the build fails with
-`*ValidationError does not implement error (missing method Error)`.
+print does not build an error. An `Error` method satisfies the `error`
+interface as written — PascalCase exports it, no `export` needed.
 
 ### `defer`, `panic`, `recover` (legacy, still supported)
 
@@ -903,11 +899,13 @@ import a, { b, c } from "d"        // both forms in one statement
   "module"`; a parenthesized block produces `grouped imports are not supported:
   use import name from "module"`. Rewrite each as one ES-style import per
   module.
-- Gecko does not ship its own standard library yet. Import Go standard-library
-  packages by name through ES default imports (`import strings from "strings"`,
-  then `strings.ToUpper(...)`; also `fmt`, `sort`, `time`, ...). This is a
-  supported dependency surface, not permission to use Go build tooling or Go
-  source syntax.
+- The shipped standard library is written in Gecko: 332 packages (the
+  public std plus `internal/*`) plus `gecko/test`, listed in
+  `src/gecko/compiler/migrated-std.txt`. Package APIs keep their names;
+  import them by name through ES default imports
+  (`import strings from "strings"`, then `strings.ToUpper(...)`; also
+  `fmt`, `sort`, `time`, ...). This is a supported dependency surface,
+  not permission to use Go build tooling or Go source syntax.
 - Embedding files is the one intrinsic named import:
   `import embed, { include } from "embed"`, then a typed package-level
   `const` (see Native builtins). `embed.include(...)`, a blank import and
@@ -936,7 +934,7 @@ import services from "gecko.local/myapp/src/services"
 import utils from "gecko.local/myapp/src/utils"
 ```
 
-A path without that prefix fails in the backing build with
+A path without that prefix fails the build with
 `package myapp/src/greet is not in std (...)`. With
 `"source": { "root": "src" }`, `src` becomes the module root and short paths
 work instead:
@@ -954,62 +952,42 @@ specifiers are rejected with a source diagnostic.
 
 ## Visibility and cross-package use
 
-Every declaration starts private. Style rule: create it already
-exported with the prefix form, or collect public names in one
-end-of-file list; the legacy single name stays accepted. The export
-applies package-wide. Nonexistent or duplicate top-level exports are
-errors; there is no `export default` and no `shape` declaration (a
-named shape is an `interface`). `const` with a runtime initializer
-is an immutable binding; reassigning it is an error.
+Visibility follows the name. A PascalCase declaration — function,
+variable, type, class/interface, field or method — is exported as
+written, with no `export` needed, and consumers see exactly that
+spelling. A lowercase declaration is package-private until exported,
+with the prefix form, one end-of-file list, or the legacy single
+name; consumers then see it with the first letter capitalized
+(`sum` → `Sum`, `token` → `Token`). The export applies package-wide.
+Nonexistent or duplicate top-level exports are errors; there is no
+`export default` and no `shape` declaration (a named shape is an
+`interface`). `const` with a runtime initializer is an immutable
+binding; reassigning it is an error.
 
 ```gecko
-export func getId(db, name) { ... }
-export const Tts = (voz: string, prompt) => { return voz + prompt }
-export interface User { name: string }
+func Sum(a: int, b: int): int { return a + b }  // visible as Sum
+var Token = "visible as Token"
 
 func hidden() {
-	println("same package only")
+	println("same package only until exported")
 }
 
-var token = "same package only"
+var token = "same package only until exported"
 
-export { hidden, token }
+export { hidden, token }  // consumers see Hidden, Token
 ```
 
-Private declarations are usable from any file in the same package. Other
-packages use the exported name, which capitalizes the first letter.
-Prefer `PascalCase` public names so the source and consumer names match.
+Private declarations are usable from any file in the same package.
+Prefer `PascalCase` public names so the source and consumer names
+match. A literal such as `Point{X: 1}` works as written when the
+fields are declared `X`/`Y`; lowercase fields need an `export` to be
+seen across packages, capitalized (`x` → `X`).
 
-A lowercase name keeps its spelling for consumers. A declared `PascalCase`
-name that is **not** exported is lowered (`X` becomes `x`), so a literal such
-as `point{X: 1}` fails with `unknown field X in struct literal ... but does
-have x` even in the same package. For an interface, declare the field lowercase
-or export the whole type: `export { Point }`. For a class field, export the field
-itself: `export { X }`.
+The rule applies to class fields and methods too, each on its own
+name. An `Error` method satisfies the `error` interface as written —
+PascalCase already exports it, no `export { Error }` needed.
 
-The rule applies to class fields and methods too. Export any method
-that must be visible outside the package or satisfy a Go interface, such as
-`Error` for the `error` interface.
-
-Verified diagnostics for missing exports:
-
-```text
-# same package, field declared PascalCase but not exported
-unknown field Value in struct literal of type box, but does have value
-b.Value undefined (type *box has no field or method Value, but does have field value)
-
-# cross-package, interface not exported
-unknown field URL in struct literal of type models.Proxy, but does have unexported uRL
-p.URL undefined (type models.Proxy has no field or method URL, but does have unexported field uRL)
-```
-
-Add `export { Box }` or `export { Proxy }` as appropriate. Export the interface, never
-its fields by name: `export { URL }` is rejected with
-`cannot export interface field "URL" directly: use 'export { Proxy }'`.
-Real external struct literals such as `http.Client{Timeout: ...}` use the
-library's own exported fields and are unaffected.
-
-### Exported interfaces
+### Interfaces across packages
 
 ```gecko
 // library file, package model
@@ -1022,8 +1000,6 @@ interface User {
 	Name: string,
 	Age: number
 }
-
-export { Point, User }
 ```
 
 ```gecko
@@ -1035,17 +1011,21 @@ var u = model.User{Name: "Ana", Age: 30}
 println(p.X, p.Y, u.Name, u.Age)
 ```
 
-Exporting an interface exports its fields too. Do not list `X`, `Y`, `Name` or
-`Age` in an export statement.
+An interface's fields come with it. Do not list `X`, `Y`, `Name` or
+`Age` in an export statement: naming an interface field there is an
+error. Real external struct literals such as
+`http.Client{Timeout: ...}` use the library's own exported fields
+and are unaffected.
 
 ### Cross-package classes: `new lib.Class` or the generated constructor
 
-The frontend emits an exported `New<ClassName>` helper for every class.
+Every class also gets an exported `New<ClassName>` helper.
 Cross-package construction works both ways: `new model.Person(...)` and
 `model.NewPerson(...)` (verified end to end). **Do not declare your own
 `New<ClassName>` function** —
 it collides with the generated one and the build fails with
-`NewPerson redeclared in this block`.
+`error[GK1011]: "new Person" is already declared in this package
+(first declared at main.gk:2): rename or remove one declaration`.
 
 ```gecko
 // library file, package model
@@ -1057,7 +1037,6 @@ class Person {
 	}
 }
 
-export { Person, Name, Greet }
 ```
 
 ```gecko
@@ -1075,7 +1054,7 @@ Facts verified end to end:
 - `model.NewPerson("Ana")` works from another package.
 - `new model.Person("Ana")` also works with a default ES import.
 - Bare `model.Person("Ana")` fails with
-  `cannot convert "Ana" (untyped string constant) to type model.Person`.
+  `error[GK1013]: cannot convert "Ana" to model.Person: it is string`.
 - With a named ES import, `new Person("Ana")` is rewritten and works:
 
 ```gecko
@@ -1091,10 +1070,10 @@ Bare `Person("Ana")` through a named ES import still fails. Prefer
 `new model.Person(...)` in new code; `model.NewPerson(...)` remains
 accepted.
 
-Export each field and method the consumer uses. If you omit them, names are
-lowered for consumers and the consumer sees diagnostics such as
-`p.Name undefined (type *Person has no field or method Name, but does have field name)`.
-Exporting the class alone is not enough.
+Members follow the name rule on their own: PascalCase fields/methods
+(`Name`, `Greet` above) are visible as written; a lowercase member
+needs its own `export` and is then seen capitalized (`name` → `Name`,
+`greet` → `Greet`).
 
 `gpm add` copies local sources at add time. After editing the library, refresh
 the copy with `gpm install <module>` before running the consumer.
@@ -1108,7 +1087,8 @@ zero value is the first variant; printing and JSON use the variant
 name, and user methods replace the generated ones. A `switch` over an
 enum must be exhaustive — missing, duplicated or foreign cases are
 named — and then needs no `default` and no trailing return.
-`export enum` exports it across packages. Associated values and a
+A PascalCase enum is visible across packages as written
+(`export enum` also works). Associated values and a
 ternary join of two enum values do not exist yet.
 
 ```gecko
@@ -1149,9 +1129,11 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   parents in `extends` must start with an uppercase letter.
 - **Lowercase primitives are the only spelling:** write `string`,
   `number`, `bool`, `int`, `byte`, and `any`; uppercase aliases
-  (`String`, `Number`, ...) and `float` are undefined names. The
-  backing spellings `float64`/`interface{}` are accepted where a type
-  is expected, but new code does not use them.
+  (`String`, `Number`, ...) and `float` are undefined names
+  (`error[GK1002]: undefined: String`); the one exception is a GkDoc
+  tag (`@param {String} name`). Inherited spellings
+  `float64`/`interface{}` are accepted where a type is expected, but
+  new code does not use them.
 - **`as` is contextual:** it means something only in an import rename
   (`import { Animal as Bicho } from "..."`); elsewhere it is an
   ordinary name (`var as = 3` is valid), like `map`, `type`, `class`
@@ -1167,18 +1149,18 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
 - **No `:=` anywhere:** including `if`, `for`, range, and `select` clauses.
 - **`select` has no parentheses,** unlike `switch`.
 - **Arrow blocks are mandatory:** `(v) => v * 2` is invalid.
-- **`fallthrough` is unsupported:** it reports `fallthrough statement out of
-  place`.
-- **Labels and `goto` have no Gecko-level support:** they are pass-through tokens
-  with no frontend AST node, diagnostic, or example.
-- **Ternary is only a template feature:** `a > b ? x : y` outside `${...}` is
-  rejected.
+- **`fallthrough` is unsupported:** `error[GK1001]: fallthrough is not
+  supported: a case does not fall into the next one; ...`.
+- **Labels/`goto`, slicing and type assertions are supported:**
+  `goto done`, `xs[1:3]`, `x.(T)`.
+- **Ternary is a general expression:** `a > b ? x : y` works inside
+  `${...}` and anywhere else.
 - **`try`/`catch`/`finally`/`throw` are unsupported inside function literals.**
-- **The default build/run is the whole main package:** every `.gk`
-  file beside the manifest `main` is included, so a split package
-  needs no extra command. An explicit file argument
-  (`gecko run main.gk`) builds that one file only; `gecko build .` /
-  `gecko run .` build the whole tree. `gecko build` on a library
+- **Plain build/run resolve the whole graph:** every `.gk` file beside
+  the manifest `main` is included and multi-package projects resolve
+  with plain `gecko build` / `gecko run`, no dot needed. An explicit
+  file argument (`gecko run main.gk`) builds that one file only;
+  `gecko build .` / `gecko run .` build the whole tree. `gecko build` on a library
   package is refused (exit 1, no artifact): it needs `package main`
   with `func main`.
 - **Cross-package classes:** construct with `new model.Person(...)` or
@@ -1186,5 +1168,5 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   `NewPerson` yourself.
 - **Gecko interfaces are data shapes:** do not model Go method-set interfaces
   with them.
-- **Capitalized unexported fields are lowered:** export the owning interface
-  (`export { Type }`), export class fields individually, or use lowercase.
+- **Visibility follows the name:** PascalCase exports as written;
+  lowercase needs `export` and is then seen capitalized.

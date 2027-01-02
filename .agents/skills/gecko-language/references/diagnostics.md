@@ -1,8 +1,12 @@
 # Gecko Diagnostics and Fixes
 
-Gecko reports errors as a single headline plus one location pointer:
+Gecko reports errors as a single headline plus one location pointer.
+Categorized diagnostics carry their stable code in the headline;
+uncategorized ones render plain:
 
 ```text
+gecko: error[GKxxxx]: message
+  --> main.gk:LINE:COLUMN
 gecko: error: message
   --> main.gk:LINE:COLUMN
 ```
@@ -121,7 +125,7 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `super requires a class with extends` | `super(...)` in a class without `extends` | Add `extends`, or remove `super` |
 | `super is only valid in a constructor` | `super(...)` in a regular method | Move it to the constructor |
 | `export list cannot be empty` | `export { }` | Name at least one declaration, or remove `export` |
-| `cannot export interface field "name" directly: use 'export { User }'` | `export name` where `name` is a field of `interface User` | Export the whole interface: `export { User }` |
+| `cannot export interface field "name" directly: use 'export { User }'` | `export name` where `name` is a field of `interface User` | Remove the field export; PascalCase `User` and its fields are visible as written |
 | `error[GK1024]: incompatible types in x` | A focused common-mode `var`/`const` initializer disagrees with its explicit primitive type | Follow the `expected`/`received`/`help` lines; the source frame underlines the value |
 | `GkDoc @param "wrong" does not match a parameter in Auth` | A GkDoc `@param` names no parameter of the following declaration | Use a real parameter name |
 | `GkDoc @param type "Bogus" is not a valid Gecko type` | A GkDoc type is unknown or malformed | Use a Gecko/Go type or a declared, qualified type |
@@ -280,35 +284,34 @@ compiler feature.
 
 | Diagnostic | Cause | Fix |
 | --- | --- | --- |
-| `unknown field Value in struct literal of type box, but does have value` | `PascalCase` interface/class field used without the owning declaration's `export` in the same package | Add `export { Box }` for an interface or `export { Value }` for a class field, or declare the field lowercase |
-| `p.URL undefined (... has no field or method URL, but does have unexported uRL)` | Cross-package field not exported | Add `export { Proxy }` (interface) or `export { URL }` (class field) in the defining package |
-| `no required module provides package gecko.local/<name>/...` | `gecko build` without `.` in a multi-package project | Use `gecko build .` (or `gecko run .`) |
+| `error[GK1013]: cannot convert "Ana" to model.Person: it is string` | Bare `model.Person(...)` across packages | Construct with `new model.Person(...)` or `model.NewPerson(...)` |
+| `error[GK1011]: "new Person" is already declared in this package (first declared at main.gk:2): rename or remove one declaration` | You declared `func NewPerson(...)`; every class already gets that helper | Remove your function; construct with `new model.Person(...)` or `model.NewPerson(...)` |
+| `error[GK1001]: fallthrough is not supported: a case does not fall into the next one; combine the values ('case 1, 2: { ... }') or extract the shared code into a function` | `fallthrough` inside a braced case block | Combine the case values or extract the shared code |
+| `error[GK1001]: 'default:' is not Gecko syntax: use 'default { ... }'` | Colon after `default` | Write `default { ... }` |
+| `error: "x" is declared but never used: use it, or remove the declaration` | Unused local variable (no code: declared-and-unused is uncategorized) | Use the variable or remove it |
+| `error[GK1010]: import "strings" is not used: remove the import or use a member of the package` | Unused import | Remove the import or use it |
+| `error[GK1002]: undefined: String: check the spelling, or declare String before using it` | Uppercase type spelling (`String`, `Number`, ...) | Write `string` / `number`; only a GkDoc tag accepts `{String}` |
+| `gecko: build: flag -o must come before paths; move it before the first path` | Flags placed after the path: `gecko build . -o out` | Put flags first: `gecko build -o out .` |
 | `package <name>/src/... is not in std (...)` | Local import missing the `gecko.local/<manifest-name>/` prefix in a project without `source.root` | Add the prefix from `gecko.json` `name`, or set `source.root` and use a short local path |
 | `import "./x" is not allowed; use a module-relative path or an alias` | Relative, absolute or `..`-escaping import specifier | Use a module-relative path, a manifest alias or `source.root` |
-| `gecko: stat -o: no such file or directory` | Flags placed after the path: `gecko build . -o out` | Put flags first: `gecko build -o out .` |
 | `for (key, value = range xs) is not Gecko syntax` | Pair range clause | Use the pair form `for (key, value of xs)` |
 | `for () is not an infinite loop` | Empty `for` header | Use `for (true) { ... }` |
-| `fallthrough statement out of place` | `fallthrough` inside a required braced case block | Remove it; restructure the cases |
-| `p.Greet undefined (... has no field or method Greet, but does have unexported method greet)` | Class/struct method exists but was not exported | Add `export { Greet }` (or export the method's actual name) |
-| `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but its owner was not exported | Add `export { User }` for an interface or `export { Name }` for a class field |
-| `*ValidationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so it was lowered unexported | Add `export { Error }` in the same package |
-| `cannot convert "Ana" (untyped string constant) to type model.Person` | Bare `model.Person(...)` across packages | Construct with `new model.Person(...)` or `model.NewPerson(...)` |
-| `NewPerson redeclared in this block` | You declared `func NewPerson(...)`; the frontend already generates it for `class Person` | Remove your function; construct with `new model.Person(...)` or `model.NewPerson(...)` |
-| `undefined: helper` when building one explicit file of a multi-file package | An explicit file argument builds that file only | Use plain `gecko build` / `gecko run` (whole main package) or `gecko build .` |
-| `declared and not used: x` | The backend rejects unused local variables | Use the variable or remove it |
-| `syntax error` / `unexpected ?` around a ternary | `a ? b : c` used outside `${...}`; Gecko lowers ternaries only inside templates | Move the expression into a template `${...}` or use `if`/`else` |
-| `imported and not used: "fmt"` | The backend rejects unused imports | Remove the import or use it |
+| `undefined: helper` when building one explicit file of a multi-file package | An explicit file argument builds that file only | Use plain `gecko build` / `gecko run` (whole main package and package graph, multi-package included) |
 | `boolean is not a type in Gecko: use bool` | `boolean` annotation | Write `bool` (the only truth type) |
-| `default: { ... }` rejected | Colon after `default` | Write `default { ... }` |
 | `for (;;)` rejected | Go infinite-loop spelling | Write `for (true) { ... }` |
 | enum switch not exhaustive / duplicate or foreign case | Missing, repeated or other-enum `case` | Cover every variant once; then no `default` is needed |
 | `Color(1)` / `Red = 1` rejected | Treating an enum as an integer | Use the variant name `Color.Red` |
 | `gecko build -fast` rejected | Dev tier requested for a shipped binary | Use `gecko run -fast` / `gecko test -fast`; build is always optimized |
 | `missing return` | A function with a declared result can fall off the end | Return a value on every path |
 
-The unused-variable and unused-import rules are backend rules that Gecko
-currently inherits. They are not a reason to switch to a Go build workflow; fix
-the source and keep using `gecko build`.
+Visibility is not a diagnostic source to fix with `export` on
+PascalCase names: they export as written (an `Error` method satisfies
+`error` with no `export`), and a lowercase name consumers need gets
+an `export` and is seen capitalized.
+
+The unused-variable and unused-import rules are compiler rules. They
+are not a reason to switch to a Go build workflow; fix the source and
+keep using `gecko build`.
 
 ## Toolchain diagnostics
 
@@ -336,11 +339,11 @@ the source and keep using `gecko build`.
 3. **Fix Gecko syntax first.** Use the frontend table. For a GkDoc error, edit
    the `@param` name or type inside the comment; the carets point to the exact
    span. Do not touch type names or control flow until the parser is clean.
-4. **Run `gecko build`.** If the frontend passes and the backend fails, use the
-   compiler table. The usual causes are unexported members,
-   `fallthrough`, a bare cross-package constructor call, a
-   user-declared `New<Class>` helper, or a multi-file package built through the
-   single-file manifest default.
+4. **Run `gecko build`.** If the frontend passes and the compiler
+   fails, use the compiler table. The usual causes are `fallthrough`,
+   a bare cross-package constructor call, a user-declared
+   `New<Class>` helper, or one explicit file of a multi-file package
+   (plain build/run resolve the whole graph, multi-package included).
 5. **Run `gecko run`** (or `gecko run .`) and check program output.
 
 ## Never do this when fixing an error
@@ -349,6 +352,6 @@ the source and keep using `gecko build`.
 - Do not replace `gecko build` with `go build` or `gecko run` with `go run`.
 - Do not run `gofmt`; use `gecko fmt`.
 - Do not "simplify" by removing required parentheses or braces.
-- Do not translate Gecko code to Go to make a backend error disappear.
+- Do not translate Gecko code to Go to make a compiler error disappear.
 - Do not copy toolchain-internal patterns from `src/cmd/**` into user
   code. See `repo-boundaries.md`.

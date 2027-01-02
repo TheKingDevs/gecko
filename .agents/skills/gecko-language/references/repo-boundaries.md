@@ -36,8 +36,9 @@ conventions; read it before editing toolchain code.
 - Comments are always in English (`//` short, `/** ... */` documentation),
   including inherited trees; exceptions are directives, license headers,
   generated files and fixtures. Copyright follows each file's origin:
-  Gecko-created is 2026 Gecko Authors only, Go-derived retains the
-  original Go line, vendor keeps its holders. Examples carry no header.
+  Gecko-created is 2026 Gecko Authors only, migrated/Go-derived
+  carries the 2026 Gecko line and the original Go line, vendor keeps
+  its holders. Examples carry no header.
 - Audit/report files never enter the repo; reports live in chat.
 - Branches are semantic without suffix (`fix`, `feat`, `docs`, `refactor`,
   `styles`, `test` for prototypes); `master` is final.

@@ -8,8 +8,10 @@ does not need Go installed.
 Layout:
 
 - `overlay/` — real source files mirroring GOROOT paths: the stage0
-  syntax frontend (bootstrap only), the package loader/driver and the
-  shared alias package. Packaging copies it over the pinned stock
+  syntax frontend (bootstrap only), the package loader/driver, the
+  shared alias package and the embed-pattern scanner
+  (`src/cmd/internal/gkembed/gkembed.go`, the stage0 mirror of
+  `src/cmd/internal/gkembed/gkembed.gk`). Packaging copies it over the pinned stock
   tree, builds a stage0 toolchain, then builds the shipped compile
   tool from the migrated syntax package
   (`src/cmd/compile/internal/syntax/*.gk`); see `OVERLAY.md`.

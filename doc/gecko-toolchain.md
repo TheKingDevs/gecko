@@ -205,7 +205,7 @@ Custom Gecko project code lives under `src/`, except `tools/gecko-lsp`,
 | `src/cmd/gecko/internal/gkfrontend` | lexer/parser/diagnostics/formatter |
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/sourcefs` | build staging |
-| `src/cmd/internal/{gkhelp,gkmanifest}` | shared help rendering; manifest and lockfile |
+| `src/cmd/internal/{gkhelp,gkmanifest,gksandbox,gkembed}` | shared by CLI and gpm: help rendering; manifest and lockfile; opt-in Landlock filesystem sandbox; embedded-resource pattern scanning and credential names |
 | `src/cmd/gpm` | package manager |
 | `src/cmd/compile/internal/syntax` | production compiler frontend, written in Gecko |
 | `src/gecko/compiler/overlay` | stage0 bootstrap frontend + loader/driver, mirroring GOROOT paths |
@@ -214,9 +214,10 @@ Custom Gecko project code lives under `src/`, except `tools/gecko-lsp`,
 | `examples` | examples, exercised by `examples/check.sh` |
 
 Note: the rest of `src/cmd/gecko/` is the inherited driver tree, not the
-Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
-`compiler/`, `scripts/`, `test/` (the `gecko/test` package) and
-`version/`. The examples live at the repo root, in `examples/`.
+Gecko CLI, and `src/gecko/` likewise mixes inherited packages with the
+Gecko project areas named above. The table maps the custom code; it is
+not an inventory of the inherited tree. The examples live at the repo
+root, in `examples/`.
 
 ## Gates
 

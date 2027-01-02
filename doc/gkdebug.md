@@ -40,7 +40,7 @@ project manifest and lockfile, and the module files used during staging
 are internal build artifacts.
 
 When a setting has an associated runtime metric, it is named
-`/gkdebug/non-default-behavior/<name>:events` and counts how often the
+`/godebug/non-default-behavior/<name>:events` and counts how often the
 program's behavior changed because of a non-default value.
 
 ## Inherited setting history {#history}
@@ -195,13 +195,13 @@ package instead of linking to it; see
 [Embedded files](gecko-syntax.md#embedded-files).
 
 Reference 1.25 added a new `containermaxprocs` setting that controls whether the Gecko
-runtime will consider cgroup CPU limits when setting the default GKMAXPROCS.
+runtime will consider cgroup CPU limits when setting the default GOMAXPROCS.
 The default value `containermaxprocs=1` will use cgroup limits in addition to
 the total logical CPU count and CPU affinity. `containermaxprocs=0` will
 disable consideration of cgroup limits. This setting only affects Linux.
 
 Reference 1.25 added a new `updatemaxprocs` setting that controls whether the Gecko
-runtime will periodically update GKMAXPROCS for new CPU affinity or cgroup
+runtime will periodically update GOMAXPROCS for new CPU affinity or cgroup
 limits. The default value `updatemaxprocs=1` will enable periodic updates.
 `updatemaxprocs=0` will disable periodic updates.
 
@@ -462,7 +462,7 @@ Reference 1.20 removed the preinstalled `.a` files for the standard library
 from the Gecko distribution.
 Installations now build and cache the standard library like
 packages in other modules.
-The `installgkroot` setting
+The `installgoroot` setting
 restores the installation and use of preinstalled `.a` files.
 
 There is no plan to remove any of these settings.

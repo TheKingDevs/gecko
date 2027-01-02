@@ -151,7 +151,8 @@ accents before a token do not shift it.
   `textDocument/semanticTokens/full`; publishes
   `textDocument/publishDiagnostics` with `source: "gecko"` and the
   stable diagnostic `code` when the CLI provides one.
-- Token legend: the standard LSP semantic token types; no modifiers are
-  emitted yet, so no `tokenModifiers` bit is set.
+- Token legend: the standard LSP semantic token types, plus four token
+  modifiers (`declaration`, `definition`, `readonly`, `static`); no
+  modifier is emitted yet, so no `tokenModifiers` bit is set on any token.
 - `make lsp-check` runs the protocol test
   (`src/gecko/scripts/lsp-check.sh`) against the built binaries.

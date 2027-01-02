@@ -8,7 +8,7 @@ e agentes consomem nascem do mesmo modelo, então os dois não divergem.
 
 ```
 gecko: error[GK1024]: incompatible types in age
-  --> main.gk:5:17
+  --> main.gk:5:20
      |
   03 | func main() {
   04 |     var a = 1
@@ -36,7 +36,7 @@ o resultado dos testes continua texto. Em `gecko run`, tudo depois de
 `--` pertence ao programa e nunca é lido como flag.
 
 ```json
-{"schemaVersion":1,"severity":"error","code":"GK1024","message":"incompatible types in age","file":"main.gk","line":5,"column":17,"endColumn":25,"expected":"int","received":"string","help":"convert the value to an integer, for example with strconv.Atoi, or change the declared type"}
+{"schemaVersion":1,"severity":"error","code":"GK1024","message":"incompatible types in age","file":"main.gk","line":5,"column":20,"endColumn":28,"expected":"int","received":"string","help":"convert the value to an integer, for example with strconv.Atoi, or change the declared type"}
 ```
 
 ### Contrato (schemaVersion 1)
@@ -70,19 +70,19 @@ não muda quando a frase do diagnóstico é reescrita. Hoje:
 | Código | Categoria | Exemplo |
 |---|---|---|
 | `GK1001` | sintaxe (a fonte não é sintaxe Gecko) | `error[GK1001]: ':=' is not Gecko syntax: use 'var name = value'` |
-| `GK1002` | nome indefinido | `error[GK1002]: undefined: nope` |
+| `GK1002` | nome indefinido | `error[GK1002]: undefined: nope…` |
 | `GK1003` | null-safety (uso sem guarda de valor que pode ser `null`; `null` onde só um opcional cabe) | `error[GK1003]: "user" is always null here: use 'user?.name'` |
-| `GK1004` | enum inválido (switch não-exaustivo, variante inexistente, duplicada ou com valor) | `error[GK1004]: switch over Color is not exhaustive: missing Color.Blue` |
-| `GK1005` | export inválido (nome inexistente, duplicado ou forma sem suporte) | `error[GK1005]: cannot export "missing"` |
-| `GK1006` | aridade (número de argumentos diferente do declarado; cardinalidade do `include`) | `error[GK1006]: take expects 1 argument (int), but got 2` |
-| `GK1007` | membro inexistente ou inacessível (field, método ou membro de pacote) | `error[GK1007]: *Dog has no field or method "speek"` |
+| `GK1004` | enum inválido (switch não-exaustivo, variante inexistente, duplicada ou com valor) | `error[GK1004]: switch over Color is not exhaustive: missing Color.Blue…` |
+| `GK1005` | export inválido (nome inexistente, duplicado ou forma sem suporte) | `error[GK1005]: cannot export "missing"…` |
+| `GK1006` | aridade (número de argumentos diferente do declarado; cardinalidade do `include`) | `error[GK1006]: take expects 1 argument (int), but got 2…` |
+| `GK1007` | membro inexistente ou inacessível (field, método ou membro de pacote) | `error[GK1007]: *Dog has no field or method "speek"…` |
 | `GK1008` | grafia `boolean` (o único nome é `bool`) | `error[GK1008]: boolean is not a type in Gecko: use bool` |
 | `GK1009` | forma antiga de loop | `error[GK1009]: for () is not an infinite loop: use 'for (true) { ... }'` |
-| `GK1010` | import não resolvido ou não usado | `error[GK1010]: cannot find package "nope/nope"` |
-| `GK1011` | redeclaração ou duplicado no mesmo escopo | `error[GK1011]: "f" is already declared in this package` |
+| `GK1010` | import não resolvido ou não usado | `error[GK1010]: cannot find package "nope/nope"…` |
+| `GK1011` | redeclaração ou duplicado no mesmo escopo | `error[GK1011]: "f" is already declared in this package…` |
 | `GK1012` | atribuição a `const`, a field `readonly` ou a alvo que não é variável | `error[GK1012]: name is readonly in class Person` |
 | `GK1013` | conversão inválida | `error[GK1013]: cannot convert xs to int` |
-| `GK1014` | retorno faltante ou inválido (número de valores diferente do declarado) | `error[GK1014]: missing return` |
+| `GK1014` | retorno faltante ou inválido (número de valores diferente do declarado) | `error[GK1014]: missing return…` |
 | `GK1015` | uso de valor `void` como valor | `error[GK1015]: noop() (no value) used as value` |
 | `GK1024` | tipos incompatíveis (literal contra anotação, valor contra tipo esperado) | `error[GK1024]: incompatible types in age` |
 

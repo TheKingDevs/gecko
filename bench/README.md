@@ -8,6 +8,11 @@ drift affects every mode equally. RSS is sampled by a background thread, never
 inside the measured wall-clock region. The report records median, mean,
 standard deviation, p95, minimum latency, peak RSS and the output SHA256.
 
+Prerequisites: Go and Python 3 on `PATH` — Go builds the Go fixture
+binaries the Gecko modes are compared against, and Python 3 runs
+`bench/perf.py` itself. (The shipped Gecko distribution needs neither;
+this bench is a repository gate, not a user build.)
+
 Run locally:
 
 ```sh
@@ -16,8 +21,9 @@ python3 bench/perf.py --gecko ./bin/gecko --baseline bench/baseline.json
 ```
 
 Override sample counts with `PERF_WARMUP` and `PERF_RUNS`. The default is
-5 warm-up runs and 60 measured runs. A Gecko median more than 25% above the
-baseline (`--threshold-pct`) fails the command; update the baseline only with
+5 warm-up runs and 60 measured runs. A median more than 25% above the
+baseline (`--threshold-pct`) fails the command in any mode — Go,
+Gecko `common` or Gecko `typed` alike; update the baseline only with
 an intentional, reviewed performance change:
 
 ```sh
