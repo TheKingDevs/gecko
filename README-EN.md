@@ -29,11 +29,13 @@
 </p>
 
 > [!WARNING]
-> **No release has been published yet.** Today Gecko is installed from
-> source, the internal reference is a release candidate (`go1.28rc1`),
-> and only `master` receives fixes. The language already compiles and
-> runs real programs; compatibility may still change before the first
-> release.
+> **A test prerelease is published:
+> [`v1.0.0-beta.1`](https://github.com/TheKingDevs/gecko/releases/tag/v1.0.0-beta.1).**
+> Download the ready-made executable for your platform and test
+> without compiling anything and without Go on the machine. The
+> internal reference is still a release candidate (`go1.28rc1`), only
+> `master` receives fixes, and compatibility may still change before
+> `v1.0.0`.
 
 A `.gk` program compiles to a native executable — no interpreter, no
 runtime to install, and no Go on the machine of whoever builds or runs
@@ -70,7 +72,35 @@ ecosystem toward independence: Go module compatibility is a bridge —
 
 ## Get started
 
-Run these commands in a terminal:
+### Download ready-made (recommended for testing)
+
+Get the archive for your platform from the
+[`v1.0.0-beta.1` prerelease](https://github.com/TheKingDevs/gecko/releases/tag/v1.0.0-beta.1)
+— Linux, macOS and Windows on amd64/arm64, plus Android arm64 for
+Termux. Each archive is self-contained: `bin/gecko`, `bin/gpm`,
+`bin/gecko-lsp` and the bundled toolchain, with no Go on the machine.
+Linux x86_64 example:
+
+```sh
+curl -LO https://github.com/TheKingDevs/gecko/releases/download/v1.0.0-beta.1/gecko-v1.0.0-beta.1-linux-amd64.tar.gz
+curl -LO https://github.com/TheKingDevs/gecko/releases/download/v1.0.0-beta.1/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing   # verify before unpacking
+tar -xzf gecko-v1.0.0-beta.1-linux-amd64.tar.gz
+export PATH="$PWD/gecko-v1.0.0-beta.1-linux-amd64/bin:$PATH"
+
+mkdir hello && cd hello
+gpm init -y                    # creates gecko.json + main.gk
+gecko run                      # compile and run
+gecko build -o hello           # native binary, no Go on the machine
+```
+
+Replace `linux-amd64` with your target (`linux-arm64`,
+`darwin-amd64`, `darwin-arm64`, `windows-amd64`, `windows-arm64`,
+`android-arm64`). On Windows, unpack with the built-in `tar` and put
+the `bin` folder on `PATH`. Verify provenance with
+`gh attestation verify <archive> --repo TheKingDevs/gecko`.
+
+### Build from source
 
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
@@ -98,8 +128,9 @@ GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 Go only enters the internal bootstrap: a stable Go alone cannot build
 the distribution, and the preflight says so before touching any file.
 With a previous Gecko distribution,
-`GKBOOTSTRAP=/path/to/distribution make build` needs neither. When the
-first release ships, this section will point to it.
+`GKBOOTSTRAP=/path/to/distribution make build` needs neither.
+Downloading the prerelease needs none of these steps: they are only
+for building from source.
 
 ## Examples
 
@@ -264,8 +295,8 @@ stdlib, Go modules, and CI with a performance gate.
 
 No sugar-coating: the production frontend is already the migrated
 Gecko one, but bootstrapping a clean checkout still uses the stage0
-overlay — deleting it requires bootstrapping from a previous release,
-and no release has been published. The inherited stdlib tests that run
+overlay — deleting it requires bootstrapping from a previous release;
+the `v1.0.0-beta.1` prerelease is the first step on that path. The inherited stdlib tests that run
 are a representative subset, not the whole suite; there is no coverage
 report; and the reference is `go1.28rc1` (pinned in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — when Go 1.28 final ships,
