@@ -1207,6 +1207,7 @@ check_invalid import-syntax 'main.gk:3:8 invalid import syntax' 'invalid/import_
 check_invalid import-go 'main.gk:3:8 go-style imports are not supported: use import name from "module"' 'invalid/go_import.gk'
 check_invalid import-grouped 'main.gk:3:8 grouped imports are not supported: use import name from "module"' 'invalid/grouped_import.gk'
 check_invalid shorthand-object "main.gk:4:13 shorthand object entries are keyed: use 'name: value', positional values are not a shorthand object" 'invalid/shorthand_object.gk'
+check_invalid shorthand-positional "main.gk:9:19 shorthand object entries are keyed: use 'name: value', positional values are not a shorthand object" 'invalid/shorthand_positional.gk'
 check_invalid typed-var "main.gk:4:12 typed mode requires explicit types: use 'name: Type'" 'invalid/typed_var.gk'
 check_invalid typed-arrow "main.gk:4:5 typed mode requires explicit types: use 'v: Type'" 'invalid/typed_arrow.gk'
 check_invalid typed-ctor-param "main.gk:4:15 typed mode requires explicit types: use 'name: Type'" 'invalid/typed_ctor_param.gk'

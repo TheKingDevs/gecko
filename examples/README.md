@@ -189,6 +189,7 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid/param_type.gk` | parâmetro sem `:` |
 | `invalid/result_type.gk` | resultado de função sem `:` |
 | `invalid/shorthand_object.gk` | entrada de objeto abreviado sem `:` |
+| `invalid/shorthand_positional.gk` | literal posicional `{1, 2}` mesmo com tipo esperado (entradas são sempre nomeadas) |
 | `invalid/string_int.gk` | `string(int)` não converte para texto (use `strconv.Itoa` ou `string(rune(...))`) |
 | `invalid/typed_var.gk` | `var` inferido em modo `typed` |
 | `invalid/typed_arrow.gk` | parâmetro de arrow sem tipo em modo `typed` |
