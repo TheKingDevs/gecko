@@ -60,7 +60,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 android/arm64; do
             os="${target%/*}"; arch="${target#*/}"
             GECKO_DIST_OS="$os" GECKO_DIST_ARCH="$arch" \
               GECKO_DIST_DIR="$GITHUB_WORKSPACE/dist/$os-$arch/gecko" make dist
@@ -76,6 +76,16 @@ jobs:
           sha256sum -c SHA256SUMS
           for archive in *.tar.gz; do
             bash "$GITHUB_WORKSPACE/src/gecko/scripts/package-dist.sh" --verify "$archive"
+            # Every archive must carry the three user binaries and no
+            # Go toolchain binary, whatever the target platform.
+            listing="$(tar -tzf "$archive")"
+            for bin in gecko gpm gecko-lsp; do
+              echo "$listing" | grep -Eq "/bin/${bin}(\.exe)?$" || {
+                echo "archive $archive is missing bin/$bin" >&2; exit 1; }
+            done
+            if echo "$listing" | grep -Eq "/bin/(go|gofmt)(\.exe)?$"; then
+              echo "archive $archive ships a Go binary" >&2; exit 1
+            fi
           done
 
       # Only the linux/amd64 distribution can execute on this runner;
@@ -123,8 +133,47 @@ jobs:
         run: |
           cd dist/release
           sha256sum -c SHA256SUMS
-          gh release create "$VERSION" \
+          # A version with a prerelease suffix (v1.0.0-beta.1) is a
+          # GitHub prerelease; a plain vX.Y.Z is a full release.
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          cat > /tmp/release-notes.md <<NOTES
+          Ready-to-run Gecko distributions: no Go needed to test.
+          Each archive is self-contained (\`bin/gecko\`, \`bin/gpm\`,
+          \`bin/gecko-lsp\` and the bundled toolchain under
+          \`libexec/gecko\`).
+
+          | Platform | Archive |
+          | --- | --- |
+          | Linux x86_64 | \`gecko-$VERSION-linux-amd64.tar.gz\` |
+          | Linux arm64 | \`gecko-$VERSION-linux-arm64.tar.gz\` |
+          | macOS Intel | \`gecko-$VERSION-darwin-amd64.tar.gz\` |
+          | macOS Apple Silicon | \`gecko-$VERSION-darwin-arm64.tar.gz\` |
+          | Windows x86_64 | \`gecko-$VERSION-windows-amd64.tar.gz\` |
+          | Windows arm64 | \`gecko-$VERSION-windows-arm64.tar.gz\` |
+          | Android arm64 (Termux) | \`gecko-$VERSION-android-arm64.tar.gz\` |
+
+          Install (Linux/macOS/Termux example):
+
+          \`\`\`sh
+          curl -LO https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/gecko-$VERSION-linux-amd64.tar.gz
+          curl -LO https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/SHA256SUMS
+          sha256sum -c SHA256SUMS --ignore-missing
+          tar -xzf gecko-$VERSION-linux-amd64.tar.gz
+          export PATH="\$PWD/gecko-$VERSION-linux-amd64/bin:\$PATH"
+          mkdir hello && cd hello && gpm init -y && gecko run
+          \`\`\`
+
+          Verify provenance with
+          \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`.
+          Each unpacked distribution also carries its own SHA256SUMS
+          manifest (\`sha256sum -c SHA256SUMS\` inside it). Only the
+          linux/amd64 archive is smoke-tested on the release runner;
+          the other platforms are cross-built and verified by
+          checksum, manifest, archive contents and binary format.
+          NOTES
+          gh release create "$VERSION" $prerelease \
             --repo "$GITHUB_REPOSITORY" \
             --title "Gecko $VERSION" \
-            --notes "Verify downloads with \`sha256sum -c SHA256SUMS\` and \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`. Each unpacked distribution also carries its own SHA256SUMS manifest." \
+            --notes-file /tmp/release-notes.md \
             ./*.tar.gz ./*.tar.gz.sha256 SHA256SUMS
