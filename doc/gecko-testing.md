@@ -53,7 +53,7 @@ func TestWithTax() {
 }
 ```
 
-The runnable version of both examples is in
+The expanded, runnable version of both examples is in
 `examples/projects/testing/`; `gecko test` there reports:
 
 ```text
@@ -145,7 +145,11 @@ are per-port classic TCP and an MPTCP connection crosses them — so
 this is filesystem confinement, never network confinement. The same
 opt-in exists for manifest scripts: `gpm run -sandbox <name>` (and the
 `start`/`dev`/`build` shorthands), with the project and a declared temp
-directory writable.
+directory writable. A sandboxed script that itself calls `gecko` also
+needs `-sandbox-allow` for the distribution and for the build cache,
+which live outside the project; for tests, prefer `gecko test -sandbox`,
+which confines only the test binaries and leaves the compiler outside
+the sandbox.
 
 The test binaries compile in parallel (bounded by `GKMAXPROCS`, else
 the machine width), then cases run sequentially, package by package,

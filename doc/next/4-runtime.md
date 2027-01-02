@@ -2,8 +2,9 @@
 
 ### Panic output {#panic-output}
 
-A panic in a Gecko program now prints only the panic message and the
-frames of code the user wrote. Lowered helper frames (the machinery
+A panic in a Gecko program now prints the panic message, a blank
+line, the `goroutine 1 [running]:` header, and then only the frames
+of code the user wrote. Lowered helper frames (the machinery
 behind `range(...)`, `print`, null-safety and class dispatch) and the
 runtime's own panic frame no longer appear, so a zero `range` step or a
 repanicked `throw` reads as the user's program, not the toolchain. The

@@ -33,6 +33,14 @@ What remains here, and why:
   resolution rule for manifest aliases and source-root short imports,
   used by cmd/compile (both frontends), go/parser and cmd/go's import
   scanner so every process agrees on the canonical import path.
+- **Embed-pattern scanner** (`src/cmd/internal/gkembed/gkembed.go`):
+  the one place that knows how embedded-resource patterns are spelled
+  in Gecko source (the typed `include` const and the inherited
+  `//go:embed` directive), shared by the CLI staging step and the
+  bundled driver so the two can never disagree about which assets a
+  program embeds. It is the stage0 mirror of
+  `src/cmd/internal/gkembed/gkembed.gk`, which the CLI builds; keep
+  the two in step.
 
 The migrated syntax package carries the whole language frontend:
 scanner and tokens (`?`, `??`, `?.`, `=>`, the `null`/`number`

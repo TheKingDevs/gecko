@@ -29,7 +29,7 @@ não apenas a sintaxe de controle. A saída esperada fica em
 > Seus exemplos ficam em `annotated/`
 > (`errors.gk`, `generics.gk`, `interfaces.gk`, `native_interface.gk`,
 > `concurrency.gk`, `null_safety.gk`, `pointers.gk`, `print_roles.gk`,
-> `explicit_types.gk`, `embed.gk`):
+> `explicit_types.gk`, `expected_literals.gk`, `embed.gk`):
 > mostram que o modo common também aceita anotações, sem quebrar a regra de
 > inferência integral da pasta `common/`.
 
@@ -172,6 +172,7 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid/switch_decl.gk` | declaração que não é `var` antes do primeiro `case` |
 | `invalid/switch_duplicate.gk` | nome compartilhado duplicado no mesmo `switch` |
 | `invalid/typed_switch_var.gk` | variável compartilhada sem tipo em modo `typed` |
+| `invalid/switch_shared_scope.gk` | uso de variável compartilhada depois do `switch`, rejeitado |
 | `invalid/short_decl.gk` | uso de `:=` |
 | `invalid/super.gk` | `super` sem `extends` |
 | `invalid/interface_field.gk` | campo de interface sem `:` |

@@ -2,7 +2,7 @@
 
 Gecko deliberately resembles Go, but it is not Go. Translate the syntax and the
 project tooling deliberately; a find-and-replace migration will produce code
-that fails at the parser or in the backing compiler.
+that fails at the parser or in the compiler.
 
 **Hard rule:** do not start by renaming `.go` files to `.gk`. Read the Go
 sources for behavior, create fresh `.gk` files, and rewrite each construct with
@@ -48,8 +48,8 @@ and unbuildable files.
 | `//go:embed templates/home.html` above `var home string` | `const home: string = include("templates/home.html")` (same named import) |
 | `//go:embed assets templates/*.html` above `var assets embed.FS` | `const assets: embed.FS = include("assets", "templates/*.html")` (one pattern per argument) |
 | A parenthesized group of import paths | One ES-style `from` import per module; grouped imports are rejected |
-| `const ( A = iota; B; C )` | unchanged; or use one annotated name per line (one-line grouped `:` breaks the build) |
-| `x[1:3]`, `x.(T)`, labels/`goto`, `a ? b : c` outside `${}` | no Gecko-level support; pass-through tokens, backend-dependent |
+| `const ( A = iota; B; C )` | unchanged; grouped annotations also work one-line (`var ( x: int; y = 2 )`) |
+| `x[1:3]`, `x.(T)`, labels/`goto`, `a ? b : c` | supported as written — slicing, type assertions, labels/`goto`, and the ternary as a general expression (inside `${}` or anywhere else) |
 | `fallthrough` | no equivalent; restructure the cases |
 | `go build`, `go run` | `gecko build`, `gecko run` |
 | `go test` | `gecko test` over `*.test.gk` files |
@@ -61,8 +61,9 @@ and unbuildable files.
 
 Primitive annotations use the lowercase canonical spellings `string`, `number`,
 `bool`, `int`, `byte`, and `any`. The uppercase forms (`String`, `Number`,
-`Boolean`, `Int`, `Byte`, `Any`) are accepted for compatibility but are legacy;
-do not introduce them in translated code.
+`Boolean`, `Int`, `Byte`, `Any`) are errors — `String`/`Number` fail with
+`error[GK1002]: undefined: String` (likewise `Number`). The one exception
+is a GkDoc tag: `@param {String} name` is accepted there.
 
 ## Worked transcription procedure
 
@@ -77,8 +78,9 @@ When asked to convert Go code to Gecko:
    `go`, `defer`, `iota`), but rewrite every import as an ES-style `from` import.
 4. Run `gecko fmt <file>` immediately. If it reports a Go-ism, fix that line
    before writing more files.
-5. Run `gecko build`, then `gecko run`. Use `gecko build .` / `gecko run .` for
-   multi-file packages. Never switch to `go build` when this fails.
+5. Run `gecko build`, then `gecko run`. Plain build/run resolve the
+   whole main package and package graph, multi-package included.
+   Never switch to `go build` when this fails.
 
 ## Full example
 
@@ -159,7 +161,7 @@ func main() {
 declares and initializes the field. An unmarked parameter stays local to the
 constructor — it does not create a field. In common mode, constructor/method
 parameters and method results may omit annotations; untyped parameters fall
-back to `interface{}` and omitted results are inferred from `return`
+back to `any` and omitted results are inferred from `return`
 expressions. Construction without `new` parses but is not the documented style;
 do not introduce it in new code.
 
@@ -218,7 +220,9 @@ default {
 ```
 
 Do not preserve Go's one-line `case 200: println("ok")` form. Do not preserve
-`fallthrough`; it fails with `fallthrough statement out of place`.
+`fallthrough`; it fails with `error[GK1001]: fallthrough is not supported:
+a case does not fall into the next one; combine the values
+('case 1, 2: { ... }') or extract the shared code into a function`.
 
 ### Gecko interfaces are records, not behavior
 
@@ -231,7 +235,7 @@ type Greeter interface {
 ```
 
 Do not translate this into a Gecko `interface` with methods. Gecko's
-`interface` declares fields and is emitted as a struct:
+`interface` declares fields (a named data shape):
 
 ```gecko
 interface User {
@@ -254,7 +258,7 @@ Use backtick strings with `${...}` and `print`/`println` in context instead
 of the `fmt` formatting family: statement writes, string context formats
 without writing, and the `error(...)` constructor builds an error with its
 cause (`` return error(`load ${name}`, err) ``, `` throw `load failed: ${err}` ``).
-Print never builds an error. Expressions, a ternary inside the expression, and nested
+Print never builds an error. Expressions, ternaries, and nested
 templates are supported; a plain backtick string is a template with
 nothing to interpolate (escapes live in double quotes).
 
@@ -269,8 +273,8 @@ println(`${a > b ? "big" : "small"}`)
 println(`nested ${`hi ${name}`}`)
 ```
 
-An empty `${}` is a syntax error. The ternary is only available inside a
-template expression.
+An empty `${}` is a syntax error. The ternary is a general expression,
+available inside a template expression and anywhere else.
 
 ### Exceptions replace panic/recover for new code
 
@@ -329,26 +333,28 @@ any other origin is an ordinary function. On the resulting `embed.FS`,
 `assets.exists(name)` answers presence as a `bool` where Go code would
 probe with `Open`/`Stat` and an error check.
 
-### Cross-package exports are explicit
+### Cross-package visibility follows the name
 
-Go capitalization controls visibility. Gecko declarations are private by
-default:
+Like Go, capitalization controls visibility: a PascalCase declaration
+is exported as written, no `export` needed, and consumers see exactly
+that spelling. A lowercase declaration is package-private until
+exported — prefix form, one end-of-file list (`export { greet, other }`),
+or the legacy `export greet` — and consumers then see it capitalized
+(`Greet`, `Other`).
 
 ```gecko
-export func Greet(name: string): string {
+func Greet(name: string): string {
 	return "hi " + name
 }
 ```
 
-Or collect the public names in one end-of-file list:
-`export { Greet, Other }`. The legacy `export Greet` still works.
-
-Export an interface as a whole with `export { Type }`; its fields are exported with
-it and must not be exported by name. For a class, export the type **and** each
-field/method consumers need. The frontend generates an exported `New<Class>`
-constructor helper; cross-package code constructs with
-`new model.Person("Ana")` or `model.NewPerson("Ana")`. Do not
-write your own `NewPerson` or you will get `NewPerson redeclared in this block`.
+An interface's fields come with it and must not be exported by name.
+Class fields/methods follow the same name rule on their own. An
+`Error` method satisfies `error` as written. Every class also gets an
+exported `New<Class>` constructor helper; cross-package code constructs
+with `new model.Person("Ana")` or `model.NewPerson("Ana")`. Do not
+write your own `NewPerson` or you will get
+`error[GK1011]: "new Person" is already declared in this package`.
 See `syntax.md` for all ES import forms.
 
 ### Go standard-library imports are allowed through ES syntax
@@ -380,15 +386,14 @@ Use `gpm`; it owns the manifest and lockfile.
 
 For packages inside the same project there are two schemes. Without
 `source.root`, imports use `gecko.local/<manifest-name>/...`, where
-`<manifest-name>` is the sanitized `name` in `gecko.json`, and a multi-package
-project must be built with the dot:
+`<manifest-name>` is the sanitized `name` in `gecko.json`. Plain
+build/run resolve the whole package graph, multi-package included:
 
 ```sh
-gecko build .              # works
-gecko run .                # works
+gecko build                # works, multi-package included
+gecko run                  # works
 gecko build -o out .       # works: flags before the path
-gecko build                # fails to resolve gecko.local/<name>/... imports
-gecko build . -o out       # fails: gecko: stat -o: no such file or directory
+gecko build . -o out       # fails: gecko: build: flag -o must come before paths; move it before the first path
 ```
 
 With `"source": { "root": "src" }` in `gecko.json`, use the project name itself
@@ -397,8 +402,8 @@ instead: `import { User } from "myapp/models"` resolves to `src/models`, and
 `gecko build` / `gecko run`, so dot builds are optional. The legacy
 `gecko.local/...` prefix is not used in this mode.
 
-Use `gpm run build` / `gpm run start` with scripts containing `gecko build .`
-and `gecko run .` to make this repeatable.
+Use `gpm run build` / `gpm run start` with scripts containing
+`gecko build` and `gecko run` to make this repeatable.
 
 ### Pre-flight source scan
 
@@ -425,7 +430,7 @@ delete the blank import that armed it.
 `scripts/validate-gecko-project.sh` performs the same checks with `grep` and
 then runs `gecko fmt` plus `gecko build`.
 
-## Builtins and token pass-through
+## Builtins
 
 Do not over-correct the migration. These Go-looking pieces are valid Gecko
 (note that imports are the exception: they must be ES-style `from` imports):
@@ -433,21 +438,24 @@ Do not over-correct the migration. These Go-looking pieces are valid Gecko
 - `[]T{...}`, `[N]T{...}`, `map[K]V{...}`, `&T{...}`, type aliases/defined
   types, `const` groups with `iota`, multi-value `var`, and assignment-based
   `if (v, err = f(); err == null)`;
-- `go`, `defer`, channels, `<-`, `select`, `make`, `len`, `cap`, `append`,
-  `copy`, `delete`, `close`, `panic`, `recover`, and Go's standard library.
+- `go`, `defer`, channels, `<-`, `select`, slicing (`xs[1:3]`), type
+  assertions (`x.(T)`), labels/`goto`, and the ternary as a general
+  expression;
+- the full builtin set below and the standard library.
 
-Only `print`, `println`, `quote`, and `input` are rewritten by the Gecko
-frontend without an import; `include`, imported by name from `"embed"`,
-is the frontend's embed intrinsic and only valid as a typed
-package-level `const`. `print`/`println` accept an optional leading
-writer (for example `println(os.Stderr, err)`), and `quote(x)` is the
-native replacement for `fmt.Sprintf("%q", x)`. The rest are Go
-universe names passed through to the backing compiler, which is why
-they keep their Go spelling. `min`, `max`, and
-`clear` are not documented or verified Gecko builtins. Slicing, type
-assertions, labels/`goto`, and a ternary
-outside `${...}` are also pass-through, but have no Gecko AST, diagnostic, or
-example coverage: do not introduce them in new code.
+Native builtins, no import needed: `print`, `println`, `input`,
+`readLine`, `inputInt`, `parseInt`, `quote`, `error(...)` and
+`range(...)`. `print`/`println` accept an optional leading writer (for
+example `println(os.Stderr, err)`), `quote(x)` replaces
+`fmt.Sprintf("%q", x)`, and `error(...)` builds errors. `include`,
+imported by name from `"embed"`, is the embed intrinsic and only valid
+as a typed package-level `const`.
+
+Universe builtins resolved by the compiler, all verified working:
+`append`, `cap`, `clear`, `close`, `complex`, `copy`, `delete`,
+`imag`, `len`, `make`, `max`, `min`, `new(T)` (non-class types),
+`panic`, `real` and `recover` — `min(3, 1)`, `max(3, 1)` and
+`clear(m)` (empties a map) included.
 
 `;` is an optional statement terminator in Gecko, not an error. Go's automatic
 semicolons need no translation, but an explicit trailing `;` is accepted after
@@ -460,7 +468,8 @@ once any imports are written as ES-style `from` imports:
 
 - `&http.Client{Timeout: ...}` and other external struct literals;
 - standard-library calls other than the `fmt` formatting family, which
-  `print`/`println` replace in every role;
+  `print`/`println` (writing/formatting) and `error(...)` (error
+  building) replace;
 - `defer func() { ... }()` and plain `defer f()`;
 - `func init()` with no parameters or results;
 - template strings `` `hello ${name}` ``;
@@ -485,8 +494,8 @@ once any imports are written as ES-style `from` imports:
   Gecko `interface`.
 - **Constructing classes without `new`.** Bare `Person(...)` parses but is not
   the documented style; `new Person(...)` is.
-- **Declaring `NewPerson` yourself.** The frontend generates it for
-  `class Person`.
+- **Declaring `NewPerson` yourself.** Every class already gets that
+  helper (`error[GK1011]`).
 - **Unbraced arrows or bare `catch`.** Both are syntax errors.
 - **Adding Go build files.** No `go.mod`, `go.sum`, `go.work`, or `vendor/`.
 - **Running Go tooling.** No `go build`, `go run`, `go test`, `go vet`, or
@@ -504,16 +513,17 @@ once any imports are written as ES-style `from` imports:
       headers.
 - [ ] Rewrite every Go import as an ES-style `from` import; no grouped, bare,
       or aliased Go-style imports remain.
-- [ ] Leave valid pass-through constructs alone: composite literals, `iota`,
+- [ ] Leave valid constructs alone: composite literals, `iota`,
       channels, `go`, `defer`.
 - [ ] Declare interface/class names and `extends` parents in PascalCase.
 - [ ] Add `:` to every written type: variables, parameters, results, receivers,
       fields, generics, function types. Use lowercase canonical primitive
       names (`string`, `number`, `bool`, `int`, `byte`, `any`); `boolean`
       and uppercase aliases are errors.
-- [ ] If a `PascalCase` interface field is used in a literal, export the whole
-      interface (`export { Type }`) or use lowercase fields. For a class field,
-      export the class and the field separately.
+- [ ] Visibility follows the name: PascalCase declarations, fields and
+      methods export as written; lowercase names consumers need carry an
+      `export` and are seen capitalized. Never export an interface
+      field by name.
 - [ ] Parenthesize `if`, `else if`, `for`, `while`, and `switch`; leave
       `select` unparenthesized.
 - [ ] Brace every `case` and `default`.
@@ -526,13 +536,14 @@ once any imports are written as ES-style `from` imports:
       never declare `New<Class>` yourself.
 - [ ] Prefer template strings for interpolation and `try`/`catch` for
       exceptions; give arrows a braced block.
-- [ ] Export public declarations, fields, and methods.
+- [ ] Public API follows the name rule above (an `Error` method needs
+      no `export`).
 - [ ] Replace `go.mod`/`go.sum` with `gecko.json`/`gecko-lock.json`.
 - [ ] Replace Go commands with `gecko`/`gpm` commands.
 - [ ] Local imports match the manifest: `gecko.local/<manifest-name>/...` when
       `source.root` is absent, or `<manifest-name>/...` under `source.root`.
-      Multi-package builds use `gecko build .` / `gecko run .` with flags before
-      the path, except that a source root is discovered by plain build/run.
+      Plain `gecko build` / `gecko run` resolve the whole package graph,
+      multi-package included; flags come before any path.
 - [ ] Tests are `*.test.gk` files with `Test<Name>` functions and
       `describe`/`it`/`expect` from `gecko/test`; `gecko test` passes.
 - [ ] Run the pre-flight `rg` scan, then `gecko fmt`, `gecko build`, and

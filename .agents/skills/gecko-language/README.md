@@ -8,7 +8,7 @@ The skill is built from the actual Gecko repository at version `1.0.0`: the
 language docs, `examples/check.sh`, the CLI sources, and end-to-end builds with
 `bin/gecko` and `bin/gpm`. It does not invent syntax or commands.
 
-`SKILL.md` v1.6.0 opens with a **hard gate** for Go → Gecko transcription: never
+`SKILL.md` v1.7.0 (2027-01-02) opens with a **hard gate** for Go → Gecko transcription: never
 copy a `.go` file to `.gk`, rewrite line by line with the included table, and
 run `gecko fmt` after every file. It also records Go-looking constructs that
 are genuinely valid Gecko (`[]T{}`, `map[K]V{}`, `&T{}`, `go`, `defer`, channels,
@@ -33,8 +33,12 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
   shapes; generics, collections, concurrency, and errors.
 - Template strings with `${...}`, `try`/`catch`/`finally`/`throw`, braced arrow
   functions, and ES-style imports.
-- Visibility and cross-package exports, including construction with
+- Visibility by name (PascalCase exports as written; lowercase needs
+  `export` and is seen capitalized), including construction with
   `new lib.ClassName(...)` or the generated `New<ClassName>` helper.
+- Opt-in filesystem confinement: `gecko test -sandbox` and
+  `gpm run -sandbox` (repeatable `-sandbox-allow dir`), Landlock on
+  Linux, network not restricted; build/driver unconfined by default.
 - `gecko build/run/test/fmt/cache/env/version`, the dev-only `-fast` tier in
   run/test, `GK*` variables, toolchain discovery without `GECKO_HOME`,
   and the full `gpm` command surface (`gpm init` asks name, description
@@ -142,8 +146,8 @@ The script:
 3. Greps every `.gk` source for leaked Go-isms (`:=`, `struct`,
    unparenthesized control headers, unbraced `case`/`default`) before parsing.
 4. Parses every project `.gk` file with `gecko fmt` (without rewriting).
-5. Runs `gecko build` with the manifest default, or with
-   `GECKO_BUILD_TARGET=.` for a multi-file package.
+5. Runs plain `gecko build` (whole main package and package graph,
+   multi-package included), or with `GECKO_BUILD_TARGET=.`.
 
 It never invokes `go`, `gofmt`, or any Go project command.
 
@@ -163,7 +167,7 @@ It never invokes `go`, `gofmt`, or any Go project command.
 - the `src/` bootstrap boundary (overlay stage0, production frontend
   migrated) and the native `src/cmd/` CLI sources
 - Go interfaces vs Gecko interfaces
-- custom error types and the `export { Error }` rule
+- custom error types (`Error` satisfies `error` as written, no export)
 - refreshing local dependencies with `gpm`
 - template strings instead of `fmt.Sprintf`
 - `try`/`catch`/`finally` instead of `panic`/`recover`
@@ -187,7 +191,7 @@ files.
 ## Verified version and provenance
 
 - Gecko: `v1.0.0`, built with `make build` from this repository.
-- `gpm`: `1.0.0`.
+- `gpm`: `v1.0.0`.
 - Language rules: `doc/gecko-syntax.md`, `doc/next/2-language.md`, and the
   `examples/` suite.
 - Toolchain behavior: `src/cmd/gecko/gkmain/main.gk`,
@@ -213,7 +217,8 @@ the Go project. When updating this skill:
    (`~/workspace/custom-skills/gecko_language/`) so the two never drift;
    the global copy only adds its location note and `skill.yaml`.
 7. Copyright follows origin (see `NOTICE`): Gecko-created files carry
-   only the 2026 Gecko line, Go-derived files keep the original line,
-   examples carry no per-file header.
+   only the 2026 Gecko line, migrated/Go-derived files carry the 2026
+   Gecko line **and** the original Go line, examples carry no
+   per-file header.
 
 This skill is not part of the Gecko compiler and does not change its behavior.

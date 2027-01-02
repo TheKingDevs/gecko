@@ -100,9 +100,11 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - A receive statement discards the value it receives: `<-ch` waits for
   the next value on `ch` and drops it, the counterpart of a send.
 - A semicolon (`;`) is an optional statement terminator. It may end a simple
-  statement, a declaration or a braced statement, and empty semicolons are
-  ignored. Semicolons inside `for (...;...;...)` headers separate the
-  initializer, condition and post statement.
+  statement, a declaration or a braced statement. An empty semicolon is
+  accepted only where it leads a block or sits on the same line before a
+  statement (`; var x = 1`, `var x = 1;; var y = 2`); a lone `;` on its own
+  line is not an empty statement. Semicolons inside `for (...;...;...)`
+  headers separate the initializer, condition and post statement.
   `gecko fmt` preserves terminators attached to statements and declarations;
   redundant empty semicolons are normalized away.
 - `print`, `println`, `input` and `quote` are native. No `fmt` import is needed;
@@ -388,7 +390,10 @@ func main() {
 
 A trailing semicolon is accepted after declarations, simple statements and
 braced statements (`if`, `for`, `while`, `switch`, `try`, function literals and
-bare blocks). Leading or repeated semicolons are treated as empty statements.
+bare blocks). An empty semicolon is accepted only where it leads a block or
+sits on the same line before a statement (`; var x = 1`,
+`var x = 1;; var y = 2`); a lone `;` on its own line is not an empty
+statement.
 `gecko fmt` keeps the terminators attached to statements and declarations, so
 formatting is byte-for-byte idempotent either way; extra empty semicolons are
 normalized away. The semicolons in a `for` header are part of the loop syntax,
@@ -481,6 +486,13 @@ existing destination wins:
 import config from "@root"         // module root
 import models from "@models"       // first existing target: src/models
 ```
+
+Importing the source root itself — by the module path or through an
+`@root` alias — only works when the root package is not `main` and the
+`main` package lives in a subdirectory (for example `src/cmd/app` under a
+`src` source root). When the `main` package sits at the source root, that
+import names the importing package itself and is rejected as an import
+cycle.
 
 Formatted source (`gecko fmt`) never rewrites import specifiers; resolution
 happens only during a build. Alias keys must be unique, short names without
@@ -743,18 +755,35 @@ the resulting `embed.FS` — usually through a constructor — instead of
 reaching across the tree with `../`. The consumer never learns where
 the files live, and tests can hand it a different tree.
 
+The short import specifiers below (`"web"`, `"webassets"`) are the
+project-relative form, so the manifest declares the source root they
+resolve against:
+
+```json
+{
+  "name": "site",
+  "version": "1.0.0",
+  "description": "Site with embedded assets.",
+  "main": "src/main.gk",
+  "type": "common",
+  "source": { "root": "src" },
+  "scripts": {}
+}
+```
+
 ```text
-webassets/
-  assets.gk
-  assets/logo.png
-  templates/home.html
-web/
-  site.gk
-main.gk
+src/
+  webassets/
+    assets.gk
+    assets/logo.png
+    templates/home.html
+  web/
+    site.gk
+  main.gk
 ```
 
 ```gecko
-// webassets/assets.gk — the only place that names the files on disk
+// src/webassets/assets.gk — the only place that names the files on disk
 package webassets
 
 import embed, { include } from "embed"
@@ -763,7 +792,7 @@ export const files: embed.FS = include("assets", "templates/*.html")
 ```
 
 ```gecko
-// web/site.gk — receives the tree, knows no disk paths
+// src/web/site.gk — receives the tree, knows no disk paths
 package web
 
 import embed from "embed"
@@ -799,7 +828,7 @@ class Site {
 ```
 
 ```gecko
-// main.gk — wires the owner's tree into the consumer
+// src/main.gk — wires the owner's tree into the consumer
 package main
 
 import http from "net/http"
@@ -816,10 +845,11 @@ func main() {
 }
 ```
 
-The import specifiers above are the short project-relative form; write
-whatever your project layout resolves. The patterns do not change when
-the package moves, because they are anchored at the package directory,
-not at the project root or the working directory.
+Without the declared `source.root`, those short specifiers do not
+resolve; with it, `"web"` and `"webassets"` name `src/web` and
+`src/webassets`. The patterns do not change when the package moves,
+because they are anchored at the package directory, not at the project
+root or the working directory.
 
 ### Secrets, symlinks and limits
 
@@ -1073,7 +1103,7 @@ offending span. The path is shortened relative to the current directory:
 
 ```text
 gecko: error[GK1024]: incompatible types in x
-  --> main.gk:4:18
+  --> main.gk:4:21
      |
   02 |
   03 | func main() {
@@ -1195,7 +1225,11 @@ The same propagation types a slice, map or array assignment and return
 a `[3]int`), a field, index or dereference target, each position of a
 multiple assignment or return, a nested field, a slice or map element, and
 a call argument whose parameter type is declared (`show({name: "ana",
-age: 20})` for a `Person` parameter).
+age: 20})` for a `Person` parameter). One limit of that argument
+propagation: an integer literal does not convert to a `number` field
+there, so `show({score: 20})` for a `score: number` field is rejected —
+write `show({score: 20.0})`, or declare the value with its annotation
+first (`var p: Person = {score: 20}`) and pass `p`.
 Without expected type `{}` is an empty object; use `map[K]V{}` or an annotation
 to get an empty map. Keys in shorthand objects must be identifiers followed by
 `:`; map keys must be quoted or parenthesized. Entries are always keyed:
@@ -1504,7 +1538,7 @@ main.gk:12:2: case clause requires a braced block: use case <expr>: { ... }
 main.gk:18:8: variable types require ':': use 'n: Type'
 main.gk:24:13: parameter requires ':': use 'name: Type'
 main.gk:30:15: function results require ':': use '): Type'
-main.gk:36:4: field types require ':': use 'X: Type'
+main.gk:36:4: expected ':' after field "X", or a bare type name to embed it
 main.gk:40:12: 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'
 main.gk:44:2: catch is only valid after try
 main.gk:48:2: try requires catch or finally
@@ -2008,8 +2042,8 @@ literals, so formatted files remain byte-for-byte idempotent.
 
 ```text
 main.gk:5:4: super requires a class with extends
-main.gk:8:4: super is only valid in a constructor
-main.gk:12:2: expected ':' after field "name"
+main.gk:8:4: super(...) is only valid in a constructor: use super.method() in a method
+main.gk:12:2: expected '(' or ':' after name
 main.gk:14:1: export list cannot be empty
 main.gk:7:8: cannot export interface field "name" directly: use 'export { User }'
 main.gk:4:14: typed mode requires explicit types: use 'name: Type'
@@ -2017,7 +2051,7 @@ main.gk:6:10: duplicate export "f": "f" is already exported in this file
 main.gk:3:13: cannot export "naoExiste": no declaration named "naoExiste" in this package
 main.gk:4:8: const cannot be a for loop variable: the loop variable is reassigned by the loop
 main.gk:4:8: for loop variable must be a name: use 'for (i in xs)' with a variable name, not a literal or expression
-main.gk:5:9: while condition must be bool: "count" is int, use a comparison, as in while (count > 0)
+main.gk:5:9: while condition must be boolean: "count" is int, use a comparison, as in while (count > 0)
 main.gk:4:11: range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)
 main.gk:4:2: typed mode requires explicit types: use '): Type'
 ```

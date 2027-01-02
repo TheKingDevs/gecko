@@ -56,6 +56,9 @@ covered by a TCP rule — verified on Linux 7.0 (ABI 8), where a confined
 child was refused file access outside its ruleset and a classic TCP
 dial, and still connected over MPTCP. Filesystem rules are the strong
 side; do not present a Landlock policy as network confinement. The
-toolchain itself does not sandbox its subprocesses: build, test, `gpm`
-scripts and the confined `git` clone rely on the graph, environment
-and host pinning described in the tools notes, not on Landlock.
+build and its driver are not confined by default. Confinement is
+opt-in only: `-sandbox` confines `gecko test` test binaries and
+`gpm run` scripts (repeatable `-sandbox-allow dir` adds a writable
+directory), filesystem only — the network is not restricted. A
+kernel without Landlock refuses the run instead of running
+unconfined.
