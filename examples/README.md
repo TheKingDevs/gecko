@@ -115,6 +115,7 @@ existem em `typed/` e em `common/`.
 | `visibility.gk` | nome minúsculo privado até o `export { ... }` em bloco, declarações nascendo exportando (`export const`); PascalCase exporta sem marcador |
 | `keywords.gk` | palavras contextuais reutilizáveis como nomes (`map`, `type`, `class`, `string`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
+| `expected_literals.gk` ‡ | literal nomeado com tipo esperado: declaração, retorno, argumento, campo aninhado e elemento de mapa (posicional `{1, 2}` é rejeitado) |
 | `modes.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
 | `auth.gk` | autenticação retornando `(ok, motivo)`: falha mostra a razão, não só `false`; inferência em `common/`, assinatura explícita e GkDoc em `typed/` |
 | `enums.gk` | `enum` nominal, variantes, `switch` exaustivo, JSON pelo nome |
@@ -189,6 +190,7 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid/param_type.gk` | parâmetro sem `:` |
 | `invalid/result_type.gk` | resultado de função sem `:` |
 | `invalid/shorthand_object.gk` | entrada de objeto abreviado sem `:` |
+| `invalid/shorthand_positional.gk` | literal posicional `{1, 2}` mesmo com tipo esperado (entradas são sempre nomeadas) |
 | `invalid/string_int.gk` | `string(int)` não converte para texto (use `strconv.Itoa` ou `string(rune(...))`) |
 | `invalid/typed_var.gk` | `var` inferido em modo `typed` |
 | `invalid/typed_arrow.gk` | parâmetro de arrow sem tipo em modo `typed` |

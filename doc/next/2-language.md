@@ -241,9 +241,14 @@ The expected type is supplied by a declaration annotation, an assignment
 target or a declared result alike, for objects, slices, maps and arrays:
 `user = {name: "bia", age: 25}` and `return {name: "cid", age: 30}` build
 the `*User` the target or result declares, and `nums = [4, 5, 6]` fills a
-`[3]int`. Entries stay keyed: the positional form `{1, 2}` is a compile
-error teaching `{name: value}`, and a class argument still constructs with
-`new`. A map literal uses quoted or parenthesized keys. Without expected
+`[3]int`. The same propagation covers nested fields, slice and map
+elements and call arguments with a declared parameter type; a class
+literal never runs the constructor (`new` is the form that does). Entries
+stay keyed by decision: the positional form `{1, 2}` is a compile error
+teaching `{name: value}` even with a known expected type, because the key
+is what survives field additions, reordering and same-typed fields; the
+verbose `Point{1, 2}` keeps the positional spelling where the type is
+named. A map literal uses quoted or parenthesized keys. Without expected
 type, `{}` is an empty object; use `map[K]V{}` or an annotation for an
 empty map. Verbose forms such as `[]int{1, 2}`, `map[string]int{"ana": 20}`
 and `Point{X: 1, Y: 2}` keep working.

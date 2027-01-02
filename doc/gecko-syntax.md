@@ -1192,16 +1192,29 @@ func makeUser(): *User {
 
 The same propagation types a slice, map or array assignment and return
 (`users = [{name: "ana", age: 20}]` for a `[]User`, `nums = [4, 5, 6]` for
-a `[3]int`), a field, index or dereference target, and each position of a
-multiple assignment or return. An argument still constructs a class
-explicitly: `show(new Person("ana", 20))`, not `show({name: "ana"})`.
+a `[3]int`), a field, index or dereference target, each position of a
+multiple assignment or return, a nested field, a slice or map element, and
+a call argument whose parameter type is declared (`show({name: "ana",
+age: 20})` for a `Person` parameter).
 Without expected type `{}` is an empty object; use `map[K]V{}` or an annotation
 to get an empty map. Keys in shorthand objects must be identifiers followed by
 `:`; map keys must be quoted or parenthesized. Entries are always keyed:
 there is no positional form (`{1, 2}` is rejected teaching
-`{name: value}`) and no key-only shorthand (`{name, age}` is rejected with
-a diagnostic teaching `{name: name, age: age}`) — every entry spells its
-key and its value.
+`{name: value}`, even where the expected type is known) and no key-only
+shorthand (`{name, age}` is rejected with a diagnostic teaching
+`{name: name, age: age}`) — every entry spells its key and its value.
+
+That is a deliberate decision, revisited against the positional
+type-elided form other compilers accept (`var p: *Point = {1, 2}`): the
+expected type already removes the repeated type name, and the key is what
+keeps the literal honest when fields are added, reordered or share a type
+(`{1, 2}` cannot say which number is `X`; swapping two same-typed fields
+in the declaration would silently swap every positional literal). The
+positional spelling stays available only in the verbose form that names
+its type (`Point{1, 2}`), where the reader can resolve the order. Build
+speed does not change the trade: shorthand and verbose literals lower to
+the same composite literal, so the spelling is a readability choice, not
+a performance one.
 
 Access follows the literal kind, not JavaScript habits. An object value
 is read by field (`ana.name`); indexing it with a string (`ana["name"]`)
@@ -1210,8 +1223,10 @@ by field (`scores.ana`) is a compile error. With an expected named type
 the literal takes that type, including a class: `var p: Person =
 {name: "ana", age: 20}` builds a `Person` value whose fields are the
 literal's entries (methods included), and assigning or returning the
-literal where a `*Person` is expected builds the pointer the same way;
-`new Person("ana", 20)` is the form that runs the constructor.
+literal where a `*Person` is expected builds the pointer the same way,
+including as a call argument; the literal never runs the constructor, so
+`new Person("ana", 20)` is the form to use when constructor logic
+(validation, derived fields, side effects) must run.
 
 The verbose forms are still valid Gecko source: `[]int{1, 2}`,
 `map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}`. `gecko fmt` preserves all
